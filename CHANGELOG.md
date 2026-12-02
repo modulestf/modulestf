@@ -1,3 +1,12 @@
+# [0.22.0](https://github.com/modulestf/modulestf/compare/v0.21.0...v0.22.0) (2026-12-02)
+
+
+### Features
+
+* **pr-review:** Add a doctor check of the review prerequisites ([#334](https://github.com/modulestf/modulestf/issues/334)) ([e06523c](https://github.com/modulestf/modulestf/commit/e06523c25a9e45005b634f6960cb1a5231ee32c8))
+
+
+
 # [0.21.0](https://github.com/modulestf/modulestf/compare/v0.20.7...v0.21.0) (2026-11-28)
 
 
