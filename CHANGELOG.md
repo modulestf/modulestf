@@ -1,3 +1,12 @@
+## [0.22.1](https://github.com/modulestf/modulestf/compare/v0.22.0...v0.22.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **pr-review:** Keep the doctor from hanging on the sandbox probe ([#336](https://github.com/modulestf/modulestf/issues/336)) ([82aa1bc](https://github.com/modulestf/modulestf/commit/82aa1bc46fcdd9f85402618522a1ee309a07c4a8)), closes [#334](https://github.com/modulestf/modulestf/issues/334)
+
+
+
 # [0.22.0](https://github.com/modulestf/modulestf/compare/v0.21.0...v0.22.0) (2026-12-02)
 
 
