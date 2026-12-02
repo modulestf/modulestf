@@ -20,7 +20,7 @@ while [ "$#" -gt 0 ]; do
     --plan) plan=true; shift ;;
     --profile) profile="${2-}"; shift 2 || die "--profile needs a name" ;;
     --role-arn) role="${2-}"; shift 2 || die "--role-arn needs an ARN" ;;
-    --install-mtf-facts) install="${2-}"; shift 2 || die "--install-mtf-facts needs a directory" ;;
+    --install-mtf-facts) install="${2-}"; shift 2 && [ -n "$install" ] || die "--install-mtf-facts needs a directory" ;;
     *) die "usage: doctor.sh [--plan --profile <name> --role-arn <arn>] [--install-mtf-facts <dir>]" ;;
   esac
 done

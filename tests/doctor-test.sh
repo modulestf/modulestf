@@ -272,9 +272,9 @@ c_probe_timeout() { # the time limit lowered in a copy: the probe's whole proces
 }
 GNU_TIMEOUT="$(command -v timeout || command -v gtimeout)" # GNU coreutils, where installed
 [ -z "$GNU_TIMEOUT" ] || { mkdir -p "$TMP/t/timeout"; ln -s "$GNU_TIMEOUT" "$TMP/t/timeout/timeout"; }
+gnu_timeout() { [ -n "$GNU_TIMEOUT" ] && "$TMP/t/timeout/timeout" --version 2>&1 | grep -q 'GNU coreutils'; }
 c_probe_timeout_gnu() { # the same through timeout, which limit takes first
-  [ -n "$GNU_TIMEOUT" ] || { echo "note no GNU timeout installed, c_probe_timeout_gnu skipped"; return 0; }
-  "$TMP/t/timeout/timeout" --version 2>&1 | grep -q 'GNU coreutils' || { echo "note timeout is not GNU, skipped"; return 0; }
+  gnu_timeout || { echo "note no GNU timeout installed, c_probe_timeout_gnu skipped"; return 0; }
   GNU_WITH=with=timeout c_probe_timeout
 }
 c_sbx_missing() { go hide=sandbox-exec; [ "$RC" = 1 ] && fixafter "FAIL sandbox: sandbox-exec not installed" "restore /usr/bin/sandbox-exec, which macOS ships"; }
@@ -328,6 +328,7 @@ c_usage() {
   go -- --plan --profile dev --role-arn arn:aws:iam::1:role/x; [ "$RC" = 2 ] || s=1
   go -- --profile dev --role-arn "$ARN"; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts rel/dir; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts ""; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts /; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts /a:b; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts "$(printf '/a\tb')"; [ "$RC" = 2 ] || s=1
@@ -388,7 +389,8 @@ mutate "the probe result not read" 's/if \[ "\$rc" = 0 \] && \[ -n "\$proven" \]
 mutate "the probe status not read" 's/if \[ "\$rc" = 0 \] && \[ -n "\$proven" \]; then/if [ -n "\$proven" ]; then/' c_probe_status
 mutate "no EXIT trap" 's/^trap cleanup EXIT\n//m' c_probe_term
 mutate "an unresolved TMPDIR taken" 's/\|\| die "TMPDIR is not a writable directory"/|| true/' c_tmpdir
-mutate "a TMPDIR that is not writable taken" 's/ &&\n  \[ -w "\$tmp_root" \] \|\|/ ||/' c_tmpdir_ro
+# A case that skips passes; its mutation runs only where the case runs.
+[ "$(id -u)" = 0 ] || mutate "a TMPDIR that is not writable taken" 's/ &&\n  \[ -w "\$tmp_root" \] \|\|/ ||/' c_tmpdir_ro
 mutate "no INT handler in the perl branch of limit" 's/^      \$SIG\{INT\} = sub[^\n]*\n//m' c_probe_int
 mutate "the probe given a run directory of another shape" 's/\/pr-review\.XXXXXX/\/doctor.XXXXXX/' c_probe_dir
 mutate "the probe directory kept" 's/rm -rf -- "\$d"; \}; d=""; \}/:; }; d=""; }/' c_probe_dir
@@ -418,7 +420,8 @@ mutate "a failed install taken" 's/if \[ "\$irc" != 0 \]; then/if false; then/' 
 mutate "a trailing slash kept" 's/^  while \[ "\$\{install%\/\}" != "\$install" \]; do install="\$\{install%\/\}"; done\n//m' c_install
 mutate "a colon in the install directory taken" 's/^  case "\$install" in \*:\*\) die[^\n]*\n//m' c_usage
 mutate "the role name cap dropped" 's/ && \[ "\$\{#rname\}" -le 512 \]//' c_usage
-mutate "the probe left out of its group by timeout" 's/then timeout -k 2 "\$s"/then timeout --foreground -k 2 "\$s"/' c_probe_timeout_gnu
+mutate "an empty install directory taken" 's/ && \[ -n "\$install" \] \|\|/ ||/' c_usage
+! gnu_timeout || mutate "the probe left out of its group by timeout" 's/then timeout -k 2 "\$s"/then timeout --foreground -k 2 "\$s"/' c_probe_timeout_gnu
 mutate "GITHUB_ACTIONS not read" 's/\$\{GITHUB_ACTIONS-\}//' c_ci_actions
 mutate "GITHUB_RUN_ID not read" 's/\$\{GITHUB_RUN_ID-\}//' c_ci_runid
 mutate "the profile pattern of prepare" 's/\^\[A-Za-z0-9_\]\[A-Za-z0-9_-\]\{0,63\}\$/^[A-Za-z0-9][A-Za-z0-9_.+=,@-]{0,63}\$/' c_usage
