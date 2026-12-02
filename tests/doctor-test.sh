@@ -1,0 +1,435 @@
+#!/bin/bash
+# shellcheck disable=SC2319 # "$(<test>; echo $?)" passes the test's own status to check
+# Self-check for references/doctor.sh of terraform-module-pr-review, the prerequisite check of a
+# new machine, on a copy of the skill's references with the tools stubbed and PATH built here:
+# every check with its ok line and its FAIL or note line and fix step (bash, git, jq and its
+# minimum, perl, curl, terraform, gh missing, logged out or a bot, the CI variables, mtf-facts
+# absent, at the pin, at another release with every feature or an old one, the sandbox tool
+# missing, unproven or proven on macOS and on Linux, docker, and with --plan the AWS CLI version
+# and the review role session), the exit status, the usage errors, that a run writes nothing in
+# HOME or TMPDIR and never runs the installer unless --install-mtf-facts asks, and the dispatch
+# through review-run.sh; then a negative self-check on mutated copies, one per check. No network.
+# Run: tests/doctor-test.sh
+set -uo pipefail
+
+SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+REF="$SRC/.agents/skills/terraform-module-pr-review/references"
+TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/doctor-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
+trap 'chmod -R u+w "$TMP" 2> /dev/null; rm -rf "$TMP"' EXIT
+fails=0
+check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+for t in jq perl git; do command -v "$t" > /dev/null || { echo "FAIL needs $t"; exit 1; }; done
+
+# The base tools every run has, as links, and one directory per tool a case may hide.
+mkdir -p "$TMP/base" "$TMP/t" "$TMP/home" "$TMP/tmpd"
+for t in bash sh sed awk grep head tail cut tr mktemp rm chmod cat dirname ls env wc sort sleep touch; do
+  ln -s "$(command -v "$t")" "$TMP/base/$t"
+done
+tool() { mkdir -p "$TMP/t/$1"; cat > "$TMP/t/$1/$1"; chmod 755 "$TMP/t/$1/$1"; } # name < script
+REALJQ="$(command -v jq)" REALPERL="$(command -v perl)" REALGIT="$(command -v git)"
+ln -s "$REALPERL" "$TMP/base/perl-real"
+tool perl << EOF
+#!/bin/sh
+exec "$REALPERL" "\$@"
+EOF
+tool git << EOF
+#!/bin/sh
+exec "$REALGIT" "\$@"
+EOF
+tool jq << EOF
+#!/bin/sh
+[ "\$1" = --version ] && [ -n "\${JQV-}\${JQ_RC-}" ] && { echo "jq-\${JQV:-1.7.1}"; exit "\${JQ_RC:-0}"; }
+exec "$REALJQ" "\$@"
+EOF
+tool curl << 'EOF'
+#!/bin/sh
+echo "curl 8.7.1 (stub)"
+EOF
+tool uname << 'EOF'
+#!/bin/sh
+case "$1" in -s) echo "${STUB_OS:-Darwin}" ;; -m) echo arm64 ;; esac
+EOF
+tool brew << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+tool apt-get << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+tool terraform << 'EOF'
+#!/bin/sh
+[ "${CHECKPOINT_DISABLE-}" = 1 ] || exit 9 # the doctor makes no checkpoint call
+[ "$1 $2" = "version -json" ] || exit 0
+if [ -n "${TF_EMPTY-}" ]; then echo '{}'; else echo '{"terraform_version":"1.16.4"}'; fi
+EOF
+tool bash << EOF
+#!/bin/sh
+[ "\$1" = -c ] && [ -n "\${BASHV-}" ] && { echo "\$BASHV"; exit 0; }
+exec "$TMP/base/bash" "\$@"
+EOF
+tool gh << 'EOF'
+#!/bin/sh
+case "$1" in
+  auth) [ "$*" = "auth status --hostname github.com" ] || exit 9; exit "${GH_AUTH:-0}" ;;
+  api) [ "$2 $3 $4" = "--hostname github.com user" ] || exit 9
+    [ "${GH_API-}" = fail ] && exit 1; echo "${GH_LOGIN:-maint} ${GH_TYPE:-User}" ;;
+esac
+EOF
+tool mtf-facts << 'EOF'
+#!/bin/sh
+if [ "$1 ${2-}" = "version --json" ]; then
+  [ "${FACTS_OLD-}" = 1 ] && exit 1
+  f='"flag:affected:module-root","flag:profile-check:profile-dir"'
+  [ -z "${FACTS_FEAT-}" ] || f="\"$FACTS_FEAT\""
+  printf '{"schema_version":1,"version":"%s","features":[%s]}\n' "${FACTS_V:-$PINV}" "$f"
+elif [ "$1" = version ]; then echo "${FACTS_V:-$PINV}"; fi
+EOF
+tool sandbox-exec << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+tool bwrap << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+tool docker << 'EOF'
+#!/bin/sh
+exit "${DOCKER_RC:-0}"
+EOF
+tool aws << 'EOF'
+#!/bin/sh
+echo "aws-cli/${AWS_V:-2.15.0} Python/3 (stub)"
+EOF
+PINV="$(jq -r .version "$REF/mtf-facts-pin.json")"
+
+# A copy of the references the doctor reads, with the ladder probe, the session and the
+# installer stubbed; each logs its arguments to $TMP/log.
+mkskill() { # dir, doctor.sh to copy
+  mkdir -p "$1/plan-runner"
+  cp "$2" "$1/doctor.sh"; cp "$REF/facts-resolve.sh" "$REF/mtf-facts-pin.json" "$1/"
+  cp "$REF/plan-runner/Dockerfile.runner" "$1/plan-runner/"
+  cat > "$1/ladder-pass.sh" << 'EOF'
+echo "probe $*" >> "$STUB_LOG"
+case "$2" in */pr-review.??????) [ -d "$2" ] || exit 2 ;; *) echo "ladder-pass.sh: not a run directory"; exit 2 ;; esac
+touch "$2/probe-was-here"
+if [ "${PROBE:-ok}" = ok ]; then echo "canary: denied"; echo "sandbox proven ${SBX_NAME:-sandbox-exec}"; exit 0; fi
+[ "${PROBE-}" = empty ] && exit 1
+[ "${PROBE-}" = status ] && { echo "sandbox proven sandbox-exec"; exit 1; }
+if [ "${PROBE-}" = hang ]; then # a child in the probe's process group, then a wait that holds no output
+  sleep 300 > /dev/null 2>&1 &
+  echo "$! $$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
+fi
+echo "canary: open"; echo "sandbox unproven: leak or fault: open ipv6"; exit 1
+EOF
+  cat > "$1/plan-session.sh" << 'EOF'
+echo "session $*" >> "$STUB_LOG"
+[ "${SESSION:-ok}" = ok ] && { echo '{"AccessKeyId":"x"}'; exit 0; }
+[ "$SESSION" = silent ] && exit 1
+echo "plan-session: assume-role failed or timed out" >&2; exit 1
+EOF
+  cat > "$1/mtf-facts-install.sh" << 'EOF'
+echo "install $*" >> "$STUB_LOG"
+[ "${INSTALL-}" = fail ] && { echo "mtf-facts-install: download failed"; exit 1; }
+echo "mtf-facts stub installed to $1/mtf-facts"
+EOF
+}
+mkskill "$TMP/skill" "$REF/doctor.sh"
+DOC="$TMP/skill/doctor.sh" # the copy under test; the self-check swaps in mutated copies
+
+ALL="bash perl git jq curl uname brew apt-get terraform gh mtf-facts sandbox-exec bwrap docker aws"
+go() { # [hide=<tools>] [VAR=value...] -- [doctor args]: one run, output in $TMP/out, status in RC
+  local hide="" with="" bg="" p="$TMP/base" t vars=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    case "$1" in hide=*) hide="${1#hide=}" ;; with=*) with="${1#with=}" ;; bg=1) bg=1 ;; *) vars+=("$1") ;; esac; shift
+  done
+  [ "${1-}" = -- ] && shift
+  for t in $ALL $with; do case " $hide " in *" $t "*) ;; *) p="$TMP/t/$t:$p" ;; esac; done
+  rm -rf "$TMP/home" "$TMP/tmpd"; mkdir "$TMP/home" "$TMP/tmpd"; : > "$TMP/log"
+  if [ -n "$bg" ]; then # in the background in a process group of its own, INT not ignored, its pid in BGPID
+    "$REALPERL" -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV or exit 127' env -i HOME="$TMP/home" TMPDIR="$TMP/tmpd" PATH="$p" STUB_LOG="$TMP/log" PINV="$PINV" \
+      ${vars[@]+"${vars[@]}"} "$TMP/base/bash" "$DOC" "$@" > "$TMP/out" 2>&1 &
+    BGPID=$!; return 0
+  fi
+  env -i HOME="$TMP/home" TMPDIR="$TMP/tmpd" PATH="$p" STUB_LOG="$TMP/log" PINV="$PINV" \
+    ${vars[@]+"${vars[@]}"} "$TMP/base/bash" "$DOC" "$@" > "$TMP/out" 2>&1
+  RC=$?
+}
+has() { grep -qxF -- "$1" "$TMP/out"; } # an exact line of the output
+hasre() { grep -qE -- "$1" "$TMP/out"; }
+alive() { local p; for p in "$@"; do kill -0 "$p" 2> /dev/null && return 0; done; return 1; } # any pid left
+clean() { [ -z "$(ls -A "$TMP/home")" ] && [ -z "$(ls -A "$TMP/tmpd")" ]; } # nothing left behind
+fixafter() { grep -A1 -F -- "$1" "$TMP/out" | tail -n 1 | grep -qxF -- "  fix: $2"; } # line start, its fix
+
+# --- the cases, each a function that returns 0 when it holds, so the self-check can rerun it
+c_ready() {
+  go; [ "$RC" = 0 ] && has "doctor: ready" && hasre '^ok   bash: [0-9]+\.[0-9]+$' && has "ok   git: $("$REALGIT" --version | grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)" &&
+    hasre '^ok   jq: [0-9.]+$' && hasre '^ok   perl: v[0-9.]+$' && has "ok   curl: 8.7.1" &&
+    has "ok   terraform: 1.16.4 (the plan runner pins 1.16.4)" && has "ok   gh: logged in as maint" &&
+    has "ok   mtf-facts: $PINV" && has "ok   sandbox: sandbox proven sandbox-exec" && has "ok   docker: runner mode available" &&
+    has "ok   ci: CI, GITHUB_ACTIONS and GITHUB_RUN_ID empty or unset" &&
+    ! grep -q '^FAIL' "$TMP/out" && ! grep -q '^ok   plan' "$TMP/out" && clean && ! grep -q '^install' "$TMP/log"
+}
+c_git() { go hide=git; [ "$RC" = 1 ] && fixafter "FAIL git: not installed" "brew install git" && has "doctor: 1 check(s) failed"; }
+c_jq_missing() { go hide=jq; [ "$RC" = 1 ] && fixafter "FAIL jq: not installed" "brew install jq"; }
+c_jq_broken() { go JQ_RC=3; [ "$RC" = 1 ] && fixafter "FAIL jq: jq --version failed" "brew install jq"; }
+c_needs_jq() { # the checks that read with jq say so, not a cause of their own
+  go hide=jq -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 1 ] &&
+    fixafter "FAIL terraform: not checked, needs jq" "brew install jq" && fixafter "FAIL mtf-facts: not checked, needs jq" "brew install jq" &&
+    fixafter "FAIL plan: not checked, needs jq" "brew install jq" && ! grep -q '^session' "$TMP/log" && has "ok   gh: logged in as maint"
+}
+c_needs_perl() { # the checks run under limit or read with perl say so, not a cause of their own
+  go hide=perl; [ "$RC" = 1 ] && fixafter "FAIL perl: not installed" "brew install perl" &&
+    fixafter "FAIL terraform: not checked, needs perl" "brew install perl" && fixafter "FAIL gh: not checked, needs perl" "brew install perl" &&
+    fixafter "FAIL mtf-facts: not checked, needs perl" "brew install perl" && fixafter "FAIL sandbox: not checked, needs perl" "brew install perl" &&
+    fixafter "FAIL docker: not checked, needs perl" "brew install perl" && ! grep -q '^probe' "$TMP/log"
+}
+c_jq_old() { go JQV=1.5; [ "$RC" = 1 ] && fixafter "FAIL jq: 1.5, the scripts need 1.6 or later" "brew install jq"; }
+c_jq_min() { go JQV=1.6; [ "$RC" = 0 ] && has "ok   jq: 1.6"; }
+c_perl() { go hide=perl; [ "$RC" = 1 ] && fixafter "FAIL perl: not installed" "brew install perl"; }
+c_curl() { go hide=curl; [ "$RC" = 1 ] && fixafter "FAIL curl: not installed" "brew install curl"; }
+c_nobrew() { go hide="brew git"; fixafter "FAIL git: not installed" "install Homebrew from https://brew.sh, then brew install git"; }
+c_apt() { go hide=git STUB_OS=Linux SBX_NAME=bwrap; fixafter "FAIL git: not installed" "sudo apt-get install -y git" && has "ok   sandbox: sandbox proven bwrap"; }
+c_noapt() { go hide="git apt-get" STUB_OS=Linux SBX_NAME=bwrap; fixafter "FAIL git: not installed" "install git with the system's package manager"; }
+c_terraform() {
+  go hide=terraform; [ "$RC" = 1 ] && fixafter "FAIL terraform: not installed" "brew tap hashicorp/tap && brew install hashicorp/tap/terraform" &&
+    has "FAIL sandbox: sandbox-exec installed, not proven without terraform" && ! grep -q '^probe' "$TMP/log"
+}
+c_tf_empty() {
+  go TF_EMPTY=1; [ "$RC" = 1 ] && fixafter "FAIL terraform: terraform version -json gave no version" "brew tap hashicorp/tap && brew install hashicorp/tap/terraform"
+}
+c_terraform_linux() { go hide=terraform STUB_OS=Linux; fixafter "FAIL terraform: not installed" "install terraform from https://developer.hashicorp.com/terraform/install"; }
+c_gh_missing() { go hide=gh; [ "$RC" = 1 ] && fixafter "FAIL gh: not installed" "brew install gh, then gh auth login"; }
+GH_NOANSWER_FIX="gh auth status --hostname github.com, then gh auth login if the token is no longer valid"
+c_gh_noanswer() { go GH_API=fail; [ "$RC" = 1 ] && fixafter "FAIL gh: gh api user gave no valid answer" "$GH_NOANSWER_FIX"; }
+c_gh_badtype() { go GH_TYPE=Us3r; [ "$RC" = 1 ] && fixafter "FAIL gh: gh api user gave no valid answer" "$GH_NOANSWER_FIX"; }
+c_gh_botlogin() {
+  go "GH_LOGIN=app[bot]"; [ "$RC" = 0 ] &&
+    fixafter "note gh: logged in, but not as a person (app[bot], User); reviews render and are never posted" "gh auth login as yourself"
+}
+c_gh_logout() { go GH_AUTH=1; [ "$RC" = 1 ] && fixafter "FAIL gh: not logged in" "gh auth login"; }
+c_gh_bot() {
+  go GH_TYPE=Bot; [ "$RC" = 0 ] &&
+    fixafter "note gh: logged in, but not as a person (maint, Bot); reviews render and are never posted" "gh auth login as yourself"
+}
+c_ci_actions() { go GITHUB_ACTIONS=true; [ "$RC" = 0 ] && hasre '^note ci: '; }
+c_ci_runid() { go GITHUB_RUN_ID=1; [ "$RC" = 0 ] && hasre '^note ci: '; }
+c_ci() { go CI=true; [ "$RC" = 0 ] && fixafter "note ci: CI, GITHUB_ACTIONS or GITHUB_RUN_ID is set; reviews render and are never posted" "unset CI GITHUB_ACTIONS GITHUB_RUN_ID"; }
+c_facts_absent() {
+  go hide=mtf-facts; [ "$RC" = 1 ] && has "FAIL mtf-facts: not installed, the pin is $PINV" &&
+    grep -A1 '^FAIL mtf-facts' "$TMP/out" | grep -qF "bash $TMP/skill/mtf-facts-install.sh ~/.local/bin" && ! grep -q '^install' "$TMP/log"
+}
+c_facts_other() { go FACTS_V=v99.0.0; [ "$RC" = 0 ] && has "note mtf-facts: v99.0.0, every feature this skill reads, but not the pin $PINV"; }
+c_facts_old() { go FACTS_OLD=1 FACTS_V=v0.8.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v0\.8\.0, no feature report .*, the pin is $PINV$"; }
+c_facts_pin_nofeat() { go FACTS_FEAT=flag:affected:module-root; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: $PINV, missing flag:profile-check:profile-dir .*, the pin is $PINV$"; }
+c_pin_empty() { # a pin the doctor cannot read is a usage error, never an ok on an empty version
+  local keep="$DOC"; mkskill "$TMP/pe" "$DOC"; perl -pi -e 's/"version": *"[^"]*"/"version": ""/' "$TMP/pe/mtf-facts-pin.json"
+  DOC="$TMP/pe/doctor.sh"; go; DOC="$keep"; [ "$RC" = 2 ] && has "doctor: no release version in mtf-facts-pin.json"
+}
+c_facts_nofeat() { go FACTS_FEAT=flag:affected:module-root FACTS_V=v99.0.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v99\.0\.0, missing flag:profile-check:profile-dir .*, the pin is $PINV$"; }
+c_no_sbx_os() { go STUB_OS=FreeBSD; [ "$RC" = 1 ] && fixafter "FAIL sandbox: no sandbox for FreeBSD" "review on macOS or Linux" && ! grep -q '^probe' "$TMP/log"; }
+c_probe_empty() { go PROBE=empty; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe gave no output" "restore /usr/bin/sandbox-exec, which macOS ships" && clean; }
+c_probe_status() { go PROBE=status; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe ended with status 1" "restore /usr/bin/sandbox-exec, which macOS ships"; }
+c_probe_term() { # TERM during the probe: the run directory goes with the doctor
+  local cp="$TMP/tt.sh" keep="$DOC" s=1 child
+  perl -pe 's/limit 120 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  mkskill "$TMP/tt" "$cp"; DOC="$TMP/tt/doctor.sh"; rm -f "$TMP/log.child"
+  go bg=1 PROBE=hang; DOC="$keep"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
+  kill -TERM "$BGPID"; wait "$BGPID"; RC=$?
+  [ "$RC" = 143 ] && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
+  child="$(cat "$TMP/log.child" 2> /dev/null)"; [ -z "$child" ] || kill $child 2> /dev/null
+  sleep 3 # a weakened copy leaves its probe to the limit
+  return "$s"
+}
+c_probe_int() { # Ctrl-C on the perl branch of limit: INT to the doctor's group ends the probe's group too
+  local cp="$TMP/ti.sh" keep="$DOC" s=1 child
+  perl -pe 's/limit 120 bash/limit 5 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  mkskill "$TMP/ti" "$cp"; DOC="$TMP/ti/doctor.sh"; rm -f "$TMP/log.child"
+  go bg=1 PROBE=hang; DOC="$keep"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
+  child="$(cat "$TMP/log.child" 2> /dev/null)"
+  kill -INT -- "-$BGPID"; wait "$BGPID"; RC=$?
+  sleep 1; [ "$RC" = 130 ] && [ -n "$child" ] && ! alive $child && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
+  [ -z "$child" ] || kill $child 2> /dev/null
+  return "$s"
+}
+c_tmpdir() { go TMPDIR=/nonexistent/tmp; [ "$RC" = 2 ] && has "doctor: TMPDIR is not a writable directory" && ! grep -q '^probe' "$TMP/log"; }
+c_tmpdir_ro() { # refused at the start, before any check line
+  [ "$(id -u)" != 0 ] || { echo "note running as root, c_tmpdir_ro skipped"; return 0; }
+  mkdir -p "$TMP/ro"; chmod 555 "$TMP/ro"
+  go TMPDIR="$TMP/ro"; [ "$RC" = 2 ] && has "doctor: TMPDIR is not a writable directory" && ! grep -q '^ok ' "$TMP/out"
+}
+c_probe_timeout() { # the time limit lowered in a copy: the probe's whole process group ends with it
+  local cp="$TMP/to.sh" keep="$DOC" t0=$SECONDS s=1 child
+  perl -pe 's/limit 120 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  mkskill "$TMP/to" "$cp"; DOC="$TMP/to/doctor.sh"; rm -f "$TMP/log.child"
+  go PROBE=hang ${GNU_WITH-}; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
+  [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
+    [ $((SECONDS - t0)) -lt 30 ] && [ -n "$child" ] && sleep 1 && ! alive $child && s=0
+  [ -z "$child" ] || kill $child 2> /dev/null
+  return "$s"
+}
+GNU_TIMEOUT="$(command -v timeout || command -v gtimeout)" # GNU coreutils, where installed
+[ -z "$GNU_TIMEOUT" ] || { mkdir -p "$TMP/t/timeout"; ln -s "$GNU_TIMEOUT" "$TMP/t/timeout/timeout"; }
+gnu_timeout() { [ -n "$GNU_TIMEOUT" ] && "$TMP/t/timeout/timeout" --version 2>&1 | grep -q 'GNU coreutils'; }
+c_probe_timeout_gnu() { # the same through timeout, which limit takes first
+  gnu_timeout || { echo "note no GNU timeout installed, c_probe_timeout_gnu skipped"; return 0; }
+  GNU_WITH=with=timeout c_probe_timeout
+}
+c_sbx_missing() { go hide=sandbox-exec; [ "$RC" = 1 ] && fixafter "FAIL sandbox: sandbox-exec not installed" "restore /usr/bin/sandbox-exec, which macOS ships"; }
+c_bwrap_missing() { go hide=bwrap STUB_OS=Linux; [ "$RC" = 1 ] && fixafter "FAIL sandbox: bwrap not installed" "sudo apt-get install -y bubblewrap, with unprivileged user namespaces enabled"; }
+c_sbx_unproven() {
+  go PROBE=leak; [ "$RC" = 1 ] && fixafter "FAIL sandbox: sandbox unproven: leak or fault: open ipv6" "restore /usr/bin/sandbox-exec, which macOS ships" && clean
+}
+c_probe_dir() { go; grep -qE "^probe probe $TMP/tmpd/pr-review\.[A-Za-z0-9]{6}$" "$TMP/log" && clean; }
+c_docker() {
+  go DOCKER_RC=1; [ "$RC" = 0 ] &&
+    fixafter "note docker: docker info gave no answer; the plan pass runs in laptop mode and the test pass does not run" "start Docker"
+}
+c_docker_absent() {
+  go hide=docker; [ "$RC" = 0 ] &&
+    fixafter "note docker: not installed; the plan pass runs in laptop mode and the test pass does not run" "install Docker from https://docs.docker.com/get-docker/ and start it"
+}
+ARN=arn:aws:iam::123456789012:role/review
+c_plan_ok() {
+  go -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 0 ] && has "ok   plan: a session on $ARN issued with profile dev" && has "ok   aws: aws-cli/2.15.0" &&
+    grep -qxF "session dev $ARN modulestf-doctor" "$TMP/log" && ! grep -q AccessKeyId "$TMP/out" && clean
+}
+c_plan_fail() {
+  go SESSION=fail -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 1 ] &&
+    fixafter "FAIL plan: assume-role failed or timed out" "aws sso login --profile dev, or let the profile assume $ARN (plan-pass.md, Credentials)"
+}
+AWS_FIX="install AWS CLI version 2 from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+c_aws_v1() {
+  go AWS_V=1.29.0 -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 1 ] && fixafter "FAIL aws: AWS CLI version 2 not installed" "$AWS_FIX" &&
+    fixafter "FAIL plan: not checked, needs AWS CLI version 2" "$AWS_FIX" && ! grep -q '^session' "$TMP/log"
+}
+c_plan_silent() {
+  go SESSION=silent -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 1 ] &&
+    fixafter "FAIL plan: session failed" "aws sso login --profile dev, or let the profile assume $ARN (plan-pass.md, Credentials)"
+}
+c_no_plan() { go; ! grep -q '^session' "$TMP/log" && ! grep -q '^FAIL aws' "$TMP/out"; }
+c_install() { # a trailing slash taken off
+  go -- --install-mtf-facts /opt/x//; grep -qxF "install /opt/x" "$TMP/log" && has "     mtf-facts stub installed to /opt/x/mtf-facts" &&
+    has "ok   install: mtf-facts $PINV in /opt/x" &&
+    fixafter "note path: /opt/x is not on PATH" "add /opt/x to PATH in your shell profile"
+}
+c_install_fail() {
+  go INSTALL=fail -- --install-mtf-facts /opt/x; [ "$RC" = 1 ] && has "     mtf-facts-install: download failed" &&
+    fixafter "FAIL install: mtf-facts-install.sh ended with status 1" "check the directory and the network, then run the doctor again with --install-mtf-facts" &&
+    ! grep -q '^note path' "$TMP/out"
+}
+c_usage() {
+  local s=0
+  go -- --plan --profile my.profile --role-arn "$ARN"; [ "$RC" = 2 ] || s=1 # the pattern plan-session.sh takes
+  go -- --plan; [ "$RC" = 2 ] || s=1
+  go -- --plan --profile dev; [ "$RC" = 2 ] || s=1
+  go -- --plan --profile dev --role-arn arn:aws:iam::1:role/x; [ "$RC" = 2 ] || s=1
+  go -- --profile dev --role-arn "$ARN"; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts rel/dir; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts ""; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts /; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts /a:b; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts "$(printf '/a\tb')"; [ "$RC" = 2 ] || s=1
+  go -- --plan --profile dev --role-arn "arn:aws:iam::123456789012:role/$(printf 'r%.0s' $(seq 513))"; [ "$RC" = 2 ] || s=1
+  go -- --bogus; [ "$RC" = 2 ] || s=1
+  return "$s"
+}
+c_mcp() { go; fixafter "note mcp: the Terraform MCP server is an agent setting this script cannot see" "add it under the name terraform (README, Quick start)"; }
+c_bash_old() { # the bash on PATH, not the shell that runs the doctor
+  go BASHV=3.1; [ "$RC" = 1 ] && fixafter "FAIL bash: 3.1, the scripts need 3.2 or later" "brew install bash"
+}
+c_bash32() { # the script parses and runs its version checks under the shell macOS ships, when there is one
+  [ -x /bin/bash ] && [ "$(/bin/bash -c 'echo ${BASH_VERSINFO[0]}')" = 3 ] || return 0
+  rm -f "$TMP/base/bash"; ln -s /bin/bash "$TMP/base/bash"; go; local s=$RC
+  rm -f "$TMP/base/bash"; ln -s "$(command -v bash)" "$TMP/base/bash"
+  [ "$s" = 0 ] && has "ok   bash: 3.2"
+}
+
+CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_noapt c_terraform c_terraform_linux
+c_gh_missing c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing
+c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_timeout c_probe_timeout_gnu c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
+for c in $CASES; do "$c"; r=$?; [ "$r" = 0 ] || { echo "--- $c"; cat "$TMP/out"; }; check "$c" "$r"; done
+
+# review-run.sh doctor runs doctor.sh beside it with the same arguments.
+bash "$REF/review-run.sh" doctor --bogus > "$TMP/rr.out" 2>&1; rc=$?
+check "review-run.sh doctor passes its arguments to doctor.sh" "$([ "$rc" = 2 ] && grep -q '^doctor: usage' "$TMP/rr.out"; echo $?)"
+
+# Negative self-check: each weakened copy must fail the case it names.
+mutate() { # name, perl substitution, case function
+  local d="$TMP/mut"; rm -rf "$d"; cp "$REF/doctor.sh" "$TMP/m.sh"; perl -0pi -e "$2" "$TMP/m.sh"
+  if cmp -s "$TMP/m.sh" "$REF/doctor.sh"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
+  mkskill "$d" "$TMP/m.sh"; local keep="$DOC"; DOC="$d/doctor.sh"
+  "$3" > /dev/null 2>&1; local s=$?; DOC="$keep"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+}
+mutate "the bash line dropped" 's/^if \[ -n "\$v" \] && ver_ge "\$v" 3\.2.*\n//m' c_ready
+mutate "the git check dropped" 's/^if v="\$\(git --version.*\n//m' c_git
+mutate "the jq minimum dropped" 's/elif ver_ge "\$v" 1\.6; then/elif true; then/' c_jq_old
+mutate "the jq minimum off by one" 's/ver_ge "\$v" 1\.6/ver_ge "\$v" 1.7/' c_jq_min
+mutate "the perl check dropped" 's/^if v="\$\(perl -e.*\n//m' c_perl
+mutate "the curl check dropped" 's/^if v="\$\(curl --version.*\n//m' c_curl
+mutate "the Homebrew presence test dropped" 's/\[ "\$OS" = Darwin \] && command -v brew > \/dev\/null 2>&1/[ "\$OS" = Darwin ]/' c_nobrew
+mutate "the apt-get fix dropped" 's/echo "sudo apt-get install -y \$3"/echo "install \$1 with the system.s package manager"/' c_apt
+mutate "terraform asked to make its checkpoint call" 's/env CHECKPOINT_DISABLE=1 //' c_ready
+mutate "a version of null taken from terraform" 's/jq -r .\.terraform_version \| strings. 2> \/dev\/null \| grep -E .[^\n]*. \| head -n 1/jq -r .terraform_version/' c_tf_empty
+mutate "the terraform check dropped" 's/^elif ! command -v terraform > \/dev\/null 2>&1; then bad terraform "not installed" "\$tf_fix"\n//m' c_terraform
+mutate "gh auth status not read" 's/elif ! limit 30 gh auth status/elif false \&\& gh auth status/' c_gh_logout
+mutate "the gh account type not read" 's/elif \[ "\$type" != User \] \|\|/elif false ||/' c_gh_bot
+mutate "the CI variables not read" 's/if \[ -z "\$\{CI-\}\$\{GITHUB_ACTIONS-\}\$\{GITHUB_RUN_ID-\}" \]; then/if true; then/' c_ci
+mutate "mtf-facts not held to the pin" 's/\[ "\$FACTS_VERSION" = "\$want" \]/true/' c_facts_other
+mutate "a binary missing a feature taken as current" 's/ \|\| \[ "\$\(facts_line\)" != "mtf-facts: \$FACTS_VERSION" \]//' c_facts_nofeat
+mutate "the pin version taken before the feature report" 's/  elif \[ "\$FACTS_STATE" != ok \]/  elif [ "\$FACTS_VERSION" = "\$want" ]; then ok mtf-facts "\$want"\n  elif [ "\$FACTS_STATE" != ok ]/' c_facts_pin_nofeat
+mutate "an unreadable pin taken" 's/\|\| die "no release version in mtf-facts-pin.json"/|| true/' c_pin_empty
+mutate "a missing mtf-facts not failed" 's/if \[ -z "\$FACTS_BIN" \]; then bad mtf-facts/if [ -z "\$FACTS_BIN" ]; then note mtf-facts/' c_facts_absent
+mutate "the sandbox tool presence dropped" 's/elif ! command -v "\$sbx" > \/dev\/null 2>&1; then bad sandbox[^\n]*\n//' c_sbx_missing
+mutate "the bwrap name on Linux" 's/Linux\) sbx=bwrap/Linux) sbx=sandbox-exec/' c_bwrap_missing
+mutate "the probe result not read" 's/if \[ "\$rc" = 0 \] && \[ -n "\$proven" \]; then/if true; then/' c_sbx_unproven
+mutate "the probe status not read" 's/if \[ "\$rc" = 0 \] && \[ -n "\$proven" \]; then/if [ -n "\$proven" ]; then/' c_probe_status
+mutate "no EXIT trap" 's/^trap cleanup EXIT\n//m' c_probe_term
+mutate "an unresolved TMPDIR taken" 's/\|\| die "TMPDIR is not a writable directory"/|| true/' c_tmpdir
+# A case that skips passes; its mutation runs only where the case runs.
+[ "$(id -u)" = 0 ] || mutate "a TMPDIR that is not writable taken" 's/ &&\n  \[ -w "\$tmp_root" \] \|\|/ ||/' c_tmpdir_ro
+mutate "no INT handler in the perl branch of limit" 's/^      \$SIG\{INT\} = sub[^\n]*\n//m' c_probe_int
+mutate "the probe given a run directory of another shape" 's/\/pr-review\.XXXXXX/\/doctor.XXXXXX/' c_probe_dir
+mutate "the probe directory kept" 's/rm -rf -- "\$d"; \}; d=""; \}/:; }; d=""; }/' c_probe_dir
+mutate "docker info not run" 's/limit 30 docker info > \/dev\/null 2>&1/true/' c_docker
+mutate "a failed session taken" 's/elif err="\$\(bash "\$HERE\/plan-session.sh"[^\n]*/elif true; then/' c_plan_fail
+mutate "the AWS CLI version not checked" 's/if ! \[\[ "\$av" =~ \^aws-cli\/2\\\.\[0-9\]\+ \]\]; then bad aws/if false; then bad aws/' c_aws_v1
+mutate "an empty session reason" 's/\$\{why:-session failed\}/\$why/' c_plan_silent
+mutate "the session asked for without --plan" 's/^if \[ "\$plan" = true \]; then\n  aws_fix/if true; then\n  aws_fix/m' c_no_plan
+mutate "the installer run with no flag" 's/^if \[ -n "\$install" \]; then/if true; then/m' c_ready
+mutate "the PATH note dropped" 's/note path "\$install is not on PATH"[^;]*;/:;/' c_install
+mutate "the role ARN not checked" 's/\[\[ "\$role" =~ \^arn:aws\[a-z-\]\*:iam::\[0-9\]\{12\}/[[ "\$role" =~ ^arn:aws[a-z-]*:iam::[0-9]{1,12}/' c_usage
+mutate "the exit status ignores failures" 's/^echo "doctor: \$fails check\(s\) failed"; exit 1$/echo "doctor: \$fails check(s) failed"; exit 0/m' c_git
+mutate "a bash below the minimum taken" 's/else bad bash "\$\{v:-not installed\}/else note bash "\${v:-not installed}/' c_bash_old
+mutate "the jq presence dropped" 's/^if ! command -v jq > \/dev\/null 2>&1; then bad jq "not installed" "\$\(pkg jq jq jq\)"\nelif/if/m' c_jq_missing
+mutate "the jq exit status dropped" 's/v="\$\(jq --version 2> \/dev\/null \| ver_of\)"/v="\$({ jq --version 2> \/dev\/null; true; } | ver_of)"/' c_jq_broken
+mutate "the interpreter's own version read" 's/v="\$\(bash -c .echo "\$\{BASH_VERSINFO\[0\]\}\.\$\{BASH_VERSINFO\[1\]\}". 2> \/dev\/null \| ver_of\)" \|\| v=""/v="\${BASH_VERSINFO[0]}.\${BASH_VERSINFO[1]}"/' c_bash_old
+mutate "the perl need of the gh check dropped" 's/! needs gh \$lim_needs/false/' c_needs_perl
+mutate "the jq need of the terraform check dropped" 's/! needs terraform \$lim_needs jq/false/' c_needs_jq
+mutate "limit taken as needing no perl" 's/^lim_needs=perl/lim_needs=""/m' c_needs_perl
+mutate "the gh presence dropped" 's/^elif ! command -v gh > \/dev\/null 2>&1; then bad gh "not installed" "\$gh_fix"\n//m' c_gh_missing
+mutate "a gh api user with no answer taken" 's/bad gh "gh api user gave no valid answer"/note gh "gh api user gave no valid answer"/' c_gh_noanswer
+mutate "gh asked about another host" 's/gh auth status --hostname github\.com/gh auth status/' c_ready
+mutate "gh api asked about another host" 's/gh api --hostname github\.com user/gh api user/' c_ready
+mutate "a gh account type outside its shape taken" 's/ \|\| ! \[\[ "\$type" =~ \^\[A-Za-z\]\{1,32\}\$ \]\]//' c_gh_badtype
+mutate "a bot login taken as a person" 's/ \|\| \[\[ "\$login" == \*"\[bot\]" \]\]//' c_gh_botlogin
+mutate "a failed install taken" 's/if \[ "\$irc" != 0 \]; then/if false; then/' c_install_fail
+mutate "a trailing slash kept" 's/^  while \[ "\$\{install%\/\}" != "\$install" \]; do install="\$\{install%\/\}"; done\n//m' c_install
+mutate "a colon in the install directory taken" 's/^  case "\$install" in \*:\*\) die[^\n]*\n//m' c_usage
+mutate "the role name cap dropped" 's/ && \[ "\$\{#rname\}" -le 512 \]//' c_usage
+mutate "an empty install directory taken" 's/ && \[ -n "\$install" \] \|\|/ ||/' c_usage
+! gnu_timeout || mutate "the probe left out of its group by timeout" 's/then timeout -k 2 "\$s"/then timeout --foreground -k 2 "\$s"/' c_probe_timeout_gnu
+mutate "GITHUB_ACTIONS not read" 's/\$\{GITHUB_ACTIONS-\}//' c_ci_actions
+mutate "GITHUB_RUN_ID not read" 's/\$\{GITHUB_RUN_ID-\}//' c_ci_runid
+mutate "the profile pattern of prepare" 's/\^\[A-Za-z0-9_\]\[A-Za-z0-9_-\]\{0,63\}\$/^[A-Za-z0-9][A-Za-z0-9_.+=,@-]{0,63}\$/' c_usage
+mutate "an OS with no sandbox not failed" 's/^if \[ -z "\$sbx" \]; then bad sandbox "no sandbox for \$OS" "review on macOS or Linux"\nelif/if/m' c_no_sbx_os
+mutate "the probe killed without its process group" 's/kill "KILL", -\$pid/kill "KILL", \$pid/' c_probe_timeout
+mutate "the timeout reason dropped" 's/elif \[ "\$rc" = 124 \]; then/elif false; then/' c_probe_timeout
+mutate "the empty probe reason dropped" 's/\$\{why:-probe gave no output\}/\$why/' c_probe_empty
+mutate "the docker presence dropped" 's/^elif ! command -v docker > \/dev\/null 2>&1; then\n[^\n]*\n//m' c_docker_absent
+mutate "the MCP note dropped" 's/^echo "note mcp:[^\n]*\n//m' c_mcp
+
+if [ "$fails" = 0 ]; then echo "all doctor checks passed"; else echo "$fails doctor check(s) FAILED"; exit 1; fi

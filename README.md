@@ -70,7 +70,14 @@ How the skills fit together, and which skills come next: [docs/skills-architectu
    bash .agents/skills/terraform-module-pr-review/references/mtf-facts-install.sh ~/.local/bin
    ```
 
-4. Ask your agent:
+4. Check the machine. The doctor prints one line per prerequisite and the exact step that fixes each gap, and changes nothing unless you pass `--install-mtf-facts <dir>`. Add `--plan --profile <name> --role-arn <arn>` to check the plan pass's AWS session too; the AWS CLI may then keep its credential cache. The checks are in [doctor.md](.agents/skills/terraform-module-pr-review/references/doctor.md).
+
+   ```bash
+   # from the root of your clone of this repository
+   bash .agents/skills/terraform-module-pr-review/references/review-run.sh doctor
+   ```
+
+5. Ask your agent:
 
    ```text
    review terraform-aws-modules/terraform-aws-lambda#780
