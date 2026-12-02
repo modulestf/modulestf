@@ -73,7 +73,7 @@ tool gh << 'EOF'
 case "$1" in
   auth) [ "$*" = "auth status --hostname github.com" ] || exit 9; exit "${GH_AUTH:-0}" ;;
   api) [ "$2 $3 $4" = "--hostname github.com user" ] || exit 9
-    [ "${GH_API-}" = fail ] && exit 1; echo "${GH_LOGIN:-maint} ${GH_TYPE:-User}" ;;
+    [ "${GH_API-}" = fail ] && exit 1; echo "${GH_LOGIN:-maint} ${GH_TYPE:-User}"; [ -z "${GH_EXTRA-}" ] || echo "$GH_EXTRA" ;;
 esac
 EOF
 tool mtf-facts << 'EOF'
@@ -120,6 +120,14 @@ if [ "${PROBE-}" = hang ]; then # a child in the probe's process group, then a w
   sleep 300 > /dev/null 2>&1 &
   echo "$! $$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
 fi
+if [ "${PROBE-}" = orphan ]; then # a child in a process group of its own that holds the probe's stdout open
+  perl -e 'setpgrp(0, 0); sleep 300' &
+  echo "$! $$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
+fi
+if [ "${PROBE-}" = deaf ]; then # TERM ignored, so the time limit has to end it with KILL
+  trap '' TERM; echo "$$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
+fi
+[ "${PROBE-}" = killed ] && { echo "probe killed"; kill -KILL $$; }
 echo "canary: open"; echo "sandbox unproven: leak or fault: open ipv6"; exit 1
 EOF
   cat > "$1/plan-session.sh" << 'EOF'
@@ -207,6 +215,7 @@ c_gh_botlogin() {
   go "GH_LOGIN=app[bot]"; [ "$RC" = 0 ] &&
     fixafter "note gh: logged in, but not as a person (app[bot], User); reviews render and are never posted" "gh auth login as yourself"
 }
+c_gh_multiline() { go "GH_EXTRA=other User"; [ "$RC" = 1 ] && fixafter "FAIL gh: gh api user gave no valid answer" "$GH_NOANSWER_FIX"; }
 c_gh_logout() { go GH_AUTH=1; [ "$RC" = 1 ] && fixafter "FAIL gh: not logged in" "gh auth login"; }
 c_gh_bot() {
   go GH_TYPE=Bot; [ "$RC" = 0 ] &&
@@ -232,7 +241,7 @@ c_probe_empty() { go PROBE=empty; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe
 c_probe_status() { go PROBE=status; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe ended with status 1" "restore /usr/bin/sandbox-exec, which macOS ships"; }
 c_probe_term() { # TERM during the probe: the run directory goes with the doctor
   local cp="$TMP/tt.sh" keep="$DOC" s=1 child
-  perl -pe 's/limit 120 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 240 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/tt" "$cp"; DOC="$TMP/tt/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=hang; DOC="$keep"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
@@ -244,7 +253,7 @@ c_probe_term() { # TERM during the probe: the run directory goes with the doctor
 }
 c_probe_int() { # Ctrl-C on the perl branch of limit: INT to the doctor's group ends the probe's group too
   local cp="$TMP/ti.sh" keep="$DOC" s=1 child
-  perl -pe 's/limit 120 bash/limit 5 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 240 bash/limit 5 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/ti" "$cp"; DOC="$TMP/ti/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=hang; DOC="$keep"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
@@ -262,7 +271,7 @@ c_tmpdir_ro() { # refused at the start, before any check line
 }
 c_probe_timeout() { # the time limit lowered in a copy: the probe's whole process group ends with it
   local cp="$TMP/to.sh" keep="$DOC" t0=$SECONDS s=1 child
-  perl -pe 's/limit 120 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 240 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/to" "$cp"; DOC="$TMP/to/doctor.sh"; rm -f "$TMP/log.child"
   go PROBE=hang ${GNU_WITH-}; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
   [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
@@ -270,12 +279,58 @@ c_probe_timeout() { # the time limit lowered in a copy: the probe's whole proces
   [ -z "$child" ] || kill $child 2> /dev/null
   return "$s"
 }
-GNU_TIMEOUT="$(command -v timeout || command -v gtimeout)" # GNU coreutils, where installed
+GNU_TIMEOUT="" # GNU coreutils timeout under either name, also when another timeout comes first on PATH
+for t in timeout gtimeout; do
+  p="$(command -v "$t")" && "$p" --version 2>&1 < /dev/null | grep -q 'GNU coreutils' && { GNU_TIMEOUT="$p"; break; }
+done
 [ -z "$GNU_TIMEOUT" ] || { mkdir -p "$TMP/t/timeout"; ln -s "$GNU_TIMEOUT" "$TMP/t/timeout/timeout"; }
 gnu_timeout() { [ -n "$GNU_TIMEOUT" ] && "$TMP/t/timeout/timeout" --version 2>&1 | grep -q 'GNU coreutils'; }
 c_probe_timeout_gnu() { # the same through timeout, which limit takes first
   gnu_timeout || { echo "note no GNU timeout installed, c_probe_timeout_gnu skipped"; return 0; }
   GNU_WITH=with=timeout c_probe_timeout
+}
+# A timeout that is not GNU coreutils, as BSD's: it answers --version with an error and is never used.
+mkdir -p "$TMP/t/bsdtimeout"
+cat > "$TMP/t/bsdtimeout/timeout" << 'EOF'
+#!/bin/sh
+[ "$1" = --version ] && { echo "timeout: unrecognized option" >&2; exit 1; }
+echo "bsd timeout used" >> "$STUB_LOG"; exit 99
+EOF
+chmod 755 "$TMP/t/bsdtimeout/timeout"
+c_bsd_timeout() { go with=bsdtimeout; [ "$RC" = 0 ] && has "doctor: ready" && ! grep -q '^bsd timeout used' "$TMP/log"; }
+c_probe_orphan() { # a probe child in a process group of its own holds stdout open: the doctor still ends at the limit
+  local cp="$TMP/po.sh" keep="$DOC" s=1 child
+  perl -pe 's/limit 240 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  mkskill "$TMP/po" "$cp"; DOC="$TMP/po/doctor.sh"; rm -f "$TMP/log.child"
+  go bg=1 PROBE=orphan ${GNU_WITH-}; DOC="$keep"
+  for _ in $(seq 100); do grep -q '^doctor: ' "$TMP/out" && break; sleep 0.2; done
+  if grep -q '^doctor: ' "$TMP/out"; then wait "$BGPID"; RC=$?
+  else kill -KILL -- "-$BGPID" 2> /dev/null; wait "$BGPID"; RC=hung; fi
+  child="$(cat "$TMP/log.child" 2> /dev/null)"; [ -z "$child" ] || kill $child 2> /dev/null
+  [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
+  return "$s"
+}
+c_probe_orphan_gnu() {
+  gnu_timeout || { echo "note no GNU timeout installed, c_probe_orphan_gnu skipped"; return 0; }
+  GNU_WITH=with=timeout c_probe_orphan
+}
+c_probe_deaf_gnu() { # TERM ignored: timeout ends the probe with KILL and exits 137, still a time out
+  gnu_timeout || { echo "note no GNU timeout installed, c_probe_deaf_gnu skipped"; return 0; }
+  local cp="$TMP/pd.sh" keep="$DOC" t0=$SECONDS s=1 child
+  perl -pe 's/limit 240 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  mkskill "$TMP/pd" "$cp"; DOC="$TMP/pd/doctor.sh"; rm -f "$TMP/log.child"
+  go PROBE=deaf with=timeout; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
+  [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
+    [ $((SECONDS - t0)) -lt 30 ] && [ -n "$child" ] && ! alive $child && s=0
+  [ -z "$child" ] || kill -KILL $child 2> /dev/null
+  return "$s"
+}
+c_probe_killed() { # a probe ended by KILL before the limit is no time out
+  go PROBE=killed ${GNU_WITH-}; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe killed" "restore /usr/bin/sandbox-exec, which macOS ships"
+}
+c_probe_killed_gnu() {
+  gnu_timeout || { echo "note no GNU timeout installed, c_probe_killed_gnu skipped"; return 0; }
+  GNU_WITH=with=timeout c_probe_killed
 }
 c_sbx_missing() { go hide=sandbox-exec; [ "$RC" = 1 ] && fixafter "FAIL sandbox: sandbox-exec not installed" "restore /usr/bin/sandbox-exec, which macOS ships"; }
 c_bwrap_missing() { go hide=bwrap STUB_OS=Linux; [ "$RC" = 1 ] && fixafter "FAIL sandbox: bwrap not installed" "sudo apt-get install -y bubblewrap, with unprivileged user namespaces enabled"; }
@@ -327,6 +382,13 @@ c_usage() {
   go -- --plan --profile dev; [ "$RC" = 2 ] || s=1
   go -- --plan --profile dev --role-arn arn:aws:iam::1:role/x; [ "$RC" = 2 ] || s=1
   go -- --profile dev --role-arn "$ARN"; [ "$RC" = 2 ] || s=1
+  go -- --profile ""; [ "$RC" = 2 ] || s=1 # a flag passed empty is still passed
+  go -- --role-arn ""; [ "$RC" = 2 ] || s=1
+  go -- --plan --profile dev --role-arn arn:awsfoo:iam::123456789012:role/x; [ "$RC" = 2 ] || s=1 # the partition of plan-session.sh
+  go -- --plan --profile dev --role-arn arn:aws-:iam::123456789012:role/x; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts /tmp/..; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts /a//b; [ "$RC" = 2 ] || s=1
+  go -- --install-mtf-facts /a/.; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts rel/dir; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts ""; [ "$RC" = 2 ] || s=1
   go -- --install-mtf-facts /; [ "$RC" = 2 ] || s=1
@@ -348,8 +410,8 @@ c_bash32() { # the script parses and runs its version checks under the shell mac
 }
 
 CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_noapt c_terraform c_terraform_linux
-c_gh_missing c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing
-c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_timeout c_probe_timeout_gnu c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
+c_gh_missing c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_multiline c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing
+c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_timeout c_probe_timeout_gnu c_bsd_timeout c_probe_orphan c_probe_orphan_gnu c_probe_deaf_gnu c_probe_killed c_probe_killed_gnu c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
 for c in $CASES; do "$c"; r=$?; [ "$r" = 0 ] || { echo "--- $c"; cat "$TMP/out"; }; check "$c" "$r"; done
 
 # review-run.sh doctor runs doctor.sh beside it with the same arguments.
@@ -401,7 +463,13 @@ mutate "an empty session reason" 's/\$\{why:-session failed\}/\$why/' c_plan_sil
 mutate "the session asked for without --plan" 's/^if \[ "\$plan" = true \]; then\n  aws_fix/if true; then\n  aws_fix/m' c_no_plan
 mutate "the installer run with no flag" 's/^if \[ -n "\$install" \]; then/if true; then/m' c_ready
 mutate "the PATH note dropped" 's/note path "\$install is not on PATH"[^;]*;/:;/' c_install
-mutate "the role ARN not checked" 's/\[\[ "\$role" =~ \^arn:aws\[a-z-\]\*:iam::\[0-9\]\{12\}/[[ "\$role" =~ ^arn:aws[a-z-]*:iam::[0-9]{1,12}/' c_usage
+mutate "the role ARN not checked" 's/:iam::\[0-9\]\{12\}:role/:iam::[0-9]{1,12}:role/' c_usage
+mutate "the role ARN partition of prepare" 's/\^arn:aws\(-\[a-z\]\+\)\*:/^arn:aws[a-z-]*:/' c_usage
+mutate "an empty --profile or --role-arn taken without --plan" 's/\[ -z "\$given" \]/[ -z "\$profile\$role" ]/' c_usage
+mutate "an empty, . or .. install segment taken" 's/^  case "\$install\/" in[^\n]*\n//m' c_usage
+mutate "a multi-line gh api user answer taken" 's/^  case "\$id" in[^\n]*\n//m' c_gh_multiline
+mutate "a timeout that is not GNU coreutils taken" 's/ && "\$t" --version 2> \/dev\/null < \/dev\/null \| grep -q .GNU coreutils.//' c_bsd_timeout
+mutate "the probe output read through a pipe" 's/^  limit 240 bash -c [^\n]*/  out="\$(limit 240 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out"/m' c_probe_orphan
 mutate "the exit status ignores failures" 's/^echo "doctor: \$fails check\(s\) failed"; exit 1$/echo "doctor: \$fails check(s) failed"; exit 0/m' c_git
 mutate "a bash below the minimum taken" 's/else bad bash "\$\{v:-not installed\}/else note bash "\${v:-not installed}/' c_bash_old
 mutate "the jq presence dropped" 's/^if ! command -v jq > \/dev\/null 2>&1; then bad jq "not installed" "\$\(pkg jq jq jq\)"\nelif/if/m' c_jq_missing
@@ -421,7 +489,9 @@ mutate "a trailing slash kept" 's/^  while \[ "\$\{install%\/\}" != "\$install" 
 mutate "a colon in the install directory taken" 's/^  case "\$install" in \*:\*\) die[^\n]*\n//m' c_usage
 mutate "the role name cap dropped" 's/ && \[ "\$\{#rname\}" -le 512 \]//' c_usage
 mutate "an empty install directory taken" 's/ && \[ -n "\$install" \] \|\|/ ||/' c_usage
-! gnu_timeout || mutate "the probe left out of its group by timeout" 's/then timeout -k 2 "\$s"/then timeout --foreground -k 2 "\$s"/' c_probe_timeout_gnu
+! gnu_timeout || mutate "the probe left out of its group by timeout" 's/"\$lim_tool" -k 2 "\$s"/"\$lim_tool" --foreground -k 2 "\$s"/' c_probe_timeout_gnu
+! gnu_timeout || mutate "a KILL at the limit not read as a time out" 's/^    if \[ "\$rc" = 137 \][^\n]*\n//m' c_probe_deaf_gnu
+! gnu_timeout || mutate "any KILL read as a time out" 's/ && \[ \$\(\(SECONDS - t0\)\) -ge "\$s" \]//' c_probe_killed_gnu
 mutate "GITHUB_ACTIONS not read" 's/\$\{GITHUB_ACTIONS-\}//' c_ci_actions
 mutate "GITHUB_RUN_ID not read" 's/\$\{GITHUB_RUN_ID-\}//' c_ci_runid
 mutate "the profile pattern of prepare" 's/\^\[A-Za-z0-9_\]\[A-Za-z0-9_-\]\{0,63\}\$/^[A-Za-z0-9][A-Za-z0-9_.+=,@-]{0,63}\$/' c_usage

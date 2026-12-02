@@ -14,23 +14,23 @@ export LC_ALL=C
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 die() { echo "doctor: $1" >&2; exit 2; }
 
-plan=false profile="" role="" install=""
+plan=false profile="" role="" install="" given="" # given: the flags passed, as a check of a flag passed empty
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --plan) plan=true; shift ;;
-    --profile) profile="${2-}"; shift 2 || die "--profile needs a name" ;;
-    --role-arn) role="${2-}"; shift 2 || die "--role-arn needs an ARN" ;;
+    --profile) profile="${2-}"; given="$given profile"; shift 2 || die "--profile needs a name" ;;
+    --role-arn) role="${2-}"; given="$given role"; shift 2 || die "--role-arn needs an ARN" ;;
     --install-mtf-facts) install="${2-}"; shift 2 && [ -n "$install" ] || die "--install-mtf-facts needs a directory" ;;
     *) die "usage: doctor.sh [--plan --profile <name> --role-arn <arn>] [--install-mtf-facts <dir>]" ;;
   esac
 done
 if [ "$plan" = true ]; then
-  # The profile pattern of plan-session.sh, the stricter one; the role checks of review-run.sh prepare.
+  # The profile and role ARN patterns of plan-session.sh, the stricter ones; the length caps of review-run.sh prepare.
   [[ "$profile" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$ ]] || die "--plan needs --profile with a profile name"
-  [[ "$role" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] && [ "${#role}" -le 600 ] &&
+  [[ "$role" =~ ^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] && [ "${#role}" -le 600 ] &&
     rname="${role#*:role/}" && [ "${#rname}" -le 512 ] || die "--plan needs --role-arn with a role ARN"
 else
-  [ -z "$profile$role" ] || die "--profile and --role-arn go with --plan"
+  [ -z "$given" ] || die "--profile and --role-arn go with --plan"
 fi
 if [ -n "$install" ]; then
   case "$install" in /*) ;; *) die "--install-mtf-facts needs an absolute directory" ;; esac
@@ -38,6 +38,7 @@ if [ -n "$install" ]; then
   ! [[ "$install" =~ [[:cntrl:]] ]] || die "--install-mtf-facts takes no control character"
   while [ "${install%/}" != "$install" ]; do install="${install%/}"; done
   [ -n "$install" ] || die "--install-mtf-facts needs a directory other than /"
+  case "$install/" in *//* | */./* | */../*) die "--install-mtf-facts takes no empty, . or .. segment" ;; esac
 fi
 want="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$HERE/mtf-facts-pin.json" 2> /dev/null | head -n 1)" # read with no jq
 [[ "$want" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no release version in mtf-facts-pin.json"
@@ -54,11 +55,19 @@ ok() { echo "ok   $1: $2"; }
 bad() { echo "FAIL $1: $2"; echo "  fix: $3"; fails=$((fails + 1)); }
 note() { echo "note $1: $2"; echo "  fix: $3"; }
 # seconds, command...: the command in its own process group, the whole group ended at the time
-# limit, which then exits 124. timeout or gtimeout first, as review-run.sh takes them, else perl.
+# limit, which then exits 124. timeout or gtimeout when it is GNU coreutils, else perl: another
+# timeout, such as BSD's or BusyBox's, may not end the group or take -k.
+lim_tool=""
+for t in timeout gtimeout; do
+  command -v "$t" > /dev/null 2>&1 && "$t" --version 2> /dev/null < /dev/null | grep -q 'GNU coreutils' && { lim_tool="$t"; break; }
+done
 limit() {
-  local s="$1"; shift
-  if command -v timeout > /dev/null 2>&1; then timeout -k 2 "$s" "$@"
-  elif command -v gtimeout > /dev/null 2>&1; then gtimeout -k 2 "$s" "$@"
+  local s="$1" t0="$SECONDS" rc; shift
+  if [ -n "$lim_tool" ]; then
+    "$lim_tool" -k 2 "$s" "$@"; rc=$?
+    # 137 once the limit has passed: the command ignored TERM and timeout ended it with KILL.
+    if [ "$rc" = 137 ] && [ $((SECONDS - t0)) -ge "$s" ]; then rc=124; fi
+    return "$rc"
   else
     perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
       if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
@@ -71,7 +80,7 @@ limit() {
   fi
 }
 lim_needs=perl # what limit needs on this machine
-if command -v timeout > /dev/null 2>&1 || command -v gtimeout > /dev/null 2>&1; then lim_needs=""; fi
+[ -z "$lim_tool" ] || lim_needs=""
 needs() { # check, tool...: 0 when each tool is installed, else the check's fixed FAIL line
   local c="$1" t; shift
   for t in "$@"; do
@@ -124,6 +133,7 @@ elif ! limit 30 gh auth status --hostname github.com > /dev/null 2>&1; then bad 
 else
   id="$(limit 30 gh api --hostname github.com user --jq '.login + " " + .type' 2> /dev/null)" || id=""
   login="" type="" rest=""
+  case "$id" in *$'\n'*) id="" ;; esac # one line, or no answer: read takes only the first
   read -r login type rest <<< "$id"
   if ! [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]] || ! [[ "$type" =~ ^[A-Za-z]{1,32}$ ]] || [ -n "$rest" ]; then
     bad gh "gh api user gave no valid answer" "gh auth status --hostname github.com, then gh auth login if the token is no longer valid"
@@ -171,9 +181,13 @@ elif ! command -v terraform > /dev/null 2>&1; then bad sandbox "$sbx installed, 
 else
   # A run directory of the shape the ladder pass takes, removed after the probe.
   d="$(mktemp -d "$tmp_root/pr-review.XXXXXX")" || die "no temporary directory"
-  out="$(limit 120 bash "$HERE/ladder-pass.sh" probe "$d" 2>&1)"; rc=$?
-  proven="$(printf '%s\n' "$out" | grep '^sandbox proven' | head -n 1 | cut -c1-200)"
-  why="$(printf '%s\n' "$out" | grep -v '^canary' | grep . | tail -n 1 | cut -c1-200)"
+  # The output goes to a file: the runner's anchor process, in a group of its own the limit does
+  # not end, may keep it open, and a pipe it held would keep the doctor waiting. The file is
+  # opened inside the limit, so the shell's own note of a killed job stays out of it. 240
+  # seconds hold the probe's sandboxed steps of 60 seconds each.
+  limit 240 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null; rc=$?
+  proven="$(grep '^sandbox proven' "$d/probe.out" 2> /dev/null | head -n 1 | cut -c1-200)"
+  why="$(grep -v '^canary' "$d/probe.out" 2> /dev/null | grep . | tail -n 1 | cut -c1-200)"
   if [ "$rc" = 0 ] && [ -n "$proven" ]; then ok sandbox "$proven"
   elif [ "$rc" = 124 ]; then bad sandbox "probe timed out" "$sbx_fix"
   elif [ -n "$proven" ]; then bad sandbox "probe ended with status $rc" "$sbx_fix"
