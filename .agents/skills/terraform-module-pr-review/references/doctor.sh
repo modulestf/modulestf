@@ -14,23 +14,23 @@ export LC_ALL=C
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 die() { echo "doctor: $1" >&2; exit 2; }
 
-plan=false profile="" role="" install=""
+plan=false profile="" role="" install="" given="" # given: the flags passed, as a check of a flag passed empty
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --plan) plan=true; shift ;;
-    --profile) profile="${2-}"; shift 2 || die "--profile needs a name" ;;
-    --role-arn) role="${2-}"; shift 2 || die "--role-arn needs an ARN" ;;
+    --profile) profile="${2-}"; given="$given profile"; shift 2 || die "--profile needs a name" ;;
+    --role-arn) role="${2-}"; given="$given role"; shift 2 || die "--role-arn needs an ARN" ;;
     --install-mtf-facts) install="${2-}"; shift 2 && [ -n "$install" ] || die "--install-mtf-facts needs a directory" ;;
     *) die "usage: doctor.sh [--plan --profile <name> --role-arn <arn>] [--install-mtf-facts <dir>]" ;;
   esac
 done
 if [ "$plan" = true ]; then
-  # The profile pattern of plan-session.sh, the stricter one; the role checks of review-run.sh prepare.
+  # The profile and role ARN patterns of plan-session.sh, the stricter ones; the length caps of review-run.sh prepare.
   [[ "$profile" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$ ]] || die "--plan needs --profile with a profile name"
-  [[ "$role" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] && [ "${#role}" -le 600 ] &&
+  [[ "$role" =~ ^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] && [ "${#role}" -le 600 ] &&
     rname="${role#*:role/}" && [ "${#rname}" -le 512 ] || die "--plan needs --role-arn with a role ARN"
 else
-  [ -z "$profile$role" ] || die "--profile and --role-arn go with --plan"
+  [ -z "$given" ] || die "--profile and --role-arn go with --plan"
 fi
 if [ -n "$install" ]; then
   case "$install" in /*) ;; *) die "--install-mtf-facts needs an absolute directory" ;; esac
@@ -38,6 +38,7 @@ if [ -n "$install" ]; then
   ! [[ "$install" =~ [[:cntrl:]] ]] || die "--install-mtf-facts takes no control character"
   while [ "${install%/}" != "$install" ]; do install="${install%/}"; done
   [ -n "$install" ] || die "--install-mtf-facts needs a directory other than /"
+  case "$install/" in *//* | */./* | */../*) die "--install-mtf-facts takes no empty, . or .. segment" ;; esac
 fi
 want="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$HERE/mtf-facts-pin.json" 2> /dev/null | head -n 1)" # read with no jq
 [[ "$want" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no release version in mtf-facts-pin.json"
@@ -54,24 +55,18 @@ ok() { echo "ok   $1: $2"; }
 bad() { echo "FAIL $1: $2"; echo "  fix: $3"; fails=$((fails + 1)); }
 note() { echo "note $1: $2"; echo "  fix: $3"; }
 # seconds, command...: the command in its own process group, the whole group ended at the time
-# limit, which then exits 124. timeout or gtimeout first, as review-run.sh takes them, else perl.
+# limit, which then exits 124, or on INT or TERM. Always perl, never timeout: GNU timeout moves
+# itself and the command out of the terminal's foreground group, where Ctrl-C does not reach them.
 limit() {
-  local s="$1"; shift
-  if command -v timeout > /dev/null 2>&1; then timeout -k 2 "$s" "$@"
-  elif command -v gtimeout > /dev/null 2>&1; then gtimeout -k 2 "$s" "$@"
-  else
-    perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
-      if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
-      setpgid($pid, $pid);
-      $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
-      # INT and TERM reach this parent, not the group it made: it ends that group before itself.
-      $SIG{INT} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 130 };
-      $SIG{TERM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143 };
-      alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$s" "$@"
-  fi
+  perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
+    if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
+    setpgid($pid, $pid);
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
+    # INT and TERM reach this parent, not the group it made: it ends that group before itself.
+    $SIG{INT} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 130 };
+    $SIG{TERM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143 };
+    alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
 }
-lim_needs=perl # what limit needs on this machine
-if command -v timeout > /dev/null 2>&1 || command -v gtimeout > /dev/null 2>&1; then lim_needs=""; fi
 needs() { # check, tool...: 0 when each tool is installed, else the check's fixed FAIL line
   local c="$1" t; shift
   for t in "$@"; do
@@ -108,7 +103,7 @@ if v="$(curl --version 2> /dev/null | ver_of)" && [ -n "$v" ]; then ok curl "$v"
 tf_fix="install terraform from https://developer.hashicorp.com/terraform/install"
 [ "$OS" != Darwin ] || tf_fix="$(pkg terraform hashicorp/tap/terraform terraform | sed 's/brew install/brew tap hashicorp\/tap \&\& brew install/')"
 pin="$(sed -n 's/^ARG TERRAFORM_VERSION=//p' "$HERE/plan-runner/Dockerfile.runner" 2> /dev/null)"
-if ! needs terraform $lim_needs jq; then :
+if ! needs terraform perl jq; then :
 elif ! command -v terraform > /dev/null 2>&1; then bad terraform "not installed" "$tf_fix"
 elif v="$(limit 30 env CHECKPOINT_DISABLE=1 terraform version -json 2> /dev/null < /dev/null |
   jq -r '.terraform_version | strings' 2> /dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$' | head -n 1)" &&
@@ -118,12 +113,13 @@ else bad terraform "terraform version -json gave no version" "$tf_fix"; fi
 
 # gh: logged in as a person; a bot or a CI environment turns posting off for every run.
 gh_fix="$(pkg gh gh gh), then gh auth login"
-if ! needs gh $lim_needs; then :
+if ! needs gh perl; then :
 elif ! command -v gh > /dev/null 2>&1; then bad gh "not installed" "$gh_fix"
 elif ! limit 30 gh auth status --hostname github.com > /dev/null 2>&1; then bad gh "not logged in" "gh auth login"
 else
   id="$(limit 30 gh api --hostname github.com user --jq '.login + " " + .type' 2> /dev/null)" || id=""
   login="" type="" rest=""
+  case "$id" in *$'\n'*) id="" ;; esac # one line, or no answer: read takes only the first
   read -r login type rest <<< "$id"
   if ! [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]] || ! [[ "$type" =~ ^[A-Za-z]{1,32}$ ]] || [ -n "$rest" ]; then
     bad gh "gh api user gave no valid answer" "gh auth status --hostname github.com, then gh auth login if the token is no longer valid"
@@ -171,9 +167,13 @@ elif ! command -v terraform > /dev/null 2>&1; then bad sandbox "$sbx installed, 
 else
   # A run directory of the shape the ladder pass takes, removed after the probe.
   d="$(mktemp -d "$tmp_root/pr-review.XXXXXX")" || die "no temporary directory"
-  out="$(limit 120 bash "$HERE/ladder-pass.sh" probe "$d" 2>&1)"; rc=$?
-  proven="$(printf '%s\n' "$out" | grep '^sandbox proven' | head -n 1 | cut -c1-200)"
-  why="$(printf '%s\n' "$out" | grep -v '^canary' | grep . | tail -n 1 | cut -c1-200)"
+  # The output goes to a file: the runner's anchor process, in a group of its own the limit does
+  # not end, may keep it open, and a pipe it held would keep the doctor waiting. The file is
+  # opened inside the limit, so the shell's own note of a killed job stays out of it. 240
+  # seconds hold the probe's sandboxed steps of 60 seconds each.
+  limit 240 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null; rc=$?
+  proven="$(grep '^sandbox proven' "$d/probe.out" 2> /dev/null | head -n 1 | cut -c1-200)"
+  why="$(grep -v '^canary' "$d/probe.out" 2> /dev/null | grep . | tail -n 1 | cut -c1-200)"
   if [ "$rc" = 0 ] && [ -n "$proven" ]; then ok sandbox "$proven"
   elif [ "$rc" = 124 ]; then bad sandbox "probe timed out" "$sbx_fix"
   elif [ -n "$proven" ]; then bad sandbox "probe ended with status $rc" "$sbx_fix"
@@ -184,7 +184,7 @@ fi
 # docker: the isolated runner of the plan pass and the test pass. Optional: without it the plan
 # pass runs in laptop mode and the test pass does not run.
 docker_why="the plan pass runs in laptop mode and the test pass does not run"
-if ! needs docker $lim_needs; then :
+if ! needs docker perl; then :
 elif ! command -v docker > /dev/null 2>&1; then
   note docker "not installed; $docker_why" "install Docker from https://docs.docker.com/get-docker/ and start it"
 elif ! limit 30 docker info > /dev/null 2>&1; then
