@@ -24,8 +24,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "$plan" = true ]; then
-  # The patterns of review-run.sh prepare.
-  [[ "$profile" =~ ^[A-Za-z0-9][A-Za-z0-9_.+=,@-]{0,63}$ ]] || die "--plan needs --profile with a profile name"
+  # The profile pattern of plan-session.sh, the stricter one; the role pattern of review-run.sh prepare.
+  [[ "$profile" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$ ]] || die "--plan needs --profile with a profile name"
   [[ "$role" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] && [ "${#role}" -le 600 ] ||
     die "--plan needs --role-arn with a role ARN"
 else
@@ -37,7 +37,21 @@ fails=0
 ok() { echo "ok   $1: $2"; }
 bad() { echo "FAIL $1: $2"; echo "  fix: $3"; fails=$((fails + 1)); }
 note() { echo "note $1: $2"; echo "  fix: $3"; }
-limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; } # seconds, command...
+# seconds, command...: the command in its own process group, the whole group killed at the time
+# limit, which then exits 124
+limit() {
+  perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
+    if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
+    setpgid($pid, $pid);
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
+    alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
+needs() { # check, tool...: 0 when each tool is installed, else the check's fixed FAIL line
+  local c="$1" t; shift
+  for t in "$@"; do
+    command -v "$t" > /dev/null 2>&1 || { bad "$c" "not checked, needs $t" "$(pkg "$t" "$t" "$t")"; return 1; }
+  done
+}
 ver_ge() { # version, minimum: exit 0 when the first numeric version is at least the second
   awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
     for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 0 }'
@@ -68,20 +82,24 @@ if v="$(curl --version 2> /dev/null | ver_of)" && [ -n "$v" ]; then ok curl "$v"
 tf_fix="install terraform from https://developer.hashicorp.com/terraform/install"
 [ "$OS" != Darwin ] || tf_fix="$(pkg terraform hashicorp/tap/terraform terraform | sed 's/brew install/brew tap hashicorp\/tap \&\& brew install/')"
 pin="$(sed -n 's/^ARG TERRAFORM_VERSION=//p' "$HERE/plan-runner/Dockerfile.runner" 2> /dev/null)"
-if ! command -v terraform > /dev/null 2>&1; then bad terraform "not installed" "$tf_fix"
+if ! needs terraform perl jq; then :
+elif ! command -v terraform > /dev/null 2>&1; then bad terraform "not installed" "$tf_fix"
 elif v="$(limit 30 terraform version -json 2> /dev/null | jq -r '.terraform_version | strings' 2> /dev/null)" && [ -n "$v" ]; then
   ok terraform "$v${pin:+ (the plan runner pins $pin)}"
 else bad terraform "terraform version -json gave no version" "$tf_fix"; fi
 
 # gh: logged in as a person; a bot or a CI environment turns posting off for every run.
 gh_fix="$(pkg gh gh gh), then gh auth login"
-if ! command -v gh > /dev/null 2>&1; then bad gh "not installed" "$gh_fix"
+if ! needs gh perl; then :
+elif ! command -v gh > /dev/null 2>&1; then bad gh "not installed" "$gh_fix"
 elif ! limit 30 gh auth status > /dev/null 2>&1; then bad gh "not logged in" "gh auth login"
 else
   id="$(limit 30 gh api user --jq '.login + " " + .type' 2> /dev/null)" || id=""
   read -r login type <<< "$id"
-  if ! [[ "${login-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || [ "${type-}" != User ]; then
-    note gh "logged in, but not as a person (${type:-no answer}); reviews render and are never posted" "gh auth login as yourself"
+  if ! [[ "${login-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || [ -z "${type-}" ]; then
+    bad gh "gh api user gave no answer" "gh auth status, then gh auth login if the token is no longer valid"
+  elif [ "$type" != User ]; then
+    note gh "logged in, but not as a person ($type); reviews render and are never posted" "gh auth login as yourself"
   else ok gh "logged in as $login"; fi
 fi
 [ -z "${CI-}${GITHUB_ACTIONS-}${GITHUB_RUN_ID-}" ] ||
@@ -94,14 +112,16 @@ if [ -n "$install" ]; then
   bash "$HERE/mtf-facts-install.sh" "$install" 2>&1 | sed 's/^/     /'
   case ":$PATH:" in *":$install:"*) ;; *) note path "$install is not on PATH" "add $install to PATH in your shell profile"; PATH="$install:$PATH" ;; esac
 fi
-# shellcheck source=facts-resolve.sh
-. "$HERE/facts-resolve.sh"
-facts_resolve
-if [ -z "$FACTS_BIN" ]; then bad mtf-facts "not installed, the pin is $want" "$inst_fix"
-elif [ "$FACTS_STATE" = ok ] && [ "$FACTS_VERSION" = "$want" ]; then ok mtf-facts "$want"
-elif [ "$(facts_line)" = "mtf-facts: $FACTS_VERSION" ]; then # every feature reported
-  note mtf-facts "$FACTS_VERSION, every feature this skill reads, but not the pin $want" "$inst_fix"
-else bad mtf-facts "$(facts_line | sed 's/^mtf-facts: //'), the pin is $want" "$inst_fix"; fi
+if needs mtf-facts perl jq; then
+  # shellcheck source=facts-resolve.sh
+  . "$HERE/facts-resolve.sh"
+  facts_resolve
+  if [ -z "$FACTS_BIN" ]; then bad mtf-facts "not installed, the pin is $want" "$inst_fix"
+  elif [ "$FACTS_STATE" = ok ] && [ "$FACTS_VERSION" = "$want" ]; then ok mtf-facts "$want"
+  elif [ "$(facts_line)" = "mtf-facts: $FACTS_VERSION" ]; then # every feature reported
+    note mtf-facts "$FACTS_VERSION, every feature this skill reads, but not the pin $want" "$inst_fix"
+  else bad mtf-facts "$(facts_line | sed 's/^mtf-facts: //'), the pin is $want" "$inst_fix"; fi
+fi
 
 # The sandbox the ladder pass proves before any fixture runs: sandbox-exec on macOS, bwrap on Linux.
 case "$OS" in
@@ -110,27 +130,35 @@ case "$OS" in
   *) sbx="" sbx_fix="" ;;
 esac
 if [ -z "$sbx" ]; then bad sandbox "no sandbox for $OS" "review on macOS or Linux"
+elif ! needs sandbox perl; then :
 elif ! command -v "$sbx" > /dev/null 2>&1; then bad sandbox "$sbx not installed" "$sbx_fix"
 elif ! command -v terraform > /dev/null 2>&1; then bad sandbox "$sbx installed, not proven without terraform" "$tf_fix"
 else
   # A run directory of the shape the ladder pass takes, removed after the probe.
   d="$(mktemp -d "$(cd "${TMPDIR:-/tmp}" && pwd -P)/pr-review.XXXXXX")" || die "no temporary directory"
-  out="$(limit 120 bash "$HERE/ladder-pass.sh" probe "$d" 2>&1)"
+  out="$(limit 120 bash "$HERE/ladder-pass.sh" probe "$d" 2>&1)"; rc=$?
+  why="$(printf '%s\n' "$out" | grep -v '^canary' | grep . | tail -n 1 | cut -c1-200)"
   if printf '%s\n' "$out" | grep -q '^sandbox proven'; then ok sandbox "$(printf '%s\n' "$out" | grep '^sandbox proven' | head -n 1)"
-  else bad sandbox "$(printf '%s\n' "$out" | grep -v '^canary' | tail -n 1 | cut -c1-200)" "$sbx_fix"; fi
+  elif [ "$rc" = 124 ]; then bad sandbox "probe timed out" "$sbx_fix"
+  else bad sandbox "${why:-probe gave no output}" "$sbx_fix"; fi
   chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"
 fi
 
 # docker: the isolated runner of the plan pass and the test pass. Optional: without it the plan
 # pass runs in laptop mode and the test pass does not run.
-if command -v docker > /dev/null 2>&1 && limit 30 docker info > /dev/null 2>&1; then ok docker "runner mode available"
-else note docker "no container runtime; the plan pass runs in laptop mode and the test pass does not run" \
-  "install Docker from https://docs.docker.com/get-docker/ and start it"; fi
+docker_why="the plan pass runs in laptop mode and the test pass does not run"
+if ! needs docker perl; then :
+elif ! command -v docker > /dev/null 2>&1; then
+  note docker "not installed; $docker_why" "install Docker from https://docs.docker.com/get-docker/ and start it"
+elif ! limit 30 docker info > /dev/null 2>&1; then
+  note docker "docker info gave no answer; $docker_why" "start Docker"
+else ok docker "runner mode available"; fi
 
 # The plan pass, only when asked: AWS CLI version 2 and one session on the review role.
 if [ "$plan" = true ]; then
   aws_fix="install AWS CLI version 2 from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
   if ! aws --version 2>&1 | grep -q '^aws-cli/2\.'; then bad aws "AWS CLI version 2 not installed" "$aws_fix"
+  elif ! needs plan perl jq; then :
   elif err="$(bash "$HERE/plan-session.sh" "$profile" "$role" modulestf-doctor 2>&1 > /dev/null)"; then
     ok plan "a session on $role issued with profile $profile"
   else
