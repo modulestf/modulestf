@@ -9,7 +9,7 @@ Run it from a clone of this repository, or from the skill as installed:
 bash .agents/skills/terraform-module-pr-review/references/review-run.sh doctor
 ```
 
-`review-run.sh doctor` runs `doctor.sh` with the same arguments. Each check prints one line: `ok`, `FAIL` for a tool a review needs, or `note` for an optional one. Each `FAIL` and `note` line is followed by a `  fix:` line with the exact step to take on this machine: a Homebrew command on macOS, an `apt-get` command on a Debian or Ubuntu system, or the vendor's install page. The last line is `doctor: ready`, exit 0, or `doctor: <n> check(s) failed`, exit 1. A usage error exits 2, and so does a pin file with no release version or a `TMPDIR` that is not a directory.
+`review-run.sh doctor` runs `doctor.sh` with the same arguments. Each check prints one line: `ok`, `FAIL` for a tool a review needs, or `note` for an optional one. Each `FAIL` and `note` line is followed by a `  fix:` line with the exact step to take on this machine: a Homebrew command on macOS, an `apt-get` command on a Debian or Ubuntu system, or the vendor's install page. The last line is `doctor: ready`, exit 0, or `doctor: <n> check(s) failed`, exit 1. A usage error exits 2, and so does a pin file with no release version or a `TMPDIR` that is not a writable directory, both refused before any check runs.
 
 ## Checks
 
@@ -29,7 +29,7 @@ bash .agents/skills/terraform-module-pr-review/references/review-run.sh doctor
 | plan | only with `--plan`: one session on the review role issued by [plan-session.sh](plan-session.sh) | FAIL with its reason, or `session failed` when it gives none; `not checked` without AWS CLI version 2 |
 | mcp | never checked: the Terraform MCP server is an agent setting | note |
 
-The time limits use `timeout` or `gtimeout` when installed, as `review-run.sh` does, else perl. Without either, the terraform, gh and docker checks need perl, and the mtf-facts, sandbox and plan checks need it in every case; terraform, mtf-facts and plan read with jq. With a needed tool missing, each of those checks prints the fixed line `FAIL <check>: not checked, needs perl` (or `jq`) with the install step, in place of a cause of its own. The script runs in the C locale.
+The time limits use `timeout` or `gtimeout` when installed, as `review-run.sh` does, else perl, which runs the command in a process group of its own and ends that group at the limit or on INT or TERM, so Ctrl-C leaves no probe running. Without either, the terraform, gh and docker checks need perl, and the mtf-facts, sandbox and plan checks need it in every case; terraform, mtf-facts and plan read with jq. With a needed tool missing, each of those checks prints the fixed line `FAIL <check>: not checked, needs perl` (or `jq`) with the install step, in place of a cause of its own. The script runs in the C locale.
 
 ## Flags
 

@@ -41,8 +41,8 @@ if [ -n "$install" ]; then
 fi
 want="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$HERE/mtf-facts-pin.json" 2> /dev/null | head -n 1)" # read with no jq
 [[ "$want" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no release version in mtf-facts-pin.json"
-tmp_root="$(CDPATH= cd -- "${TMPDIR:-/tmp}" 2> /dev/null && pwd -P)" && [ -n "$tmp_root" ] && [ "$tmp_root" != / ] ||
-  die "TMPDIR is not a directory"
+tmp_root="$(CDPATH= cd -- "${TMPDIR:-/tmp}" 2> /dev/null && pwd -P)" && [ -n "$tmp_root" ] && [ "$tmp_root" != / ] &&
+  [ -w "$tmp_root" ] || die "TMPDIR is not a writable directory"
 d="" # the probe's run directory while it exists
 cleanup() { [ -z "$d" ] || { chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"; }; d=""; }
 trap cleanup EXIT
@@ -64,6 +64,9 @@ limit() {
       if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
       setpgid($pid, $pid);
       $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
+      # INT and TERM reach this parent, not the group it made: it ends that group before itself.
+      $SIG{INT} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 130 };
+      $SIG{TERM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143 };
       alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$s" "$@"
   fi
 }

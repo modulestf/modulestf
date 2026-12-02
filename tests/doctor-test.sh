@@ -118,7 +118,7 @@ if [ "${PROBE:-ok}" = ok ]; then echo "canary: denied"; echo "sandbox proven ${S
 [ "${PROBE-}" = status ] && { echo "sandbox proven sandbox-exec"; exit 1; }
 if [ "${PROBE-}" = hang ]; then # a child in the probe's process group, then a wait that holds no output
   sleep 300 > /dev/null 2>&1 &
-  echo "$!" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
+  echo "$! $$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
 fi
 echo "canary: open"; echo "sandbox unproven: leak or fault: open ipv6"; exit 1
 EOF
@@ -146,8 +146,8 @@ go() { # [hide=<tools>] [VAR=value...] -- [doctor args]: one run, output in $TMP
   [ "${1-}" = -- ] && shift
   for t in $ALL $with; do case " $hide " in *" $t "*) ;; *) p="$TMP/t/$t:$p" ;; esac; done
   rm -rf "$TMP/home" "$TMP/tmpd"; mkdir "$TMP/home" "$TMP/tmpd"; : > "$TMP/log"
-  if [ -n "$bg" ]; then # in the background, its pid in BGPID
-    env -i HOME="$TMP/home" TMPDIR="$TMP/tmpd" PATH="$p" STUB_LOG="$TMP/log" PINV="$PINV" \
+  if [ -n "$bg" ]; then # in the background in a process group of its own, INT not ignored, its pid in BGPID
+    "$REALPERL" -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV or exit 127' env -i HOME="$TMP/home" TMPDIR="$TMP/tmpd" PATH="$p" STUB_LOG="$TMP/log" PINV="$PINV" \
       ${vars[@]+"${vars[@]}"} "$TMP/base/bash" "$DOC" "$@" > "$TMP/out" 2>&1 &
     BGPID=$!; return 0
   fi
@@ -157,6 +157,7 @@ go() { # [hide=<tools>] [VAR=value...] -- [doctor args]: one run, output in $TMP
 }
 has() { grep -qxF -- "$1" "$TMP/out"; } # an exact line of the output
 hasre() { grep -qE -- "$1" "$TMP/out"; }
+alive() { local p; for p in "$@"; do kill -0 "$p" 2> /dev/null && return 0; done; return 1; } # any pid left
 clean() { [ -z "$(ls -A "$TMP/home")" ] && [ -z "$(ls -A "$TMP/tmpd")" ]; } # nothing left behind
 fixafter() { grep -A1 -F -- "$1" "$TMP/out" | tail -n 1 | grep -qxF -- "  fix: $2"; } # line start, its fix
 
@@ -237,19 +238,36 @@ c_probe_term() { # TERM during the probe: the run directory goes with the doctor
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
   kill -TERM "$BGPID"; wait "$BGPID"; RC=$?
   [ "$RC" = 143 ] && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
-  child="$(cat "$TMP/log.child" 2> /dev/null)"; [ -z "$child" ] || kill "$child" 2> /dev/null
+  child="$(cat "$TMP/log.child" 2> /dev/null)"; [ -z "$child" ] || kill $child 2> /dev/null
   sleep 3 # a weakened copy leaves its probe to the limit
   return "$s"
 }
-c_tmpdir() { go TMPDIR=/nonexistent/tmp; [ "$RC" = 2 ] && has "doctor: TMPDIR is not a directory" && ! grep -q '^probe' "$TMP/log"; }
+c_probe_int() { # Ctrl-C on the perl branch of limit: INT to the doctor's group ends the probe's group too
+  local cp="$TMP/ti.sh" keep="$DOC" s=1 child
+  perl -pe 's/limit 120 bash/limit 5 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  mkskill "$TMP/ti" "$cp"; DOC="$TMP/ti/doctor.sh"; rm -f "$TMP/log.child"
+  go bg=1 PROBE=hang; DOC="$keep"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
+  child="$(cat "$TMP/log.child" 2> /dev/null)"
+  kill -INT -- "-$BGPID"; wait "$BGPID"; RC=$?
+  sleep 1; [ "$RC" = 130 ] && [ -n "$child" ] && ! alive $child && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
+  [ -z "$child" ] || kill $child 2> /dev/null
+  return "$s"
+}
+c_tmpdir() { go TMPDIR=/nonexistent/tmp; [ "$RC" = 2 ] && has "doctor: TMPDIR is not a writable directory" && ! grep -q '^probe' "$TMP/log"; }
+c_tmpdir_ro() { # refused at the start, before any check line
+  [ "$(id -u)" != 0 ] || { echo "note running as root, c_tmpdir_ro skipped"; return 0; }
+  mkdir -p "$TMP/ro"; chmod 555 "$TMP/ro"
+  go TMPDIR="$TMP/ro"; [ "$RC" = 2 ] && has "doctor: TMPDIR is not a writable directory" && ! grep -q '^ok ' "$TMP/out"
+}
 c_probe_timeout() { # the time limit lowered in a copy: the probe's whole process group ends with it
   local cp="$TMP/to.sh" keep="$DOC" t0=$SECONDS s=1 child
   perl -pe 's/limit 120 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/to" "$cp"; DOC="$TMP/to/doctor.sh"; rm -f "$TMP/log.child"
   go PROBE=hang ${GNU_WITH-}; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
   [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
-    [ $((SECONDS - t0)) -lt 30 ] && [ -n "$child" ] && sleep 1 && ! kill -0 "$child" 2> /dev/null && s=0
-  [ -z "$child" ] || kill "$child" 2> /dev/null
+    [ $((SECONDS - t0)) -lt 30 ] && [ -n "$child" ] && sleep 1 && ! alive $child && s=0
+  [ -z "$child" ] || kill $child 2> /dev/null
   return "$s"
 }
 GNU_TIMEOUT="$(command -v timeout || command -v gtimeout)" # GNU coreutils, where installed
@@ -330,7 +348,7 @@ c_bash32() { # the script parses and runs its version checks under the shell mac
 
 CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_noapt c_terraform c_terraform_linux
 c_gh_missing c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing
-c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_tmpdir c_probe_timeout c_probe_timeout_gnu c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
+c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_timeout c_probe_timeout_gnu c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
 for c in $CASES; do "$c"; r=$?; [ "$r" = 0 ] || { echo "--- $c"; cat "$TMP/out"; }; check "$c" "$r"; done
 
 # review-run.sh doctor runs doctor.sh beside it with the same arguments.
@@ -369,7 +387,9 @@ mutate "the bwrap name on Linux" 's/Linux\) sbx=bwrap/Linux) sbx=sandbox-exec/' 
 mutate "the probe result not read" 's/if \[ "\$rc" = 0 \] && \[ -n "\$proven" \]; then/if true; then/' c_sbx_unproven
 mutate "the probe status not read" 's/if \[ "\$rc" = 0 \] && \[ -n "\$proven" \]; then/if [ -n "\$proven" ]; then/' c_probe_status
 mutate "no EXIT trap" 's/^trap cleanup EXIT\n//m' c_probe_term
-mutate "an unresolved TMPDIR taken" 's/\|\|\n  die "TMPDIR is not a directory"/|| true/' c_tmpdir
+mutate "an unresolved TMPDIR taken" 's/\|\| die "TMPDIR is not a writable directory"/|| true/' c_tmpdir
+mutate "a TMPDIR that is not writable taken" 's/ &&\n  \[ -w "\$tmp_root" \] \|\|/ ||/' c_tmpdir_ro
+mutate "no INT handler in the perl branch of limit" 's/^      \$SIG\{INT\} = sub[^\n]*\n//m' c_probe_int
 mutate "the probe given a run directory of another shape" 's/\/pr-review\.XXXXXX/\/doctor.XXXXXX/' c_probe_dir
 mutate "the probe directory kept" 's/rm -rf -- "\$d"; \}; d=""; \}/:; }; d=""; }/' c_probe_dir
 mutate "docker info not run" 's/limit 30 docker info > \/dev\/null 2>&1/true/' c_docker
