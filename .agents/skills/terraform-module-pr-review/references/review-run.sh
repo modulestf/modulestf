@@ -4,6 +4,8 @@
 # instead of running each step by hand. Rules and the order per depth: review-run.md. Invoke it
 # with bash by an absolute path in this skill's own checkout, never from the head or the run.
 #
+#   review-run.sh doctor [--plan --profile <name> --role-arn <arn>] [--install-mtf-facts <dir>]
+#       doctor.sh: checks this machine's prerequisites and prints a fix step for each gap
 #   review-run.sh prepare --repo <owner/name> --pr <number> [--render-only] [--triage]
 #       [--profile <name> --role-arn <arn>] [--owner-depth deep] [--owner-pid <pid>]
 #       [--provider-cache <dir>] [--module-profile <id> | --module-profile-dir <absolute path>]
@@ -1880,8 +1882,9 @@ timed() { # command...: its output with the seconds it took after the first line
 
 # --- main ------------------------------------------------------------------------------------
 
-cmd="${1-}"; CMD="$cmd"; shift || die "usage: review-run.sh <prepare|schema|verify|plan|skip-coverage|ladder|tests|evidence|handover|render|cleanup|record> ..."
+cmd="${1-}"; CMD="$cmd"; shift || die "usage: review-run.sh <doctor|prepare|schema|verify|plan|skip-coverage|ladder|tests|evidence|handover|render|cleanup|record> ..."
 case "$cmd" in
+  doctor) exec bash "$HERE/doctor.sh" "$@" ;;
   prepare) cmd_prepare "$@" ;;
   record) cmd_record "$@" ;;
   schema | verify | plan | skip-coverage | ladder | tests | evidence | handover | render | cleanup)

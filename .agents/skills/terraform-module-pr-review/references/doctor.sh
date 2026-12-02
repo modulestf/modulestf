@@ -1,0 +1,145 @@
+#!/bin/bash
+# doctor.sh: checks that this machine has what a pull request review needs, and prints the exact
+# step that fixes each gap. It changes nothing unless a flag asks for it, and the only such flag
+# is --install-mtf-facts. Rules and the list of checks: doctor.md.
+#
+#   bash doctor.sh [--plan --profile <name> --role-arn <arn>] [--install-mtf-facts <dir>]
+#   bash review-run.sh doctor ...   the same, through the run script
+#
+# One line per check: "ok", "FAIL" for a check a review needs, "note" for an optional one, each
+# FAIL and note followed by a "  fix:" line. Exit 0 when no check failed, 1 when one did, 2 a
+# usage error.
+set -uo pipefail
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+die() { echo "doctor: $1" >&2; exit 2; }
+
+plan=false profile="" role="" install=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --plan) plan=true; shift ;;
+    --profile) profile="${2-}"; shift 2 || die "--profile needs a name" ;;
+    --role-arn) role="${2-}"; shift 2 || die "--role-arn needs an ARN" ;;
+    --install-mtf-facts) install="${2-}"; shift 2 || die "--install-mtf-facts needs a directory" ;;
+    *) die "usage: doctor.sh [--plan --profile <name> --role-arn <arn>] [--install-mtf-facts <dir>]" ;;
+  esac
+done
+if [ "$plan" = true ]; then
+  # The patterns of review-run.sh prepare.
+  [[ "$profile" =~ ^[A-Za-z0-9][A-Za-z0-9_.+=,@-]{0,63}$ ]] || die "--plan needs --profile with a profile name"
+  [[ "$role" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] && [ "${#role}" -le 600 ] ||
+    die "--plan needs --role-arn with a role ARN"
+else
+  [ -z "$profile$role" ] || die "--profile and --role-arn go with --plan"
+fi
+case "$install" in "" | /?*) ;; *) die "--install-mtf-facts needs an absolute directory" ;; esac
+
+fails=0
+ok() { echo "ok   $1: $2"; }
+bad() { echo "FAIL $1: $2"; echo "  fix: $3"; fails=$((fails + 1)); }
+note() { echo "note $1: $2"; echo "  fix: $3"; }
+limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; } # seconds, command...
+ver_ge() { # version, minimum: exit 0 when the first numeric version is at least the second
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 0 }'
+}
+ver_of() { grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1; } # the first version in the input
+OS="$(uname -s)"
+pkg() { # tool, Homebrew name, apt name: how to install it on this machine
+  if [ "$OS" = Darwin ] && command -v brew > /dev/null 2>&1; then echo "brew install $2"
+  elif [ "$OS" = Darwin ]; then echo "install Homebrew from https://brew.sh, then brew install $2"
+  elif command -v apt-get > /dev/null 2>&1; then echo "sudo apt-get install -y $3"
+  else echo "install $1 with the system's package manager"; fi
+}
+
+# bash: the run scripts keep to bash 3.2, the version macOS ships.
+v="${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"
+if ver_ge "$v" 3.2; then ok bash "$v"; else bad bash "$v, the scripts need 3.2 or later" "$(pkg bash bash bash)"; fi
+
+# git, jq, perl and curl: every step reads with them.
+if v="$(git --version 2> /dev/null | ver_of)" && [ -n "$v" ]; then ok git "$v"; else bad git "not installed" "$(pkg git git git)"; fi
+v="$(jq --version 2> /dev/null | ver_of)"
+if [ -z "$v" ]; then bad jq "not installed" "$(pkg jq jq jq)"
+elif ver_ge "$v" 1.6; then ok jq "$v"
+else bad jq "$v, the scripts need 1.6 or later" "$(pkg jq jq jq)"; fi
+if v="$(perl -e 'print $^V' 2> /dev/null)" && [ -n "$v" ]; then ok perl "$v"; else bad perl "not installed" "$(pkg perl perl perl)"; fi
+if v="$(curl --version 2> /dev/null | ver_of)" && [ -n "$v" ]; then ok curl "$v"; else bad curl "not installed" "$(pkg curl curl curl)"; fi
+
+# terraform: the default pass runs init and validate in each example.
+tf_fix="install terraform from https://developer.hashicorp.com/terraform/install"
+[ "$OS" != Darwin ] || tf_fix="$(pkg terraform hashicorp/tap/terraform terraform | sed 's/brew install/brew tap hashicorp\/tap \&\& brew install/')"
+pin="$(sed -n 's/^ARG TERRAFORM_VERSION=//p' "$HERE/plan-runner/Dockerfile.runner" 2> /dev/null)"
+if ! command -v terraform > /dev/null 2>&1; then bad terraform "not installed" "$tf_fix"
+elif v="$(limit 30 terraform version -json 2> /dev/null | jq -r '.terraform_version | strings' 2> /dev/null)" && [ -n "$v" ]; then
+  ok terraform "$v${pin:+ (the plan runner pins $pin)}"
+else bad terraform "terraform version -json gave no version" "$tf_fix"; fi
+
+# gh: logged in as a person; a bot or a CI environment turns posting off for every run.
+gh_fix="$(pkg gh gh gh), then gh auth login"
+if ! command -v gh > /dev/null 2>&1; then bad gh "not installed" "$gh_fix"
+elif ! limit 30 gh auth status > /dev/null 2>&1; then bad gh "not logged in" "gh auth login"
+else
+  id="$(limit 30 gh api user --jq '.login + " " + .type' 2> /dev/null)" || id=""
+  read -r login type <<< "$id"
+  if ! [[ "${login-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || [ "${type-}" != User ]; then
+    note gh "logged in, but not as a person (${type:-no answer}); reviews render and are never posted" "gh auth login as yourself"
+  else ok gh "logged in as $login"; fi
+fi
+[ -z "${CI-}${GITHUB_ACTIONS-}${GITHUB_RUN_ID-}" ] ||
+  note ci "CI, GITHUB_ACTIONS or GITHUB_RUN_ID is set; reviews render and are never posted" "unset CI GITHUB_ACTIONS GITHUB_RUN_ID"
+
+# mtf-facts at the pinned release. --install-mtf-facts installs it with the checked installer first.
+want="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$HERE/mtf-facts-pin.json" | head -n 1)" # read with no jq
+inst_fix="mkdir -p ~/.local/bin && bash $HERE/mtf-facts-install.sh ~/.local/bin, with ~/.local/bin on PATH"
+if [ -n "$install" ]; then
+  bash "$HERE/mtf-facts-install.sh" "$install" 2>&1 | sed 's/^/     /'
+  case ":$PATH:" in *":$install:"*) ;; *) note path "$install is not on PATH" "add $install to PATH in your shell profile"; PATH="$install:$PATH" ;; esac
+fi
+# shellcheck source=facts-resolve.sh
+. "$HERE/facts-resolve.sh"
+facts_resolve
+if [ -z "$FACTS_BIN" ]; then bad mtf-facts "not installed, the pin is $want" "$inst_fix"
+elif [ "$FACTS_STATE" = ok ] && [ "$FACTS_VERSION" = "$want" ]; then ok mtf-facts "$want"
+elif [ "$(facts_line)" = "mtf-facts: $FACTS_VERSION" ]; then # every feature reported
+  note mtf-facts "$FACTS_VERSION, every feature this skill reads, but not the pin $want" "$inst_fix"
+else bad mtf-facts "$(facts_line | sed 's/^mtf-facts: //'), the pin is $want" "$inst_fix"; fi
+
+# The sandbox the ladder pass proves before any fixture runs: sandbox-exec on macOS, bwrap on Linux.
+case "$OS" in
+  Darwin) sbx=sandbox-exec sbx_fix="restore /usr/bin/sandbox-exec, which macOS ships" ;;
+  Linux) sbx=bwrap sbx_fix="$(pkg bwrap bubblewrap bubblewrap), with unprivileged user namespaces enabled" ;;
+  *) sbx="" sbx_fix="" ;;
+esac
+if [ -z "$sbx" ]; then bad sandbox "no sandbox for $OS" "review on macOS or Linux"
+elif ! command -v "$sbx" > /dev/null 2>&1; then bad sandbox "$sbx not installed" "$sbx_fix"
+elif ! command -v terraform > /dev/null 2>&1; then bad sandbox "$sbx installed, not proven without terraform" "$tf_fix"
+else
+  # A run directory of the shape the ladder pass takes, removed after the probe.
+  d="$(mktemp -d "$(cd "${TMPDIR:-/tmp}" && pwd -P)/pr-review.XXXXXX")" || die "no temporary directory"
+  out="$(limit 120 bash "$HERE/ladder-pass.sh" probe "$d" 2>&1)"
+  if printf '%s\n' "$out" | grep -q '^sandbox proven'; then ok sandbox "$(printf '%s\n' "$out" | grep '^sandbox proven' | head -n 1)"
+  else bad sandbox "$(printf '%s\n' "$out" | grep -v '^canary' | tail -n 1 | cut -c1-200)" "$sbx_fix"; fi
+  chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"
+fi
+
+# docker: the isolated runner of the plan pass and the test pass. Optional: without it the plan
+# pass runs in laptop mode and the test pass does not run.
+if command -v docker > /dev/null 2>&1 && limit 30 docker info > /dev/null 2>&1; then ok docker "runner mode available"
+else note docker "no container runtime; the plan pass runs in laptop mode and the test pass does not run" \
+  "install Docker from https://docs.docker.com/get-docker/ and start it"; fi
+
+# The plan pass, only when asked: AWS CLI version 2 and one session on the review role.
+if [ "$plan" = true ]; then
+  aws_fix="install AWS CLI version 2 from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+  if ! aws --version 2>&1 | grep -q '^aws-cli/2\.'; then bad aws "AWS CLI version 2 not installed" "$aws_fix"
+  elif err="$(bash "$HERE/plan-session.sh" "$profile" "$role" modulestf-doctor 2>&1 > /dev/null)"; then
+    ok plan "a session on $role issued with profile $profile"
+  else
+    bad plan "$(printf '%s\n' "$err" | sed 's/^plan-session: //' | head -n 1)" \
+      "aws sso login --profile $profile, or let the profile assume $role (plan-pass.md, Credentials)"
+  fi
+fi
+
+echo "note mcp: the Terraform MCP server is an agent setting this script cannot see"
+echo "  fix: add it under the name terraform (README, Quick start)"
+if [ "$fails" = 0 ]; then echo "doctor: ready"; exit 0; fi
+echo "doctor: $fails check(s) failed"; exit 1
