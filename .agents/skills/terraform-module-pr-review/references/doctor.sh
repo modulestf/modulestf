@@ -55,32 +55,18 @@ ok() { echo "ok   $1: $2"; }
 bad() { echo "FAIL $1: $2"; echo "  fix: $3"; fails=$((fails + 1)); }
 note() { echo "note $1: $2"; echo "  fix: $3"; }
 # seconds, command...: the command in its own process group, the whole group ended at the time
-# limit, which then exits 124. timeout or gtimeout when it is GNU coreutils, else perl: another
-# timeout, such as BSD's or BusyBox's, may not end the group or take -k.
-lim_tool=""
-for t in timeout gtimeout; do
-  command -v "$t" > /dev/null 2>&1 && "$t" --version 2> /dev/null < /dev/null | grep -q 'GNU coreutils' && { lim_tool="$t"; break; }
-done
+# limit, which then exits 124, or on INT or TERM. Always perl, never timeout: GNU timeout moves
+# itself and the command out of the terminal's foreground group, where Ctrl-C does not reach them.
 limit() {
-  local s="$1" t0="$SECONDS" rc; shift
-  if [ -n "$lim_tool" ]; then
-    "$lim_tool" -k 2 "$s" "$@"; rc=$?
-    # 137 once the limit has passed: the command ignored TERM and timeout ended it with KILL.
-    if [ "$rc" = 137 ] && [ $((SECONDS - t0)) -ge "$s" ]; then rc=124; fi
-    return "$rc"
-  else
-    perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
-      if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
-      setpgid($pid, $pid);
-      $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
-      # INT and TERM reach this parent, not the group it made: it ends that group before itself.
-      $SIG{INT} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 130 };
-      $SIG{TERM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143 };
-      alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$s" "$@"
-  fi
+  perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
+    if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
+    setpgid($pid, $pid);
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
+    # INT and TERM reach this parent, not the group it made: it ends that group before itself.
+    $SIG{INT} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 130 };
+    $SIG{TERM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143 };
+    alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
 }
-lim_needs=perl # what limit needs on this machine
-[ -z "$lim_tool" ] || lim_needs=""
 needs() { # check, tool...: 0 when each tool is installed, else the check's fixed FAIL line
   local c="$1" t; shift
   for t in "$@"; do
@@ -117,7 +103,7 @@ if v="$(curl --version 2> /dev/null | ver_of)" && [ -n "$v" ]; then ok curl "$v"
 tf_fix="install terraform from https://developer.hashicorp.com/terraform/install"
 [ "$OS" != Darwin ] || tf_fix="$(pkg terraform hashicorp/tap/terraform terraform | sed 's/brew install/brew tap hashicorp\/tap \&\& brew install/')"
 pin="$(sed -n 's/^ARG TERRAFORM_VERSION=//p' "$HERE/plan-runner/Dockerfile.runner" 2> /dev/null)"
-if ! needs terraform $lim_needs jq; then :
+if ! needs terraform perl jq; then :
 elif ! command -v terraform > /dev/null 2>&1; then bad terraform "not installed" "$tf_fix"
 elif v="$(limit 30 env CHECKPOINT_DISABLE=1 terraform version -json 2> /dev/null < /dev/null |
   jq -r '.terraform_version | strings' 2> /dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$' | head -n 1)" &&
@@ -127,7 +113,7 @@ else bad terraform "terraform version -json gave no version" "$tf_fix"; fi
 
 # gh: logged in as a person; a bot or a CI environment turns posting off for every run.
 gh_fix="$(pkg gh gh gh), then gh auth login"
-if ! needs gh $lim_needs; then :
+if ! needs gh perl; then :
 elif ! command -v gh > /dev/null 2>&1; then bad gh "not installed" "$gh_fix"
 elif ! limit 30 gh auth status --hostname github.com > /dev/null 2>&1; then bad gh "not logged in" "gh auth login"
 else
@@ -198,7 +184,7 @@ fi
 # docker: the isolated runner of the plan pass and the test pass. Optional: without it the plan
 # pass runs in laptop mode and the test pass does not run.
 docker_why="the plan pass runs in laptop mode and the test pass does not run"
-if ! needs docker $lim_needs; then :
+if ! needs docker perl; then :
 elif ! command -v docker > /dev/null 2>&1; then
   note docker "not installed; $docker_why" "install Docker from https://docs.docker.com/get-docker/ and start it"
 elif ! limit 30 docker info > /dev/null 2>&1; then
