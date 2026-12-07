@@ -542,9 +542,9 @@ The Confirm when part of each `candidate` rule's section in `references/engine/`
 
 ### Confirm when: `structure.arn-partition-hardcoded`
 
-- The ARN is added by the change, outside a comment.
-- It writes `arn:aws:` as a literal, or a literal account ID or region, where the module builds the ARN.
-- No comment names the partitions the literal is right for with a source and a date.
+- The change adds the ARN in the root or a submodule, outside a comment.
+- It writes a literal `arn:aws:`, account ID or region where the module builds the ARN.
+- No comment names the partitions the literal suits, with a source and a date.
 
 ### Confirm when: `examples.stale-reference`
 

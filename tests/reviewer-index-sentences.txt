@@ -792,3 +792,14 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	The head adds `deletion_protection_enabled = lookup(replica.value, "deletion_protection_enabled", null)` to that block.
 +	references/check-g-behaviour.md	The head does what the description says the key does.
 +	references/check-g-behaviour.md	The key's name already says what it does, so condition 2 holds even where the description does not name the key.
+-	references/check-f-scope.md	It never decides whether the finding fires or at what severity, and the boundary never reads it: [The boundary of a directory]() keeps a service key out of the derivation.
++	references/check-f-scope.md	It never decides whether the finding fires or at what severity, and the boundary never reads it: [The boundary of a directory]() keeps a service key out of the derivation, apart from the service prefixes a profile lists.
+-	references/check-f-scope.md	| Service-key refinement of the boundary | Not adopted: the boundary is the prefix rule, the adjuncts and the allow entries.
++	references/check-f-scope.md	| Service-key refinement of the boundary | Not adopted: the boundary is the prefix rule, the profile's service prefixes, the adjuncts and the allow entries.
+-	references/engine/check-c-structure.md	- It writes `arn:aws:` as a literal, or a literal account ID or region, where the module builds the ARN.
++	references/engine/check-c-structure.md	- It writes a literal `arn:aws:`, account ID or region where the module builds the ARN.
+-	references/engine/check-c-structure.md	- No comment names the partitions the literal is right for with a source and a date.
+-	references/engine/check-c-structure.md	- The ARN is added by the change, outside a comment.
++	references/engine/check-c-structure.md	- No comment names the partitions the literal suits, with a source and a date.
++	references/engine/check-c-structure.md	- The change adds the ARN in the root or a submodule, outside a comment.
++	references/engine/check-c-structure.md	Only the root and directories under `modules/` are read: an ARN in `examples/`, `tests/` or `wrappers/` is a caller's configuration and no finding.

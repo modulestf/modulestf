@@ -62,13 +62,17 @@ For a boundary directory D that exists on the base revision:
 - **Prefix rule.** A type T is admitted when T begins with a stem followed by `_`. A stem of
   `example_bucket` admits `example_bucket_policy`. The `_` is required, so a stem of
   `example_route` admits `example_route_table` but not `example_route53_zone`.
+- **Service prefixes.** The prefixes the profile lists for the repository. A type T is
+  admitted when T begins with one of them. The profile writes the prefix out; nothing is
+  parsed from a type name.
 - **Adjuncts.** The profile's adjunct list.
 - **Allowed.** The base record's [Allowed types](#exceptions-docsscopemd).
 - **Denied.** The base record's Denied types.
 
-The boundary of D is the managed types, the types the prefix rule admits, the adjuncts and
-the allowed types, minus the denied types. Denial applies last, after the prefix rule: a
-denied type is outside even when D manages it, a stem admits it, or it is an adjunct.
+The boundary of D is the managed types, the types the prefix rule admits, the types a
+service prefix admits, the adjuncts and the allowed types, minus the denied types. Denial
+applies last, after the prefix rule: a denied type is outside even when D manages it, a stem
+or a service prefix admits it, or it is an adjunct.
 
 The boundary is per directory. A type the root manages does not widen a submodule's boundary,
 and the reverse holds too.
@@ -80,9 +84,10 @@ silently: with no edge it becomes a maintainer decision.
 Data blocks are never checked against the boundary. Reading is not managing. A data block
 still counts for [Providers](#providers).
 
-A service key read out of a type name is not part of the derivation. It would widen one
-managed type to every type of its service, and it misparses names whose second segment is
-not a service.
+A service key read out of a type name is not part of the derivation. It would widen every
+module to every type of its service, and it misparses names whose second segment is not a
+service. A service prefix is the narrow form of it: the profile names, per repository, the
+prefix whose types all belong to that repository's one service.
 
 Without the base revision the boundary cannot be derived, and every rule that reads it
 reports not-evaluated.
