@@ -1,3 +1,12 @@
+## [0.22.2](https://github.com/modulestf/modulestf/compare/v0.22.1...v0.22.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **review:** Widen scope with service prefixes, narrow ARN partition rule ([#338](https://github.com/modulestf/modulestf/issues/338)) ([1ea1bf4](https://github.com/modulestf/modulestf/commit/1ea1bf4c60f9a052b4b8dc908149c84c6318cb42)), closes [terraform-aws-modules/terraform-aws-dynamodb-table#130](https://github.com/terraform-aws-modules/terraform-aws-dynamodb-table/issues/130)
+
+
+
 ## [0.22.1](https://github.com/modulestf/modulestf/compare/v0.22.0...v0.22.1) (2026-12-02)
 
 
