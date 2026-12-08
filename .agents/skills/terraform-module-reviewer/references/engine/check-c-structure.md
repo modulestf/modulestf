@@ -268,16 +268,16 @@ Engine: `candidate`
 ### Rule text: `structure.arn-partition-hardcoded`
 
 **Fails when:**
-- An ARN the change adds writes `arn:aws:` as a literal, or hard-codes an account ID or a region, where the module builds the ARN and `local.partition` is available or addable, against [ARNs and partitions](../../../terraform-module-maintainer/profiles/terraform-aws-modules/code-conventions.md#arns-and-partitions). A comment naming the partitions the literal is right for, carrying its source and date, is silent, and so is an ARN appearing inside a comment as an example of a format.
+- An ARN the change adds writes `arn:aws:` as a literal, or hard-codes an account ID or a region, where the module builds the ARN and `local.partition` is available or addable, against [ARNs and partitions](../../../terraform-module-maintainer/profiles/terraform-aws-modules/code-conventions.md#arns-and-partitions). Only the root and directories under `modules/` are read: an ARN in `examples/`, `tests/` or `wrappers/` is a caller's configuration and no finding. A comment naming the partitions the literal is right for, carrying its source and date, is silent, and so is an ARN appearing inside a comment as an example of a format.
 
 **Severity:**
 - HIGH when an ARN the change adds hard-codes the partition, an account ID or a region the module could derive (`structure.arn-partition-hardcoded`).
 
 ### Confirm when: `structure.arn-partition-hardcoded`
 
-- The ARN is added by the change, outside a comment.
-- It writes `arn:aws:` as a literal, or a literal account ID or region, where the module builds the ARN.
-- No comment names the partitions the literal is right for with a source and a date.
+- The change adds the ARN in the root or a submodule, outside a comment.
+- It writes a literal `arn:aws:`, account ID or region where the module builds the ARN.
+- No comment names the partitions the literal suits, with a source and a date.
 
 ### Host templates: `structure.arn-partition-hardcoded`
 

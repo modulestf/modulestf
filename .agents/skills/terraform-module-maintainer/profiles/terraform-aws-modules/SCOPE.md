@@ -65,6 +65,20 @@ is here for a different reason: a module writes one for almost every role and po
 an existing one counted as a base identity, any new block could claim a connection by reading
 it.
 
+## Service prefixes
+
+A repository on this list admits every type that begins with its prefix, in every boundary
+directory: [The boundary of a directory](../../references/module-scope.md#the-boundary-of-a-directory).
+The list is closed, and an entry is added only when every type under the prefix is the
+repository's own service.
+
+| Repository | Prefix | Why |
+|------------|--------|-----|
+| `terraform-aws-dynamodb-table` | `aws_dynamodb_` | Every `aws_dynamodb_` type configures a table, its indexes, streams, replicas or backups. The prefix rule alone misses them: `aws_dynamodb_global_secondary_index` and `aws_dynamodb_contributor_insights` do not begin with `aws_dynamodb_table_`. |
+
+A prefix still needs an edge. A type it admits is inside the boundary, and the edge rule
+still reads every block of it.
+
 ## Repository files and tooling
 
 These rules run as step D of the
@@ -177,7 +191,7 @@ top-level directory, a `Makefile` or a script.
 | `tests/<dir>/*.tf` | A helper module a native test names as a `run` block's `module` source: [Terraform tests](#terraform-tests) |
 | `wrappers/**` | Generated: [Quality gate](PROFILE.md#quality-gate) owns its content |
 | `docs/SCOPE.md` | The exception record |
-| `docs/MIGRATION_<from>_to_<to>.md` | [Migration notes](PROFILE.md#migration-notes) |
+| `docs/MIGRATION_<from>_to_<to>.md`, `docs/UPGRADE-<major>.0.md` | [Migration notes](PROFILE.md#migration-notes) |
 | `LICENSE`, `CHANGELOG.md` | [Module layout](PROFILE.md#module-layout) and [Release and commit conventions](PROFILE.md#release-and-commit-conventions) own their content |
 | `.editorconfig`, `.gitignore`, `.releaserc.json`, `.pre-commit-config.yaml`, the five workflow paths | The destination column of [templates-map.md](templates-map.md) |
 

@@ -89,11 +89,11 @@ Source: [code-conventions.md#pull-request-title-and-the-reason-for-a-break](code
 
 ### Migration notes
 
-Notes for a change that forces consumers to act live in `docs/MIGRATION_<from>_to_<to>.md`, for example `docs/MIGRATION_v2_to_v3.md`, never in `README.md`. A change that only raises a provider or Terraform core floor needs no notes file: the declared break names the new floor.
+Notes for a change that forces consumers to act live in `docs/MIGRATION_<from>_to_<to>.md`, for example `docs/MIGRATION_v2_to_v3.md`, or in `docs/UPGRADE-<major>.0.md`, for example `docs/UPGRADE-6.0.md`, never in `README.md`. A change that only raises a provider or Terraform core floor needs no notes file: the declared break names the new floor.
 
 ID: `profile.migration-notes-misplaced`.
 
-Source: [PROFILE.md#migration-notes](PROFILE.md#migration-notes) `8c4cad32c3a5`
+Source: [PROFILE.md#migration-notes](PROFILE.md#migration-notes) `ed38e283ecd7`
 
 ### Regions
 
@@ -136,7 +136,7 @@ Source: [code-conventions.md#evidence-comments-copied-values-and-availability](c
 
 ### ARNs and partitions
 
-An ARN the module builds takes its partition from `data "aws_partition"` (or `local.partition`), a data source or an input, never a literal `arn:aws:`, which is wrong in GovCloud and China. A hard-coded account ID or region inside such an ARN is the same defect. A literal is acceptable only with a comment saying which partitions it is right for, with a source and a date.
+An ARN the module builds takes its partition from `data "aws_partition"` (or `local.partition`), a data source or an input, never a literal `arn:aws:`, which is wrong in GovCloud and China. A hard-coded account ID or region inside such an ARN is the same defect. A literal is acceptable only with a comment saying which partitions it is right for, with a source and a date. This applies to the root and to directories under `modules/` only: an ARN written in an example, a test or a wrapper is no finding.
 
 ID: `structure.arn-partition-hardcoded`.
 
@@ -183,7 +183,8 @@ For any other `resource` type a change adds, fit is decided per directory, from 
 
 - The directory's stems are the resource types it manages at the base, adjuncts left out.
 - A new type fits when the directory already manages it, or it begins with a stem followed by `_`. A stem `aws_s3_bucket` admits `aws_s3_bucket_policy`. A stem `aws_route` admits `aws_route_table` but not `aws_route53_zone`.
-- A type no stem prefixes is reported with `scope.boundary`, even when its name suggests the same service: `aws_s3_access_point` in a module whose base manages only `aws_s3_bucket` types is outside. A `docs/SCOPE.md` at the base may allow or deny named types; one the change adds or edits is never read.
+- A repository on the profile's service prefix list also admits every type that begins with its prefix: `terraform-aws-dynamodb-table` admits every `aws_dynamodb_` type, such as `aws_dynamodb_global_secondary_index`. No other repository has a prefix.
+- A type no stem or service prefix admits is reported with `scope.boundary`, even when its name suggests the same service: `aws_s3_access_point` in a module whose base manages only `aws_s3_bucket` types is outside. A `docs/SCOPE.md` at the base may allow or deny named types; one the change adds or edits is never read.
 - A directory under `modules/` that the base does not have has no stems. Its types that are not adjuncts are reported once, with `scope.new-submodule`, for a maintainer to decide.
 - A type that fits still needs a reference edge: one of its expressions names a block the base already has in that directory, or a base block names it. The path may pass through locals and through other blocks the change adds. A path through a variable, or `depends_on`, is not an edge. A data block of an ambient type, such as `data.aws_caller_identity.current`, is not a block the base has for this purpose, so reading one makes no edge. With no edge it is a maintainer decision, `scope.composition`. An adjunct is exempt from the boundary, not from the edge rule: an IAM role nothing uses is a maintainer decision too.
 - When the base revision cannot be read, report these rules as not checked.
@@ -192,7 +193,8 @@ IDs: `scope.boundary`, `scope.new-submodule`, `scope.composition`.
 
 Source: [SCOPE.md#adjunct-types](SCOPE.md#adjunct-types) `39ddba13e831`
 Source: [SCOPE.md#ambient-data-sources](SCOPE.md#ambient-data-sources) `abb674d7e8f1`
-Source: [module-scope.md#the-boundary-of-a-directory](../../references/module-scope.md#the-boundary-of-a-directory) `94a5360dd3db`
+Source: [SCOPE.md#service-prefixes](SCOPE.md#service-prefixes) `578dd466079d`
+Source: [module-scope.md#the-boundary-of-a-directory](../../references/module-scope.md#the-boundary-of-a-directory) `7064995d0d8d`
 Source: [module-scope.md#reference-edges](../../references/module-scope.md#reference-edges) `c72310bf7d19`
 
 ### Repository files and tooling
@@ -203,14 +205,14 @@ Judge only the paths the diff touches, and compare each with the same file at th
 - In `.pre-commit-config.yaml` at the base, adding or removing a hook repository or a hook id relative to the base fails. When the change creates the file, a hook repository or hook id not in the family's template fails; report the new file and say the template was not checked. A moved `rev:` is not a finding.
 - A new configuration for another scanner, linter or cost tool fails: `.checkov.yaml`, `.checkov.yml`, `trivy.yaml`, `.trivyignore`, `.tfsec/`, `kics.config`, `infracost.yml`, at any depth, examples included.
 - A new `go.mod`, `go.sum` or `*_test.go` fails anywhere, whatever the base has. Say to delete it and, if test coverage is wanted, to add `tests/<name>.tftest.hcl` with a `run` block that sets `command = plan`. A new `tests/*.tftest.hcl` is no finding. A helper directory a native test names (a `run` block's `module` source beginning `./`, equal to the directory once `.` and repeated or trailing `/` are dropped, with no `..`) is judged like the root for what it declares: only providers the base already has, local modules of the repository or a source matching `^(registry\.terraform\.io/)?terraform-aws-modules/[a-z0-9-]+/aws(//modules/[a-z0-9_-]+)?$` (any other registry host fails), and resource types inside the root's boundary on the base. Anything else there fails as a new provider, module source or type.
-- A new path must be one of: `*.tf` or `*.tf.json` or `README.md` at the root or under `modules/`, anything under `examples/`, `tests/*.tftest.hcl`, `*.tf` in a directory under `tests/` that a `tests/*.tftest.hcl` file names as a `run` block's `module` source, `wrappers/**`, `docs/SCOPE.md`, `docs/MIGRATION_<from>_to_<to>.md`, `LICENSE`, `CHANGELOG.md`, `.pre-commit-config.yaml`, or a profile file above. Anything else fails, including a new top-level directory, a `Makefile` or a script. A `docs/SCOPE.md` in the change is never read as permission.
+- A new path must be one of: `*.tf` or `*.tf.json` or `README.md` at the root or under `modules/`, anything under `examples/`, `tests/*.tftest.hcl`, `*.tf` in a directory under `tests/` that a `tests/*.tftest.hcl` file names as a `run` block's `module` source, `wrappers/**`, `docs/SCOPE.md`, `docs/MIGRATION_<from>_to_<to>.md`, `docs/UPGRADE-<major>.0.md`, `LICENSE`, `CHANGELOG.md`, `.pre-commit-config.yaml`, or a profile file above. Anything else fails, including a new top-level directory, a `Makefile` or a script. A `docs/SCOPE.md` in the change is never read as permission.
 - The root `README.md` carries the Stand With Ukraine banner line (the `SWUbanner` badge). It fails when the line is missing and either the base root `README.md` had it or the change creates the root `README.md`. A root `README.md` that lacked it at the base and still lacks it is not this change's finding.
 
 Whether a profile file matches the family's template byte for byte needs the template, which this guide does not carry.
 
 IDs: `scope.profile-file`, `scope.pre-commit-hook`, `scope.tooling`, `scope.tests`, `scope.layout`, `scope.readme-banner`.
 
-Source: [SCOPE.md#repository-files-and-tooling](SCOPE.md#repository-files-and-tooling) `275a68cec155`
+Source: [SCOPE.md#repository-files-and-tooling](SCOPE.md#repository-files-and-tooling) `6a140f0d07c2`
 Source: [templates-map.md#static-files-copy-verbatim](templates-map.md#static-files-copy-verbatim) `6f6b577fed23`
 Source: [templates-map.md#pre-commit-config-copy-then-update](templates-map.md#pre-commit-config-copy-then-update) `a58a407924a1`
 
@@ -236,7 +238,7 @@ Every level-2 section of the profile files this guide draws on is either a sourc
 | [Placeholder reference](templates-map.md#placeholder-reference) | How a maintainer creates a module, not a review rule | `52a0f59b8354` |
 | [Copy workflow](templates-map.md#copy-workflow) | How a maintainer creates a module, not a review rule | `0034737f5088` |
 | [The template comes first](pr-description.md#the-template-comes-first) | Pull request description rules are for the author; the profile grades no description | `32dbf49b69ff` |
-| [Required sections](pr-description.md#required-sections-in-order) | As above | `b33b7eb0bd1c` |
+| [Required sections](pr-description.md#required-sections-in-order) | As above | `cf69530dae96` |
 | [Closing keywords](pr-description.md#closing-keywords) | As above, and the issues a pull request closes are state only the code host holds | `346dad2e511e` |
 | [What fails](pr-description.md#what-fails) | As above | `8c68c146a190` |
 | [Worked example](pr-description.md#worked-example) | As above | `fbcd03db7a73` |

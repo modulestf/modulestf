@@ -292,8 +292,10 @@ the feature touches.
 
 ## Migration notes
 
-A change that forces consumers to act keeps its migration notes in the module, at
-`docs/MIGRATION_<from>_to_<to>.md` - for example `docs/MIGRATION_v2_to_v3.md`.
+A change that forces consumers to act keeps its migration notes in the module, in one of two
+files: `docs/MIGRATION_<from>_to_<to>.md`, for example `docs/MIGRATION_v2_to_v3.md`, or
+`docs/UPGRADE-<major>.0.md`, for example `docs/UPGRADE-6.0.md`, the name many modules of the
+family already use. Both are the notes file; neither is preferred.
 
 A change whose only forced consumer action is a raised provider or Terraform core floor
 needs no such file. Its migration path is the declared break - the `!` in the release title,

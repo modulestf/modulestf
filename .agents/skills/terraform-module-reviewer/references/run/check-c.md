@@ -14,7 +14,7 @@ When any row below applies: [Reads, Fails When and Severity](../check-c-structur
 | `rule_id` | Applies when | Provider facts | Sections |
 |-----------|--------------|----------------|----------|
 | `structure.argument-order` | The change adds or edits a resource block. | none | [engine](../engine/check-c-structure.md#structureargument-order) |
-| `structure.arn-partition-hardcoded` | The change adds or edits an ARN, an account ID or a region as a literal outside a comment. | none | [engine](../engine/check-c-structure.md#structurearn-partition-hardcoded) |
+| `structure.arn-partition-hardcoded` | The change adds or edits an ARN, an account ID or a region as a literal outside a comment, in the root or a directory under `modules/`. | none | [engine](../engine/check-c-structure.md#structurearn-partition-hardcoded) |
 | `structure.comment-redundant` | The change adds a comment. | none | [Check C](../check-c-structure.md#reads-fails-when-and-severity) |
 | `structure.comment-unsourced` | The change adds a comment. | none | [Check C](../check-c-structure.md#reads-fails-when-and-severity) |
 | `structure.copied-content-unattributed` | The change adds a literal constant: a policy, an account number, an ARN, a principal, a condition key or a zone ID. | none | [Check C](../check-c-structure.md#reads-fails-when-and-severity) |
