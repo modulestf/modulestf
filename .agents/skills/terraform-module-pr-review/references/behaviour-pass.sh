@@ -510,7 +510,9 @@ evaluate() {
   fi
   # The required list can hold thousands of paths (a deeply nested schema gives megabytes), past
   # the argument size limit, so it reaches jq on a descriptor, not in argv; so does the plan diff.
-  jq -n --slurpfile b "$out/behaviour.json" --slurpfile e "$out/eval.raw" --slurpfile l "$ladder" --argjson c "$cf" --argjson w "$wj" --argjson nv "${nv:-[]}" --slurpfile rq <(printf '%s\n' "${rq:-[\"*\"]}") --slurpfile pd <(printf '%s\n' "${pd:-[]}") --arg pre "$prefix" "$JQ_DEFS"'
+  # The files list classify made module-relative; a classify with no --diff has none.
+  local fm="$out/files-module.json"; [ -f "$fm" ] || fm=/dev/null
+  jq -n --slurpfile b "$out/behaviour.json" --slurpfile e "$out/eval.raw" --slurpfile fm "$fm" --slurpfile l "$ladder" --argjson c "$cf" --argjson w "$wj" --argjson nv "${nv:-[]}" --slurpfile rq <(printf '%s\n' "${rq:-[\"*\"]}") --slurpfile pd <(printf '%s\n' "${pd:-[]}") --arg pre "$prefix" "$JQ_DEFS"'
     $b[0] as $b | $l[0] as $l | $rq[0] as $rq | $pd[0] as $pd
     # An unverifiable trigger at a wrapper versions.tf the host found equal to its generator output
     # is inert, with no outstanding difference: the wrapper is the module file, as the hook writes it.
@@ -639,15 +641,18 @@ evaluate() {
             + (if ($et.outstanding // []) != [] and $et.evidence_digest != null
                then ", outstanding \($et.outstanding | length), digest \($et.evidence_digest)" else "" end)]
        # Each changed .tf file the classifier read and found no behaviour change in: with no line the
-       # reviewer cannot tell it from a file the record leaves out. At most 40 are named; the rest, and
-       # a name outside the charset, are one count. None once a trigger was cut.
+       # reviewer cannot tell it from a file the record leaves out. Only a path of the files list counts,
+       # both sides of a rename: the report also holds entries for files the change leaves alone. At
+       # most 40; a file past them or with a name outside the charset gets no line, so it stays a gap.
+       # None once a trigger was cut.
        + (if $b.capped > 0 then [] else
             def settled: .inert == true and .trigger_ids == [];
-            ([$b.entries[] | select(settled) | .path | select(endswith(".tf"))] | unique
-              | . - [$b.entries[] | select(settled | not) | .path] - [$b.triggers[].file]) as $s
-            | ([$s[] | select(test("^[A-Za-z0-9._/-]+$"))] | .[:40]) as $named
-            | [$named[] | "inert `\(.)`"]
-              + (if $s == $named then [] else ["inert and \(($s | length) - ($named | length)) more `.tf` files, not named"] end) end)
+            def sides: .path, (.previous_path // empty);
+            [$fm[0] // [] | .[] | select(.status != "unchanged")
+              | .filename, (select(.status == "renamed") | .previous_filename // empty)] as $changed
+            | [$b.entries[] | select(settled) | sides | select(test("^[A-Za-z0-9._/-]+\\.tf$"))] | unique
+            | . - [$b.entries[] | select(settled | not) | sides] - [$b.triggers[].file]
+            | . - (. - $changed) | .[:40] | map("inert `\(.)`") end)
        # Each base and head difference claims-eval found, for the compatibility judgement; no input crosses.
        + [$e.triggers[] as $t | ($t.changes // [])[]
           | "change \($t.id) \(.level) case \(.case) \(.attribute): \(if .explained then "explained" + (if (.explained_by // []) == [] then "" else " by " + (.explained_by | join(", ")) end) else "unexplained" end)"]

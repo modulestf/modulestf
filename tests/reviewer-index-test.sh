@@ -275,7 +275,7 @@ references/check-g-behaviour.md|none of the ignored-input, documented-intent, ig
 references/check-g-behaviour.md|except the ignore-list band below, which reads the type's page
 references/check-g-behaviour.md|Neither is a changed file with no `trigger` line when the `behaviour:` line counts one or more changes over the cap
 references/check-g-behaviour.md|An `inert` line settles its file for this rule: a file with one, such as a file with only a changed description, has no `trigger` line by design, and that is no gap.
-references/check-g-behaviour.md|when there are at most `<n>` of them; with more, the rule applies.
+references/check-g-behaviour.md|An `inert` line settles only the path it names, never another file.
 references/check-g-behaviour.md|No `inert` line covers a `.tf.json` file or a file an HCL read site names: each needs its `trigger` line.
 references/check-g-behaviour.md|An `inert` line settles nothing else: a defect you read in that file is reported under its own rule.
 references/check-g-behaviour.md|For the maintainers, not the author
@@ -519,7 +519,7 @@ the documented-intent example given a MEDIUM band~sentences~references/check-g-b
 the documented-intent example unlinked~unlinked section~references/run/check-g.md~/Worked Example: A Key a Dynamic Block Dropped/d
 an inert line read as a missing trigger line~calibration guard~references/check-g-behaviour.md~s/ An `inert` line settles its file for this rule: [^.]*\.//
 an inert line that settles every rule~calibration guard~references/check-g-behaviour.md~s/ An `inert` line settles nothing else: [^.]*\.//
-an inert count that settles any number of files~calibration guard~references/check-g-behaviour.md~s/ when there are at most `<n>` of them; with more, the rule applies\././
+an inert line that settles another file~calibration guard~references/check-g-behaviour.md~s/ An `inert` line settles only the path it names[^.]*\.//
 an inert line read as covering a file HCL reads~calibration guard~references/check-g-behaviour.md~s/ No `inert` line covers a [^:]*: [^.]*\.//
 the classifier cap read as a missing trigger line~calibration guard~references/check-g-behaviour.md~s/ Neither is a changed file with no `trigger` line when the `behaviour:` line counts one or more changes over the cap: [^.]*\.//
 the verification gap handed to the author~calibration guard~references/check-g-behaviour.md~s/For the maintainers, not the author: review this head again once/Rerun the caller's behaviour step so/

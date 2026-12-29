@@ -908,37 +908,53 @@ DIFF="$TMP/files-readme.json" classify; evalp
 check "inert: the record" "$([ "$(cat "$O/record.txt")" = "behaviour: ran, 0 triggers, 0 over the cap, inert" ]; echo $?)"
 check "inert: the run object" "$(q '. == {status: "ran", reason: null, triggers: [], claims: [], capped: 0}')"
 
-# --- Settled files: one inert line per changed .tf file the classifier read and found no behaviour
-# change in, in the record alone. A file with a trigger, an entry that is not settled, a file that is
-# not .tf and every file of a capped run get none. A name outside the charset and the files past 40
-# are one count.
-inert_case() { # jq edit of the classifier output, wanted inert lines; not in a subshell, setup counts
+# --- Settled files: one inert line per changed .tf path of the files list the classifier read and
+# found no behaviour change in, in the record alone. Any other file gets no line and no count.
+F_UG=modules/user-group/variables.tf
+inert_case() { # jq edit of the classifier output, of the files list, wanted inert lines; not in a subshell, setup counts
   setup
   jq '.entries += [{path: "modules/user-group/variables.tf", change_kind: "modified", inert: true, trigger_ids: []},
     {path: "README.md", change_kind: "modified", inert: true, trigger_ids: []},
     {path: "a$(touch-x).tf", change_kind: "modified", inert: true, trigger_ids: []}]' "$TMP/behaviour-556.json" | jq "$1" > "$TMP/behaviour.out"
+  jq '. + [("modules/user-group/variables.tf", "README.md", "a$(touch-x).tf") | {filename: ., status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b"}]' \
+    "$TMP/files.json" | jq "$2" > "$TMP/files-inert.json"
   jq --slurpfile b "$TMP/behaviour.out" '.capped = $b[0].capped' "$TMP/eval-556.json" > "$TMP/eval.out"
-  classify; evalp --claims "$TMP/claims-556.json"
-  [ "$(q '.status == "ran" and (.triggers | length) == 2 and (has("inert") | not)')" = 0 ] && [ "$(grep '^inert ' "$O/record.txt")" = "$2" ]
+  DIFF="$TMP/files-inert.json" classify; [ -z "${NOLIST-}" ] || rm "$O/files-module.json"
+  evalp --claims "$TMP/claims-556.json"
+  [ "$(q '.status == "ran" and (.triggers | length) == 2 and (has("inert") | not)')" = 0 ] && [ "$(grep '^inert' "$O/record.txt")" = "$3" ]
 }
-MORE='inert and 1 more `.tf` files, not named'
-t_inert_one() { inert_case . "$(printf 'inert `modules/user-group/variables.tf`\n%s' "$MORE")"; }
-t_inert_plain() { inert_case 'del(.entries[3])' 'inert `modules/user-group/variables.tf`'; }
-t_inert_bound() { # 43 more files: 40 named, the other three and the two of inert_case counted
+t_inert_one() { inert_case . . "inert \`$F_UG\`"; }
+t_inert_bound() { # 43 more files: the first 40 by name, no count of the rest
   inert_case '.entries += [range(43) | {path: "f\(. + 10).tf", change_kind: "modified", inert: true, trigger_ids: []}]' \
-    "$(for i in $(seq 10 49); do echo "inert \`f$i.tf\`"; done; echo 'inert and 5 more `.tf` files, not named')"
+    '. + [range(43) | {filename: "f\(. + 10).tf", status: "modified"}]' "$(for i in $(seq 10 49); do echo "inert \`f$i.tf\`"; done)"
 }
-t_inert_trigger() { inert_case '.triggers[1].file = "modules/user-group/variables.tf"' "$MORE"; }
-t_inert_entry() { inert_case '.entries += [{path: "modules/user-group/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-002"]}]' "$MORE"; }
-t_inert_flag() { inert_case '.entries[1].trigger_ids = ["T-002"]' "$MORE"; }
-t_inert_cap() { inert_case '.capped = 1' ""; }
-t_inert_one; check "inert lines: the settled .tf file named, a name outside the charset counted, a README neither" $?
-t_inert_plain; check "inert lines: no count when every file is named" $?
-t_inert_bound; check "inert lines: 40 named, the rest one count" $?
+# A rename whose old path no entry settles, beside inert entries of files the change leaves alone.
+UNCH='{path: "examples/x.tf", change_kind: "modified", inert: true, trigger_ids: []}, {path: "examples/$(x).tf", change_kind: "modified", inert: true, trigger_ids: []}, {path: "listed.tf", change_kind: "modified", inert: true, trigger_ids: []}, {path: "source.tf", change_kind: "modified", inert: true, trigger_ids: []}'
+RENF='. + [{filename: "vars.tf", previous_filename: "variables.tf", status: "renamed"}, {filename: "listed.tf", status: "unchanged"}, {filename: "copy.tf", previous_filename: "source.tf", status: "copied"}]'
+t_inert_rename() {
+  inert_case ".entries += [$UNCH, {path: \"copy.tf\", change_kind: \"added\", inert: true, trigger_ids: []}, {path: \"vars.tf\", change_kind: \"added\", inert: true, trigger_ids: []}, {path: \"variables.tf\", change_kind: \"removed\", inert: false, trigger_ids: [\"T-002\"]}]" \
+    "$RENF" "$(printf 'inert `copy.tf`\ninert `%s`\ninert `vars.tf`' "$F_UG")"
+}
+t_inert_sides() { # a settled rename: both of its paths
+  inert_case ".entries += [$UNCH, {path: \"copy.tf\", change_kind: \"added\", inert: true, trigger_ids: []}, {path: \"vars.tf\", previous_path: \"variables.tf\", change_kind: \"renamed\", inert: true, trigger_ids: []}]" \
+    "$RENF" "$(printf 'inert `copy.tf`\ninert `%s`\ninert `variables.tf`\ninert `vars.tf`' "$F_UG")"
+}
+t_inert_trigger() { inert_case '.triggers[1].file = "modules/user-group/variables.tf"' . ""; }
+t_inert_entry() { inert_case '.entries += [{path: "modules/user-group/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-002"]}]' . ""; }
+t_inert_open_old() { inert_case '.entries += [{path: "main2.tf", previous_path: "modules/user-group/variables.tf", change_kind: "renamed", inert: false, trigger_ids: ["T-002"]}]' . ""; }
+t_inert_flag() { inert_case '.entries[1].trigger_ids = ["T-002"]' . ""; }
+t_inert_cap() { inert_case '.capped = 1' . ""; }
+t_inert_nolist() { NOLIST=1 inert_case . . ""; }
+t_inert_one; check "inert lines: the settled .tf file alone, a name outside the charset and a README neither named nor counted" $?
+t_inert_bound; check "inert lines: 40 named, the rest not counted" $?
+t_inert_rename; check "inert lines: a rename whose old path is open, beside entries of files the change leaves alone: no line and no count for them" $?
+t_inert_sides; check "inert lines: both sides of a settled rename" $?
 t_inert_trigger; check "inert lines: none for a file a trigger names" $?
 t_inert_entry; check "inert lines: none for a file with a second entry that is not inert" $?
+t_inert_open_old; check "inert lines: none for the old path of a rename that is not inert" $?
 t_inert_flag; check "inert lines: none for an entry with a trigger id" $?
 t_inert_cap; check "inert lines: none once a change is over the cap" $?
+t_inert_nolist; check "inert lines: none with no files list" $?
 im=0
 inert_mut() { # name, perl substitution, case
   local keep="$BP" s d; im=$((im + 1)); d="$TMP/imut-$im"; mkdir -p "$d"
@@ -948,12 +964,16 @@ inert_mut() { # name, perl substitution, case
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 inert_mut "the inert lines dropped" 's/if \$b\.capped > 0 then \[\] else/if true then [] else/' t_inert_one
-inert_mut "the charset of an inert line dropped" 's/select\(test\("\^\[A-Za-z0-9\._\/-\]\+\$"\)\)/./' t_inert_one
-inert_mut "a file that is not .tf given an inert line" 's/ \| select\(endswith\("\.tf"\)\)//' t_inert_one
+inert_mut "the charset of an inert line dropped" 's/test\("\^\[A-Za-z0-9\._\/-\]\+\\\\\.tf\$"\)/endswith(".tf")/' t_inert_one
+inert_mut "a file that is not .tf given an inert line" 's/\[A-Za-z0-9\._\/-\]\+\\\\\.tf\$"\)\)\] \| unique/[A-Za-z0-9._\/-]+\$"))] | unique/' t_inert_one
 inert_mut "the inert lines not bounded" 's/ \| \.\[:40\]//' t_inert_bound
-inert_mut "the files not named left uncounted" 's/if \$s == \$named then/if true then/' t_inert_bound
+inert_mut "a file the change leaves alone given an inert line" 's/\| \. - \(\. - \$changed\) //' t_inert_rename
+inert_mut "a file listed unchanged given an inert line" 's/(\$fm\[0\][^\n]*?) \| select\(\.status != "unchanged"\)/$1/' t_inert_rename
+inert_mut "the source of a copy given an inert line" 's/\(select\(\.status == "renamed"\) \| \.previous_filename \/\/ empty\)/(.previous_filename \/\/ empty)/' t_inert_rename
+inert_mut "the old path of a rename left out" 's/\(select\(\.status == "renamed"\) \| \.previous_filename \/\/ empty\)/empty/' t_inert_sides
+inert_mut "the old path of an open rename read as settled" 's/select\(settled \| not\) \| sides/select(settled | not) | .path/' t_inert_open_old
 inert_mut "a file with a trigger given an inert line" 's/ - \[\$b\.triggers\[\]\.file\]//' t_inert_trigger
-inert_mut "a file with an open entry given an inert line" 's/ - \[\$b\.entries\[\] \| select\(settled \| not\) \| \.path\]//' t_inert_entry
+inert_mut "a file with an open entry given an inert line" 's/ - \[\$b\.entries\[\] \| select\(settled \| not\) \| sides\]//' t_inert_entry
 inert_mut "an entry with a trigger id read as settled" 's/ and \.trigger_ids == \[\];/;/' t_inert_flag
 inert_mut "inert lines written in a capped run" 's/if \$b\.capped > 0 then \[\] else/if false then [] else/' t_inert_cap
 
