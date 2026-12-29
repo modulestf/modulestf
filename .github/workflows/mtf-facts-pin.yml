@@ -1,8 +1,9 @@
 name: mtf-facts-pin
 
-# Keeps the mtf-facts pin current. When modulestf/facts has a newer release, verifies its
-# assets (names, SHA-256 against SHA256SUMS, provenance attestation), opens or updates the
-# one bump pull request and squash merges it once CI succeeds on the commit it pushed.
+# Keeps the mtf-facts pin current. When modulestf/facts has a newer release, verifies it
+# (assets, SHA-256 against SHA256SUMS, provenance attestation, source descending from the
+# pinned one), opens or updates the one bump pull request and squash merges it once CI
+# succeeds on the commit it pushed and the release still verifies.
 # The logic is .github/scripts/mtf-facts-pin-bump.sh.
 #
 # It uses RELEASE_TOKEN of the release-automation environment, as automated-release.yml
@@ -27,7 +28,7 @@ jobs:
     environment: release-automation
     permissions:
       contents: read
-      checks: read
+      actions: read
     steps:
       - name: Check the token
         id: token
@@ -45,7 +46,6 @@ jobs:
         if: steps.token.outputs.present == 'true'
         with:
           ref: master
-          fetch-depth: 0
           token: ${{ secrets.RELEASE_TOKEN }}
 
       - name: Verify the newest release and rewrite the pin
@@ -70,8 +70,8 @@ jobs:
       - name: Merge it once CI succeeds
         if: steps.open.outputs.pr != ''
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          CHECKS_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           VERSION: ${{ steps.pin.outputs.version }}
           PR: ${{ steps.open.outputs.pr }}
           SHA: ${{ steps.open.outputs.sha }}
