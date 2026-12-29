@@ -296,6 +296,20 @@ for sh in bash zsh; do
     "$(q "$O" "$(d net2 '.head.record == "not-run-environment"')")"
   check "$sh: a version bump within the major is skipped" \
     "$(q "$O" "$(d bump '. == {dir:"examples/bump", reason:"skipped-version-bump", affected:"all", head:null, base:null, outside:false}')")"
+  # A path the caller's own fix changed ends the skip for its example alone; a sibling name, or the
+  # copy without the test, does not.
+  printf 'examples/bump/versions.tf\0README.md\0' > "$TMP/fix-paths"; printf 'examples/bump2/versions.tf\0' > "$TMP/fix-paths2"
+  fixrun() { # script, paths file: the reason of examples/bump
+    Rf="$(newrun)"; PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rf" --files "$TMP/files.json" --base "$BASE" --out "$Rf/v.json" --dir examples/bump --fix-paths "$2" > /dev/null 2>&1
+    jq -r '.dirs[] | select(.dir == "examples/bump") | .reason + " " + (.head.record // "none")' "$Rf/v.json"
+  }
+  check "$sh: a bumped example the fix changed is verified" "$([ "$(fixrun "$VP" "$TMP/fix-paths")" = "verified code-result" ]; echo $?)"
+  check "$sh: a fix under another example keeps the skip" "$([ "$(fixrun "$VP" "$TMP/fix-paths2")" = "skipped-version-bump none" ]; echo $?)"
+  perl -0pe 's/  return 0 if grep \{ index\(\$_, "\$dir\/"\) == 0 \} \@fix;[^\n]*\n//' "$VP" > "$TMP/vp-fix.sh"
+  check "$sh: the mutation without the fix paths test is caught" "$( ! cmp -s "$VP" "$TMP/vp-fix.sh" && [ "$(fixrun "$TMP/vp-fix.sh" "$TMP/fix-paths")" != "verified code-result" ]; echo $?)"
+  check "$sh: --fix-paths with no readable file, or outside run, is a usage error" "$(Rf="$(newrun)"
+    run run "$Rf" --files "$TMP/files.json" --base "$BASE" --out "$Rf/v.json" --fix-paths "$TMP/none" > /dev/null; [ $? = 2 ] && [ ! -e "$Rf/v.json" ] &&
+      { run select "$Rf" --files "$TMP/files.json" --fix-paths "$TMP/fix-paths" > /dev/null; [ $? = 2 ]; }; echo $?)"
   check "$sh: a version bump across a major is verified" \
     "$(q "$O" "$(d bumpmajor '.reason == "verified" and .head.record == "code-result"')")"
   check "$sh: terraform runs only init -backend=false, validate and version" \

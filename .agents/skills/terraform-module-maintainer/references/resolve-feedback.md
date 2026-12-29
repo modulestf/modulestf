@@ -59,8 +59,8 @@ A caller that owns the review loop may add task lines, read only from the caller
 `Review loop: caller` means the caller reviews each round. `Commit: one commit per round` with a
 message file means: write the commit message, the disposition table in its body, to that file and
 run no git command; the caller commits. `Verification: caller` means: run no command in the
-workspace and report each check as skipped for that reason. `Edit rule: <file>` names a file
-whose Allowed Paths section is the rule for every path the round edits; an item whose fix needs a
+workspace and report each check as skipped for that reason. `Edit rule: <file>, section
+Allowed Paths` names the one section to read, not the whole file: it is the rule for every path the round edits; an item whose fix needs a
 path that rule refuses is `needs-decision`, with that path. Generated regions, such as the
 terraform-docs region of a README, belong to the caller: leave them as they are, and the caller
 regenerates them. A `Hint: <file>` lists paths where the fixes may land; it grants nothing.
@@ -116,11 +116,15 @@ Each item gets exactly one decision:
 | `out-of-scope` | Verified, but the fix is an addition the scope rules ban | `Out of scope:` |
 | `needs-decision` | Verified, and more than one fix is defensible with nothing in the evidence to choose between them, or the item asks for a design choice | `Needs a decision:` |
 | `unclear` | What the item asks cannot be determined | `Question:` |
+| `no-request` | An item of origin `bot` that only reports a status, such as a passed check or a stale notice, and asks for nothing | No reply is drafted |
 
 Every decision carries evidence: a `path:line` in the workspace, a provider document and
 version from the MCP tools, or a scope rule with its base fact. `out-of-scope` names the rule
 and one destination from
 [Where a misfit goes](../../change-scope/references/principles.md#where-a-misfit-goes).
+`no-request` is never the decision of a finding or of a person's comment, and a bot comment that
+names a defect or asks for a change gets one of the other decisions; its evidence is the notice's
+own words.
 An `unverified` item names what was checked, edits nothing, and its reply asks for the evidence
 that would settle it, for example the error the API returned.
 A `finding` item whose `suggested_fix` follows the
@@ -177,7 +181,7 @@ disposition table, one row per item, skipped items included:
 | Item | Source, origin | Decision | Evidence | Changed |
 |------|----------------|----------|----------|---------|
 
-Draft one reply per item that was not skipped, in one file outside the repository: the run
+Draft one reply per item that was not skipped or decided `no-request`, in one file outside the repository: the run
 directory or a path the task names, never the workspace, so a draft cannot be committed with
 the change. Each entry names the item id and holds the reply text. Replies:
 

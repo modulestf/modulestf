@@ -24,13 +24,26 @@ With no directory named, the run makes `mktemp -d "$ROOT/pr-fix-out.XXXXXX"`, mo
 
 ## Trust Files
 
-Later commands trust these files of the run: `state.json`, `commit-identity.json`, `out.txt`, `run.json`, `merge-base.json`, `config-keys.txt`, the fix clone's `.git/config`, `items.json`, `round0-findings.json`, `apply.txt`, `prose.txt`, and `generate/commit.txt` and `generate/report.txt`; once a round is compared, also `reviewed.json` and that round's `review.json`, `findings-repo.json` and `dispositions.json`. Verification runs provider code as the same user, and file modes do not stop a process of that user, so the files are bound by their digests:
+Later commands trust these files of the run: `state.json`, `commit-identity.json`, `out.txt`, `run.json`, `merge-base.json`, `config-keys.txt`, the fix clone's `.git/config`, `items.json`, `round0-findings.json`, `apply.txt`, `prose.txt`, `host-write.txt`, and `generate/commit.txt` and `generate/report.txt`; once a round is compared, also `reviewed.json` and that round's `review.json`, `findings-repo.json` and `dispositions.json`. Verification runs provider code as the same user, and file modes do not stop a process of that user, so the files are bound by their digests:
 
-- `prepare`, `clone`, `items`, `apply`, `compare` and `generate`, the only commands that write them, record the SHA-256 of each, or `absent`, in `trust.sha256` in the output directory.
+- `prepare`, `clone`, `items`, `apply`, `compare`, `generate`, `push` and `replies`, the only commands that write them, record the SHA-256 of each, or `absent`, in `trust.sha256` in the output directory.
 - Every other command but `cleanup` recomputes the digests first and aborts on any difference.
 - `verify` keeps the digests in its own process across the pass and aborts when any file changed during it.
 
 A process that the verification starts can leave its process group, find the run by name and rewrite the record too, so digests on disk are defence in depth, never the binding. The binding is the value the user confirmed and passes back: the push takes `--target`, `--confirm-head` and `--confirm-patch` ([Push](#push)), and the replies take `--target`, `--confirm-head` and `--confirm-replies` ([Replies](#replies)).
+
+## Host Writes
+
+Once a run wrote to the host, no code of the head runs in it again: `round`, `verify`, `apply`, `commit` and `generate` refuse, the run is kept, and a further fix needs a new run. `push` and `replies` add a line to `host-write.txt` immediately before the push, or before the unlock or the first reply, so an attempt that failed counts too. The five commands refuse when any of these holds:
+
+| Evidence | Result |
+|---|---|
+| `host-write.txt`, `pushed.json`, `unlock.txt` or `posted.txt` is not empty | `this run wrote to the host already` |
+| `host-write.txt` was deleted or changed: it is one of the [Trust Files](#trust-files) | The abort of every trust file |
+| The pull request's live head, read now, descends from the pinned head in the fix clone, so this run pushed it | `the pull request's head is a commit of this run` |
+| The live head cannot be read | `the pull request's head cannot be read`: a push cannot be ruled out |
+
+A live head the author moved is no commit of the fix clone and does not refuse here; the [Pre-Push](#pre-push) read aborts on it. One case stays open: a process that deletes every record and also rewrites the trust record, in a run that posted replies or an unlock and pushed nothing, leaves nothing for the script to find.
 
 ## Captured State
 
@@ -138,7 +151,7 @@ env -i PATH="$PATH" HOME="<run>/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOS
 
 ## Verification
 
-`verify` runs pr-review's [verify-pass.sh](../../terraform-module-pr-review/references/verify-pass.sh) `run` on the round's tree, by its path beside this skill, under `env -i` with `HOME` the run's empty home and no global or system git configuration. It is the same no-credential exception as pr-review's [Rule 5](../../terraform-module-pr-review/SKILL.md#rule-5-verification-is-trust-aware), in the same harness sandbox, with a plugin cache per verification and `TF_CLI_CONFIG_FILE=/dev/null` from that script. The verification tree has no path back to the run. It is `mktemp -d "$ROOT/pr-fix-verify.XXXXXX"`, outside the run directory, holding the `pr-review.XXXXXX` directory the script takes and in it a new repository with no remote: the merge base tree, written from the fix clone's objects with a scratch index, `read-tree` and `checkout-index`, committed with a throwaway identity, then the round's tree the same way. No attribute of the tree can leave a file out of it. The directory is deleted when the pass ends, and, under the same pattern check, on an abort or an interrupt. With no commit identity the round's tree is taken as a throwaway commit object that is never pushed. The changed files list is built from the clone, merge base to the round's commit. Every trust file must come out of the pass unchanged ([Trust Files](#trust-files)).
+`verify` runs pr-review's [verify-pass.sh](../../terraform-module-pr-review/references/verify-pass.sh) `run` on the round's tree, by its path beside this skill, under `env -i` with `HOME` the run's empty home and no global or system git configuration. It is the same no-credential exception as pr-review's [Rule 5](../../terraform-module-pr-review/SKILL.md#rule-5-verification-is-trust-aware), in the same harness sandbox, with a plugin cache per verification and `TF_CLI_CONFIG_FILE=/dev/null` from that script. The verification tree has no path back to the run. It is `mktemp -d "$ROOT/pr-fix-verify.XXXXXX"`, outside the run directory, holding the `pr-review.XXXXXX` directory the script takes and in it a new repository with no remote: the merge base tree, written from the fix clone's objects with a scratch index, `read-tree` and `checkout-index`, committed with a throwaway identity, then the round's tree the same way. No attribute of the tree can leave a file out of it. The directory is deleted when the pass ends, and, under the same pattern check, on an abort or an interrupt. With no commit identity the round's tree is taken as a throwaway commit object that is never pushed. The changed files list is built from the clone, merge base to the round's commit. The paths that differ between the pinned head and the round's commit go in as `--fix-paths`, so an example the fix changed is validated even when its whole change is a version bump that [the script skips](../../terraform-module-pr-review/references/verify-pass.md#example-selection) for a pull request; an example only the author bumped stays skipped. Every trust file must come out of the pass unchanged ([Trust Files](#trust-files)).
 
 The round's review task names the base reference, the head revision when the round committed, the profile and the output path. Then comes the block of pr-review's handover: the prose items of round 0, the title and the body among them, unchanged, with their marker lines moved to a suffix new for the round, and after `RECORD-<suffix>` the round's verification record in the line form of pr-review's [handover](../../terraform-module-pr-review/references/github-io.md#handover): the `example selection:` line and one line per example, as [verify-pass.md](../../terraform-module-pr-review/references/verify-pass.md#output) words each record, then the round's `wrappers:` and `terraform-docs:` lines. `verify_lines` in [fix-run.jq](fix-run.jq) renders it, and the test holds it equal to the renderer of pr-review's run script. The round reviewer so judges the same prose as round 0, and a prose-based finding stays open until a fix closes it.
 
@@ -201,7 +214,7 @@ Before the rule, `commit` holds the staging invariants: every changed or untrack
 
 `docs` runs after `wrappers` and before `commit`: the same work-tree check, with the same restoration and refusal on failure. Then, from the skill checkout, never the head, for each README the selection rule names (frozen merge base against the work tree): the README must be a regular file and each ancestor a real directory, neither a symbolic link; then the docs pass runs with those entries only. It writes only those READMEs and reports a README with the older pair stale without writing it. A failing entry is printed stale with its reason and leaves the README unchanged; the round continues. Results go to `$RUN/rounds/<n>/docs.txt`; `verify` copies them into the review task's untrusted block, each line after `terraform-docs: `. Nothing writes the work tree between `docs` and `commit`.
 
-The editor's task carries `Edit rule: <file>`, the path of this file, instead of a path list, plus, as a hint only, `Hint: <file>`: the change set and the files of the items to apply. The maintainer's [Resolve feedback](../../terraform-module-maintainer/references/resolve-feedback.md) mode reads the rule, and the generated regions belong to the caller.
+The editor's task carries `Edit rule: <file>, section Allowed Paths`, the path of this file and the one section to read, instead of a path list, plus, as a hint only, `Hint: <file>`: the change set and the files of the items to apply. The maintainer's [Resolve feedback](../../terraform-module-maintainer/references/resolve-feedback.md) mode reads the rule, and the generated regions belong to the caller.
 
 The gate prints, as information only, `outside findings: <path>` for each path the pr-fix commits change that is neither in the pull request's change set at the pinned head nor the file of an applied item; at most five, then the count of the rest.
 
@@ -292,7 +305,7 @@ The span is read from the raw blobs, `git cat-file blob` at the pinned head and 
 
 ## Loop
 
-The loop belongs to this skill: the neutral reviewer reviews the pinned merge base against the new head after each round. A round's open set is the fingerprints of its attributable MEDIUM or higher findings, with the ids of the eligible comment items that no disposition so far has closed (`apply`, `already-addressed`, `duplicate`, `reject`, `out-of-scope` close an item). Round 0 is the pinned head.
+The loop belongs to this skill: the neutral reviewer reviews the pinned merge base against the new head after each round. A round's open set is the fingerprints of its attributable MEDIUM or higher findings, with the ids of the eligible comment items that no disposition so far has closed (`apply`, `already-addressed`, `duplicate`, `reject`, `out-of-scope`, `no-request` close an item). Round 0 is the pinned head. `no-request` is the decision for a bot's status notice that asks for nothing, and has no reply draft; `compare` refuses a table that gives it to a finding or to a comment of any other origin.
 
 After round n, the first row that holds decides:
 
@@ -371,9 +384,9 @@ No force, no lease, no tags, no submodules, no other ref. The SHA is the clone's
 
 ## Replies
 
-`gate` writes `$OUT/replies.json`, the reply drafts of every round, the latest draft per item, and prints its SHA-256 as `replies sha256:`.
+`gate` writes `$OUT/replies.json`, the reply drafts of every round, the latest draft per item, each with the endpoint rebuilt from the pinned state. It prints `reply: <item> to <endpoint>` for each, the first ten and then the count of the rest, and the file's SHA-256 as `replies sha256:`, so the digest the user confirms binds the thread of each reply as well as its text.
 
-`replies` posts a reply drafts file, `[{"item", "body"}]` with each item once, after its own confirmation. It takes:
+`replies` posts a reply drafts file, `[{"item", "body", "endpoint"}]` with each item once, after its own confirmation. It takes:
 
 | Argument | Source | Must equal |
 |---|---|---|
@@ -389,7 +402,7 @@ So drafts rewritten after the gate are never posted, and no local file, such as 
 2. pr-review's whole [leak scan](../../terraform-module-pr-review/references/comment-format.md#leak-scan) runs on it, with the same functions of `render-comment.jq`: the run directory, `HOME`, `PWD` and `TMPDIR`, the path prefixes, the token shapes, and the value of every secret-named environment variable of 12 characters or more. A match refuses the file and names the pattern and the item.
 3. pr-review's [at-mention step](../../terraform-module-pr-review/references/comment-format.md#at-mentions) wraps every bare at-mention in a code span; one left outside a span refuses the file.
 
-It asserts the identity again. Each endpoint is rebuilt at post time from the pinned `state.json` and the item id, never read from the item set, and must match `^repos/<target repo>/(pulls/<n>/comments/[0-9]+/replies|issues/<n>/comments)$` for the target, so a rewritten `state.json` cannot send a reply elsewhere. Each body is posted with `jq -n --arg body` piped to `gh api -X POST <endpoint> --input -`. A failed post stops: it may have landed, so the comments are read before any retry.
+It asserts the identity again. Each endpoint is rebuilt at post time from the pinned `state.json` and the item id, never read from the item set, and must match `^repos/<target repo>/(pulls/<n>/comments/[0-9]+/replies|issues/<n>/comments)$` for the target, so a rewritten `state.json` cannot send a reply elsewhere. It must also equal the endpoint the confirmed drafts carry, else `goes to another thread than the gate showed`. Then the pull request's review comments and issue comments are read, every page: a draft whose text the token user already posted to its thread, or for a conversation reply to the conversation, refuses the file, and so does a failed read. So a deleted `posted.txt` posts nothing twice. Texts are compared without carriage returns and trailing white space. All of this comes before the unlock and the first post. Each body goes on standard input to `gh api -X POST <endpoint> --input -`, never as an argument, whose size the system limits. A failed post stops: it may have landed, so the comments are read before any retry.
 
 ### Locked Pull Request
 
@@ -399,4 +412,4 @@ A locked conversation refuses each reply with 422 `Issue is locked`. It does not
 
 ## Aborts and Refusals
 
-Exit 1 is either. An abort ends the run and deletes the run directory: a fetched head other than the pinned head, a failed fetch or checkout, a trust file that changed, an identity that changed, a pre-push reason, no token, a push repository that cannot be made, a rejected push, a restoration of the work tree that fails, an interrupt. A refusal keeps the run: a wrong confirmation, a gate rule, a path the rule or the staging invariants refuse, an unknown item, the round limit, a stopped loop. Exit 2 is a usage error.
+Exit 1 is either. An abort ends the run and deletes the run directory: a fetched head other than the pinned head, a failed fetch or checkout, a trust file that changed, an identity that changed, a pre-push reason, no token, a push repository that cannot be made, a rejected push, a restoration of the work tree that fails, an interrupt. A refusal keeps the run: a wrong confirmation, a gate rule, a command after a host write, a path the rule or the staging invariants refuse, an unknown item, the round limit, a stopped loop. Exit 2 is a usage error.
