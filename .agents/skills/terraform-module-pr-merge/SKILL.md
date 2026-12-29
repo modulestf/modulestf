@@ -22,7 +22,8 @@ Review one GitHub pull request afresh with `terraform-module-pr-review`, check e
 | Input | What it is |
 |-------|------------|
 | Pull request reference | A GitHub pull request URL, or `owner/repo#number` |
-| Request | Free-form text. Read from it only: an output directory, a module profile id, and later, in a new message, the confirmation |
+| AWS profile and review role ARN | Optional, both or neither, for the plan pass of the fresh review, as [Step 1](references/workflow.md#step-1) says. Without them a change that needs a plan is not merged |
+| Request | Free-form text. Read from it only: an output directory, a module profile id, the AWS profile and review role ARN, and later, in a new message, the confirmation |
 
 ## Mandatory Rules
 
@@ -50,11 +51,12 @@ The only write is one `PUT` of the merge, squash, with the confirmed head as `sh
 
 | Step | Command or action |
 |---|---|
-| 1 | `prepare`: identity and the run directory |
+| 1 | Say what a missing AWS profile means; `prepare`: identity and the run directory |
 | 2 | pr-review render-only on the live head with `--out $RUN/review` |
 | 3, 4 | `gate`: the plan, the live preconditions, the show |
 | 5 | Wait for the user's confirmation |
-| 6 | `merge`: every gate read again, then the merge; `cleanup` |
+| 6 | `merge`: every gate read again, then the merge |
+| Every end | [Cleanup](references/workflow.md#cleanup) of both runs, after a refusal too |
 
 ## Read When
 

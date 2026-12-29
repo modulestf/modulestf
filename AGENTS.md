@@ -123,9 +123,9 @@ Content rules the review enforces:
 - Plain ASCII typography. No em or en dashes, no curly quotes, no ellipsis character, no
   arrows, no box-drawing characters. Write ` - ` for a dash, `->` for an arrow, and draw a
   directory tree with `|--`, `` `-- `` and `|`.
-- The check is `LC_ALL=C grep -rnP '[^\x20-\x7e\t]' <path>`. It should return nothing. Do not write
-  the class as `'[^ -~\t]'`: in a POSIX bracket expression that `\t` is a backslash and a `t`, both
-  already in range, so the check flags every tab in any file that uses them. A file that
+- The check is `LC_ALL=C grep -rn "$(printf '[^ -~\t]')" <path>`, which needs no `grep -P` and so
+  runs on macOS too. It should return nothing. Keep the `printf`: written straight into the class,
+  `\t` is a backslash and a `t`, both already in range, so the check flags every tab. A file that
   has to keep a character records why, next to the file it applies to: today the only one is
   the lock workflow template, which is upstream text that generated modules must match byte
   for byte.

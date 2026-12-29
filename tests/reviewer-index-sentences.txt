@@ -837,3 +837,5 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	The output keeps its name and type, and its value for every other input, and it is known at plan for every input for which the base value was.
 +	references/check-g-behaviour.md	With `complete` and a digest on the trigger line, its `explains` lists the cases where the value differs.
 -	references/check-g-behaviour.md	|
+-	references/check-e-profile.md	- Generated content and the code it comes from disagree: an input or output the change adds or removes with no matching row inside a generated README region, the reverse, or prose a person wrote there.
++	references/check-e-profile.md	- Generated content and the code it comes from disagree: an input or output the change adds, removes or retypes with no matching row inside a generated README region, the reverse, or prose a person wrote there.

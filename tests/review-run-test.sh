@@ -64,7 +64,8 @@ case "${SCHEMA_STUB:-overflow}" in
       echo "schema pass: handoff written, 1 directories, 1 provider schemas"; }
     echo "schema pass: focused, mirror stub, 1 sheets, 10 bytes"; exit 0 ;;
   deeppartial) mkdir -p "$1"; echo '{"format": 1, "reasons": ["page"], "missing": []}' > "$1/missing.json"; echo "$src"
-    echo "schema pass: deep partial page, 1 sheets, 10 bytes, 1 types without a sheet"; exit 0 ;;
+    echo "schema pass: deep partial page, 1 sheets, 10 bytes, 1 types without a sheet"
+    echo "schema pass reason: http_error 5"; echo "schema pass reason: not_in_mirror 2"; exit 0 ;;
   lag) mkdir -p "$1"; echo "$src"; echo "schema pass: latest_not_mirrored hashicorp/aws 6.74.0"
     echo "schema pass: latest_not_mirrored x/y 1.0.0 \$(touch x)"; echo "schema pass: focused, mirror stub, 1 sheets, 10 bytes"; exit 0 ;;
   badsource) mkdir -p "$1"; echo "$src"; echo "schema pass: source modulestf/m x \$(touch x)"; echo "schema pass: focused"; exit 0 ;;
@@ -546,6 +547,7 @@ render_to() { run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/
 prep --render-only
 check "prepare: prints the run directory and exits 0" "$([ -d "$RUN" ] && grep -q '^next: ' "$TMP/p.out"; echo $?)"
 check "prepare: prints at most 30 lines" "$(lines_ok "$TMP/p.out")"
+check "prepare: a render-only run never reads as posting enabled" "$(grep -qx 'identity: [^,]*, render-only' "$TMP/p.out"; echo $?)"
 check "prepare: the clone holds the head and the base worktree the merge base" \
   "$([ "$(git -C "$RUN/clone" rev-parse HEAD)" = "$HEADC" ] && [ "$(git -C "$RUN/base" rev-parse HEAD)" = "$BASEC" ]; echo $?)"
 check "prepare: git merge-base --all of the base and the head is the merge base alone" \
@@ -877,6 +879,8 @@ SCHEMA_STUB=deeppartial with_tf run_rr schema "$RUN" > "$TMP/s.out"
 check "schema at deep: a deep partial line is a success, its source lines recorded" \
   "$(grep -q '^schema: schema pass: deep partial page' "$TMP/s.out" && [ "$(cat "$RUN/state/schema")" = ok ] && [ -f "$RUN/facts/missing.json" ] &&
      [ "$(grep -c . "$RUN/state/schema-sources.txt")" = 1 ]; echo $?)"
+check "schema at deep: every reason is printed with its count, so none hides another" \
+  "$([ "$(grep -cE '^schema: reason (http_error 5|not_in_mirror 2)( \([0-9]+s\))?$' "$TMP/s.out")" = 2 ]; echo $?)"
 full; run_rr handover "$RUN" > /dev/null
 check "schema at deep: partial sheets are named in the handover" "$(grep -qx "Provider fact sheets: $RUN/facts" "$RUN/handover/task.md"; echo $?)"
 run_rr cleanup "$RUN" > /dev/null
