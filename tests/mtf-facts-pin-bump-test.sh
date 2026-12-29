@@ -2,9 +2,8 @@
 # shellcheck disable=SC2319 # "$(<test>; echo $?)" passes the test's own status to check
 # Self-check for .github/scripts/mtf-facts-pin-bump.sh with gh and curl stubbed and a local
 # bare repository as origin: the release choice and each refusal of its checks, the one pull
-# request and its branch, the rebuild, and the CI gate, release re-check and head pinning of
-# the merge; then a negative self-check on mutated copies of the script, and the shape of the
-# workflow. No network.
+# request and its branch, the closed version rule and the rebuild; then a negative self-check
+# on mutated copies of the script, and the shape of the workflow. No network.
 # Run: tests/mtf-facts-pin-bump-test.sh
 set -uo pipefail
 
@@ -22,7 +21,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
 
 # Stubs. gh answers from files under $STUB and logs every call with its token; curl serves
-# $STUB/assets by the last URL segment, and moves origin's master to $STUB/move if present.
+# $STUB/assets by the last URL segment.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" << 'EOF'
 #!/bin/bash
@@ -37,12 +36,10 @@ case "$1 $2" in
   "api $facts/compare/"*...heads/master) cat "$STUB/status" ;;
   "api $facts/compare/"*) echo "$2" >> "$STUB/descend.log"; cat "$STUB/descend" ;;
   "api repos/o/r/pulls?head=o:bot/mtf-facts-pin&state=all&per_page=100") echo "$GH_TOKEN" >> "$STUB/list.token"; cat "$STUB/pulls.json" ;;
-  "api --paginate") echo "$GH_TOKEN $3" >> "$STUB/runs.log"; cat "$STUB/runs" ;;
   "attestation verify") [ ! -f "$STUB/attest.fail" ] || ! grep -qF -- "$(cat "$STUB/attest.fail")" <<< "$3" || exit 1
     cat "$STUB/subjects.json" ;;
   "pr create") echo "$GH_TOKEN" >> "$STUB/write.token"; echo https://github.com/o/r/pull/7 ;;
   "pr edit") echo "$GH_TOKEN" >> "$STUB/write.token" ;;
-  "pr merge") echo "$GH_TOKEN" >> "$STUB/write.token"; [ ! -f "$STUB/merge.fail" ] ;;
   *) exit 1 ;;
 esac
 EOF
@@ -56,7 +53,6 @@ cat > "$TMP/bin/curl" << 'EOF'
 #!/bin/bash
 o=""; u=""; while [ "$#" -gt 0 ]; do case "$1" in -o) o="$2"; shift ;; https://*) u="$1" ;; esac; shift; done
 printf '%s\n' "$u" >> "$STUB/curl.log"
-[ ! -f "$STUB/move" ] || git -C "$STUB/../origin" update-ref refs/heads/master "$(cat "$STUB/move")"
 cp "$STUB/assets/${u##*/}" "$o"
 EOF
 chmod 755 "$TMP/bin/"*
@@ -170,6 +166,11 @@ check "refuses a pin that records no source commit" "$(kept && grep -q 'no sourc
 world; rm "$STUB/assets/mtf-facts_v1.10.0_darwin_arm64"; run
 check "a failed download pushes nothing" "$(kept; echo $?)"
 
+t_gone() { world; cp "$STUB/releases.json" "$STUB/list.json"; echo '[]' > "$STUB/releases.json"; run; kept && grep -q 'cannot read the release' "$TMP/err"; }
+t_gone; check "refuses a release that is gone after it was listed" $?
+t_turned_draft() { world; cp "$STUB/releases.json" "$STUB/list.json"; { rel v1.10.0 true; } | releases; run; kept && grep -q 'is a draft' "$TMP/err"; }
+t_turned_draft; check "refuses a release that became a draft after it was listed" $?
+
 # A closed or merged pull request of the version.
 closed() { world; pull 4 closed "$C0" "$1" "${2:-master}"; run; }
 t_closed() { closed "$V"; [ "$RC" = 0 ] && says 'already closed or merged' && ! remote > /dev/null && quiet; }
@@ -177,26 +178,16 @@ t_closed; check "does not reopen a version whose pull request was closed or merg
 closed 'fix(pr-review): Pin mtf-facts v1.9.0'; check "a closed pull request of another version does not hold this one back" "$(called create; echo $?)"
 closed "$V" other; check "a closed pull request against another branch does not hold it back" "$(called create; echo $?)"
 
-# Workflow runs of the bump commit: name:event:status[:conclusion[:id]].
-runs() {
-  printf '%s\n' "$@" | jq -Rn --arg base "$M" '{workflow_runs: [inputs | select(. != "") | split(":") |
-    {path: ".github/workflows/\(.[0]).yml", event: .[1], status: .[2], conclusion: (.[3] // null), id: ((.[4] // "1") | tonumber),
-     head_branch: "bot/mtf-facts-pin", head_repository: {full_name: "o/r"},
-     pull_requests: [{number: 7, base: {ref: "master", sha: $base}}]}]}' > "$STUB/runs"
-}
-edit_runs() { jq "$1" "$STUB/runs" > "$STUB/r" && mv "$STUB/r" "$STUB/runs"; }
-TS=test:pull_request:completed:success
-LR=ladder-live:pull_request:completed:success
-LP=ladder-live:push:completed:success
-L=pr-title-lint:pull_request:completed:success
-opened() { # pull request #7 open on current master, CI green
-  world; run; H="$(remote)"; M="$(remote master)"
+opened() { # pull request #7 open for the bump branch on current master
+  world; run; H="$(remote)"
   pull 7 open "$H" "$V"
-  runs "$TS" "$LR" "$LP" "$L"
 }
+named() { grep -qF "Verified for commit $1:" "$STUB/gh.log"; } # the body names the verified commit
+t_body() { world; run; named "$(remote)" && grep -qF 'A person merges this.' "$STUB/gh.log" && grep -qF 'CI is green' "$STUB/gh.log"; }
+t_body; check "the pull request names the verified commit and asks a person to merge on green CI" $?
 
 # Rebuild.
-rebuilt() { [ "$RC" = 0 ] && says "pushed $1 to pull request #7" && [ "$(remote)" != "$H" ] && ! called merge &&
+rebuilt() { [ "$RC" = 0 ] && says "pushed $1 to pull request #7" && [ "$(remote)" != "$H" ] &&
   [ "$(remote bot/mtf-facts-pin^)" = "$(remote master)" ] && [ "$(pin_on | jq -r .version)" = "$1" ]; }
 t_rebase() { opened; advance; run; rebuilt v1.10.0 && called 'edit 7 ' && ! called create; }
 t_rebase; check "rebuilds on a moved master and edits the pull request" $?
@@ -205,9 +196,19 @@ t_newer_came() {
   run; rebuilt v1.11.0 && called 'edit 7 --title fix.pr-review.: Pin mtf-facts v1.11.0'
 }
 t_newer_came; check "rebuilds for a release that came after the pull request" $?
-t_current_branch() { opened; echo '[]' > "$STUB/pulls.json"; run
-  [ "$RC" = 0 ] && says 'opened pull request #7 for the current' && called create && ! called '(edit|merge)' && [ "$(remote)" = "$H" ] && [ ! -e "$STUB/curl.log" ]; }
-t_current_branch; check "opens the pull request for a current branch without rebuilding it" $?
+t_current_pr() { opened; run
+  [ "$RC" = 0 ] && says 'pull request #7 is current; a person merges it' && quiet && [ "$(remote)" = "$H" ] && [ ! -e "$STUB/curl.log" ]; }
+t_current_pr; check "leaves a current pull request and its commit alone" $?
+t_current_branch() { opened; echo '[]' > "$STUB/pulls.json"; sleep 1; run
+  [ "$RC" = 0 ] && says 'opened pull request #7 for the current' && called create && ! called edit && [ "$(remote)" = "$H" ] && named "$H"; }
+t_current_branch; check "opens the pull request for a current branch without replacing its commit" $?
+t_other_pin() { # the job's shape and subject, another hash
+  opened; echo '[]' > "$STUB/pulls.json"; G checkout -q -B edit "$H"
+  jq '.platforms.linux_amd64.sha256 = ("0" * 64)' "$TMP/clone/$PIN" > "$STUB/p" && cp "$STUB/p" "$TMP/clone/$PIN"
+  G add -A; T commit -q --amend --no-edit; G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"; run
+  [ "$(remote)" != "$H" ] && rebuilt v1.10.0 && named "$(remote)" && [ "$(pin_on | jq -r .platforms.linux_amd64.sha256)" != "$(printf %064d 0)" ]
+}
+t_other_pin; check "rebuilds a current branch whose pin is not the verified one before opening it" $?
 opened; echo '[]' > "$STUB/pulls.json"; advance; run
 check "opens the pull request again after rebuilding a branch that has none" "$(rebuilt v1.10.0 && called create && ! called edit; echo $?)"
 t_lease() { opened; advance; touch "$STUB/race"; run; [ "$RC" != 0 ] && [ "$(remote)" = "$(remote master)" ] && quiet; }
@@ -226,79 +227,6 @@ t_subject() { foreign x 'T commit -q --amend -m "chore: something else"'; }
 t_subject; check "leaves a commit with another subject alone" $?
 t_parent() { foreign x 'G checkout -q --orphan lone; T commit -qm lone; echo y >> "$TMP/clone/$PIN"; G add -A; T commit -qm "fix(pr-review): Pin mtf-facts v1.10.0"'; }
 t_parent; check "leaves a commit whose parent is not on master alone" $?
-
-# Merge.
-merged() { [ "$RC" = 0 ] && says 'merged pull request #7' &&
-  grep -qx "pr merge 7 --squash --match-head-commit $H --subject fix(pr-review): Pin mtf-facts v1.10.0 (#7)" "$STUB/gh.log"; }
-t_green() {
-  opened; run
-  merged && [ "$(cat "$STUB/write.token")" = write ] && grep -q "^read repos/o/r/actions/runs?head_sha=$H&" "$STUB/runs.log" &&
-    [ "$(grep -c '^attestation verify' "$STUB/gh.log")" = 4 ] && [ "$(remote)" = "$H" ]
-}
-t_green; check "verifies the release again and merges the pull request's commit once, with no --auto" $?
-waits() { [ "$RC" = 0 ] && says 'has not succeeded yet' && quiet; }
-failed() { [ "$RC" = 0 ] && says 'a workflow failed' && quiet; }
-with() { opened; runs "$@"; run; }
-t_no_title() { with "$TS" "$LR"; waits; }
-t_no_pr_ladder() { with "$TS" "$LP" "$L"; waits; }
-t_no_pr_ladder; check "the ladder run of the pull request is required, a push run is no substitute" $?
-with "$LR" "$LP" "$L"; check "the test run is required" "$(waits; echo $?)"
-t_no_title; check "the title lint run is required" $?
-with "$TS" "$LR" "$L"; check "no push run is needed" "$(merged; echo $?)"
-with ""; check "waits while CI has not started" "$(waits; echo $?)"
-t_unfinished() { with "$TS" "$LR" "$LP" "$L" other:push:in_progress; waits; }
-t_unfinished; check "an unfinished run of another workflow holds the merge" $?
-t_skipped() { with "$TS" ladder-live:pull_request:completed:skipped "$L"; waits; }
-t_skipped; check "a skipped required run is not success" $?
-t_red() { with "$TS" "$LR" ladder-live:push:completed:failure "$L"; failed; }
-t_red; check "a failed run merges nothing" $?
-with "$TS" "$LR" "$LP" "$L" other:push:completed:startup_failure
-check "a run of another workflow that did not start merges nothing" "$(failed; echo $?)"
-t_latest() { with "$TS" "$LR" "$LP" pr-title-lint:pull_request:completed:cancelled:1 pr-title-lint:pull_request:completed:success:2; merged; }
-t_latest; check "a cancelled title run beside a later success does not hold the merge" $?
-t_earlier_failed() { with "$TS" "$LR" "$LP" pr-title-lint:pull_request:completed:failure:1 pr-title-lint:pull_request:completed:success:2; failed; }
-t_earlier_failed; check "an earlier failed run is not excused by a later success" $?
-with "$TS" "$LR" "$LP" pr-title-lint:pull_request:completed:success:1 pr-title-lint:pull_request:completed:cancelled:2
-check "a cancelled latest run merges nothing" "$(failed; echo $?)"
-t_superseded_running() { with "$TS" "$LR" "$LP" pr-title-lint:pull_request:in_progress::1 pr-title-lint:pull_request:completed:success:2; waits; }
-t_superseded_running; check "a superseded run still running holds the merge" $?
-
-# The runs must be of this pull request, repository, branch and base.
-unbound() { opened; edit_runs "$1"; run; waits; }
-TEST_RUN='(.workflow_runs[] | select(.path == ".github/workflows/test.yml"))'
-t_other_pr() { unbound "$TEST_RUN.pull_requests[0].number = 9"; }
-t_other_pr; check "a test run of another pull request does not count" $?
-t_two_prs() { unbound "$TEST_RUN.pull_requests += [{number: 9, base: {ref: \"other\", sha: \"$C0\"}}]"; }
-t_two_prs; check "a test run listed under two pull requests does not count" $?
-t_old_base() { unbound "$TEST_RUN.pull_requests[0].base.sha = \"$C0\""; }
-t_old_base; check "a test run against another base commit does not count" $?
-unbound "$TEST_RUN.pull_requests[0].base.ref = \"other\""; check "a test run against another base branch does not count" $?
-unbound "$TEST_RUN.pull_requests = []"; check "a test run with no pull request does not count" $?
-t_other_branch() { unbound "$TEST_RUN.head_branch = \"copy\""; }
-t_other_branch; check "a run of another branch does not count" $?
-t_other_repo() { unbound "$TEST_RUN.head_repository.full_name = \"x/r\""; }
-t_other_repo; check "a run of a fork does not count" $?
-t_second_pr() { opened; pull 9 closed "$H" other other; run; [ "$RC" = 0 ] && says 'not only #7' && quiet; }
-t_second_pr; check "another pull request that had the same head stops the merge" $?
-
-# The release, master or the merge itself.
-later() { opened; eval "$1"; run; [ "$RC" = 1 ] && ! called merge && grep -qF -- "$2" "$TMP/err"; }
-t_withdrawn_seen() { opened; { rel v1.10.0 true; } | releases; run; [ "$RC" = 0 ] && says 'no release newer' && quiet; }
-t_withdrawn_seen; check "a release turned into a draft is not merged" $?
-opened; echo '[]' > "$STUB/releases.json"; run
-check "a deleted release is not merged" "$([ "$RC" = 0 ] && says 'no release newer' && quiet; echo $?)"
-t_gone() { later 'cp "$STUB/releases.json" "$STUB/list.json"; echo "[]" > "$STUB/releases.json"' 'cannot read the release'; } # listed, then gone
-t_gone; check "a release deleted after it was listed is not merged" $?
-t_retagged() { later 'echo 4444444444444444444444444444444444444444 > "$STUB/commit.v1.10.0"' 'no longer matches'; }
-t_retagged; check "a release whose tag moved is not merged" $?
-t_replaced() { later 'assets v1.10.0 other' 'no longer matches'; }
-t_replaced; check "a release whose assets were replaced is not merged" $?
-t_master_moved() { opened; echo "$H" > "$STUB/move"; run; [ "$RC" = 0 ] && says 'master moved' && ! called merge; }
-t_master_moved; check "master moving during the run stops the merge" $?
-t_master_newer() { opened; G checkout -q master; masterpin v1.11.0; run; [ "$RC" = 0 ] && says 'no release newer than v1.11.0' && quiet; }
-t_master_newer; check "nothing is merged below the pin master has meanwhile" $?
-opened; touch "$STUB/merge.fail"; run
-check "a merge GitHub refuses fails, with one attempt" "$([ "$RC" = 1 ] && [ "$(grep -c '^pr merge' "$STUB/gh.log")" = 1 ] && grep -q 'could not merge' "$TMP/err"; echo $?)"
 
 # Negative self-check: each weakened copy must fail the test of the guard it loses.
 mutate() { # label, perl substitution, test
@@ -320,33 +248,18 @@ mutate "the master check dropped" 's/contains "\$commit" heads\/master[^\n]*/tru
 mutate "an older source allowed" 's/contains "\$pinned" "\$commit"[^\n]*/true/' t_older_source
 mutate "a moved pinned tag allowed" 's/die "the tag \$current is no longer the pinned commit"/true/' t_moved_tag
 mutate "a closed bump reopened" 's/\[ "\$closed" = 0 \] \|\|/true ||/' t_closed
-mutate "a current branch rebuilt" 's/\[ -z "\$old" \] \|\| \[ "\$parent"/[ -z "\$old" ] || [ -z "\$pr" ] || [ "\$parent"/' t_current_branch
 mutate "a second commit taken as ours" 's/\[\[ -n \$parent && -z \$more \]\] && git merge-base --is-ancestor "\$parent" "\$base" &&\n    \[ "\$\(git diff[^\n]*\n/true \&\&\n/' t_extra_commit
 mutate "another file taken as ours" 's/    \[ "\$\(git diff --no-renames[^\n]*\n//' t_other_file
 mutate "another subject taken as ours" 's/ &&\n    \[\[ \$\(git log[^\n]*\|\|\n/ ||\n/' t_subject
 mutate "a parent off master taken" 's/ && git merge-base --is-ancestor "\$parent" "\$base"//' t_parent
-mutate "no rebuild on a moved master" 's/ \|\| \[ "\$parent" != "\$base" \]//' t_rebase
-mutate "no rebuild for a newer release" 's/ \|\| \[ "\$\(git log -1 --format=%s "\$old"\)" != "\$subject" \]//' t_newer_came
+mutate "no rebuild on a moved master" 's/ && \[ "\$parent" = "\$base" \]//' t_rebase
+mutate "no rebuild for a newer release" 's/ && \[ "\$\(git log -1 --format=%s "\$old"\)" = "\$subject" \]//' t_newer_came
 mutate "a plain force push" 's/--force-with-lease=refs\/heads\/\$BRANCH:\$old/--force/' t_lease
-mutate "a failed run ignored" 's/then "red"/then "green"/' t_red
-mutate "unfinished runs ignored" 's/all\(\$all\[\]; \.status == "completed"\) and/true and/' t_unfinished
-mutate "the required runs dropped" 's/any\(\$last\[\]; \[\.path, \.event\] == \$n and \.conclusion == "success" and bound\)/true/' t_no_title
-mutate "the event not required" 's/\[\.path, \.event\] == \$n/.path == \$n[0]/' t_no_pr_ladder
-mutate "a skipped required run taken" 's/\.conclusion == "success" and bound/bound/' t_skipped
-mutate "a superseded cancelled run counted" 's/\[\$all \| group_by\(\[\.path, \.event\]\)\[\] \| max_by\(\.id\)\] as \$last/\$all as \$last/' t_latest
-mutate "an earlier failed run excused" 's/ or any\(\$all\[\]; bad and \.conclusion != "cancelled"\)//' t_earlier_failed
-mutate "a superseded run still running ignored" 's/elif all\(\$all\[\];/elif all(\$last[];/' t_superseded_running
-mutate "the pull request number not bound" 's/\[\.number, \.base\.ref, \.base\.sha\]\] == \[\[\$pr,/[.base.ref, .base.sha]] == [[/' t_other_pr
-mutate "the base commit not bound" 's/\[\.number, \.base\.ref, \.base\.sha\]\] == \[\[\$pr, "master", \$base\]\]/[.number, .base.ref]] == [[\$pr, "master"]]/' t_old_base
-mutate "no run bound at all" 's/def bound: [^\n]*;\n/def bound: true;\n/' t_two_prs
-mutate "runs of another branch counted" 's/\.head_branch == \$branch and //' t_other_branch
-mutate "runs of a fork counted" 's/ and \.head_repository\.full_name == \$repo//' t_other_repo
-mutate "a second pull request ignored" 's/\[ "\$heads" = "\$pr" \] \|\|/true ||/' t_second_pr
-mutate "no release verification before the merge" 's/(release may have been withdrawn[^\n]*\n)verify[^\n]*\ngit show[^\n]*\n/$1/' t_retagged
-mutate "the verified pin not compared" 's/git show "\$old:\$PIN" \| cmp[^\n]*\n//' t_replaced
-mutate "master not read before the merge" 's/\[ "\$\(git ls-remote origin refs\/heads\/master[^\n]*\n//' t_master_moved
-mutate "the head not pinned" 's/ --match-head-commit "\$old"//' t_green
-mutate "auto-merge used" 's/--squash --match/--auto --squash --match/' t_green
+mutate "the draft check of the release dropped" 's/die "\$version is a draft or a prerelease"/true/' t_turned_draft
+mutate "a current pull request rebuilt" 's/if \[ -n "\$pr" \] && is_current; then[^\n]*\n//' t_current_pr
+mutate "a current branch replaced" 's/if is_current && git show[^\n]*; then/if false; then/' t_current_branch
+mutate "another pin opened as verified" 's/ && git show "\$old:\$PIN" \| cmp -s - "\$TMPD\/pin\.json"//' t_other_pin
+mutate "the verified commit not named" 's/Verified for commit \$1:/Verified:/' t_body
 
 # The workflow: pinned actions, nothing at the top level, the secret only in its environment,
 # and one step of the script per run.
@@ -355,17 +268,7 @@ check "the workflow pins every action by SHA, grants nothing by default and uses
     grep -qx 'permissions: {}' "$WF" && grep -qx '    environment: release-automation' "$WF" &&
     [ "$(grep -c 'mtf-facts-pin-bump.sh$' "$WF")" = 1 ] &&
     ! grep -E 'secrets\.' "$WF" | grep -qv 'secrets\.RELEASE_TOKEN'; echo $?)"
-check "the script never waits" "$(! grep -qE '(^|[;&|] *)sleep ' "$BUMP"; echo $?)"
-# A renamed workflow would leave the gate waiting forever; a pin change must start each one.
-check "every required run names a workflow of this repository that a pin change starts" "$(
-  ok=0
-  for f in test ladder-live pr-title-lint; do
-    grep -qF "\".github/workflows/$f.yml\"" "$BUMP" && grep -q '^  pull_request:' "$SRC/.github/workflows/$f.yml" || ok=1
-  done
-  [ "$(grep -c 'references/mtf-facts-\*' "$SRC/.github/workflows/ladder-live.yml")" = 2 ] || ok=1
-  grep -A1 -x '  push:' "$SRC/.github/workflows/ladder-live.yml" | grep -qx '    branches: \[master\]' || ok=1
-  grep -qF '"push"' "$BUMP" && ok=1
-  echo $ok)"
+check "the script merges nothing" "$(! grep -qE 'pr merge|/merge"' "$BUMP"; echo $?)"
 check "the shipped pin records its source commit" "$(jq -e '.commit | test("^[0-9a-f]{40}$")' "$SRC/$PIN" > /dev/null; echo $?)"
 
 if [ "$fails" = 0 ]; then echo "all mtf-facts-pin-bump checks passed"; else echo "$fails mtf-facts-pin-bump check(s) FAILED"; exit 1; fi

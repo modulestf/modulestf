@@ -1,14 +1,14 @@
 #!/bin/bash
-# Keeps the mtf-facts pin at the newest modulestf/facts release, one step per run, for
-# .github/workflows/mtf-facts-pin.yml. Run from a full checkout of master; needs gh, git, jq,
-# curl. A run does one of these and ends, with a line that says which; it never waits:
-#   - opens the one bump pull request for a newer verified release;
-#   - rebuilds its branch when master moved or a newer release came, or opens the pull request
-#     again for a branch that is current;
-#   - merges it, when it is on current master, every workflow run of it succeeded and the
-#     release verifies again.
-# GH_TOKEN reads modulestf/facts and this repository's workflow runs. WRITE_TOKEN lists,
-# opens, edits and merges pull requests; git pushes with the checkout's credential.
+# Keeps the one pull request that raises the mtf-facts pin to the newest modulestf/facts
+# release, one step per run, for .github/workflows/mtf-facts-pin.yml. Run from a full checkout
+# of master; needs gh, git, jq, curl. A run does one of these and ends, with a line that says
+# which:
+#   - opens the pull request for a newer verified release;
+#   - rebuilds its branch when master moved or a newer release came;
+#   - leaves it alone.
+# It never merges: a person does, once CI is green on current master.
+# GH_TOKEN reads modulestf/facts. WRITE_TOKEN lists, opens and edits pull requests; git pushes
+# with the checkout's credential.
 set -euo pipefail
 PIN=.agents/skills/terraform-module-pr-review/references/mtf-facts-pin.json
 FACTS=modulestf/facts
@@ -16,11 +16,6 @@ BRANCH=bot/mtf-facts-pin
 BOT='github-actions[bot]'
 BOT_EMAIL='github-actions[bot]@users.noreply.github.com'
 PLATFORMS='darwin_amd64 darwin_arm64 linux_amd64 linux_arm64'
-# The workflows whose pull_request run must succeed. master requires no status check, so this
-# list is the gate. No push run is required: a rebuild with the same pin starts none.
-REQUIRED='[[".github/workflows/test.yml","pull_request"],
-  [".github/workflows/ladder-live.yml","pull_request"],
-  [".github/workflows/pr-title-lint.yml","pull_request"]]'
 die() { echo "::error::mtf-facts-pin-bump: $*" >&2; exit 1; }
 done_with() { echo "mtf-facts-pin-bump: $*"; exit 0; }
 needs_person() { echo "::warning::mtf-facts-pin-bump: $*"; exit 0; }
@@ -78,22 +73,6 @@ verify() {
      | sort_by(.key) | from_entries)}' < "$tmp/computed" > "$out"
 }
 
-# green | wait | red, from the workflow runs of the bump commit. Only runs of this
-# repository's bump branch count, and every one must be finished and good; a cancelled run is
-# passed over only when a later one of its workflow and event replaced it. A required
-# pull_request run must be of this pull request alone, against master at the current commit.
-verdict() { # PR BASE, pages of runs on stdin
-  jq -rs --argjson need "$REQUIRED" --arg branch "$BRANCH" --arg repo "$GITHUB_REPOSITORY" --argjson pr "$1" --arg base "$2" '
-    [.[].workflow_runs[] | select(.head_branch == $branch and .head_repository.full_name == $repo)] as $all
-    | [$all | group_by([.path, .event])[] | max_by(.id)] as $last
-    | def bad: .status == "completed" and (.conclusion | IN("success", "skipped", "neutral") | not);
-      def bound: .event != "pull_request" or [.pull_requests[] | [.number, .base.ref, .base.sha]] == [[$pr, "master", $base]];
-      if any($last[]; bad) or any($all[]; bad and .conclusion != "cancelled") then "red"
-      elif all($all[]; .status == "completed") and
-           all($need[]; . as $n | any($last[]; [.path, .event] == $n and .conclusion == "success" and bound)) then "green"
-      else "wait" end'
-}
-
 : "${GITHUB_REPOSITORY:?}" "${WRITE_TOKEN:?}"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/mtf-facts-pin.XXXXXX")"
 trap 'rm -rf "$TMPD"' EXIT
@@ -121,7 +100,7 @@ closed="$(jq --arg t "$subject" '[.[] | select(.state == "closed" and .base.ref 
 old="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f 1)"
 if [ -n "$old" ]; then
   # The branch is this job's only as one commit on master that changes the pin file alone,
-  # under this job's subject. Anything else is never overwritten and never merged.
+  # under this job's subject. Anything else is never overwritten.
   git fetch -q origin "$BRANCH" || die "cannot fetch $BRANCH"
   read -r _ parent more <<< "$(git rev-list --parents -n 1 "$old")"
   [[ -n $parent && -z $more ]] && git merge-base --is-ancestor "$parent" "$base" &&
@@ -130,47 +109,40 @@ if [ -n "$old" ]; then
     needs_person "stops: $BRANCH is not one commit of this job changing only the pin file"
 fi
 pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
-body="Pins mtf-facts $newest. Each asset's SHA-256 was computed from the downloaded bytes, equals
-the release's SHA256SUMS, and has a provenance attestation of the modulestf/facts release
-workflow at the tag. A later run of the workflow that opened this merges it once CI succeeds."
-open_pr() {
-  pr="$(own pr create --base master --head "$BRANCH" --title "$subject" --body "$body")"
-  pr="${pr##*/}"
+open_pr() { # COMMIT: opens or retitles the pull request; the body names the verified commit
+  local body
+  body="Pins mtf-facts $newest.
+
+Verified for commit $1: the release is published, its source is on the facts master branch and
+descends from the pinned one, each asset's SHA-256 was computed from the downloaded bytes and
+equals the release's SHA256SUMS, and each asset has a provenance attestation of the
+modulestf/facts release workflow at the tag that names the file with that hash.
+
+A person merges this. Merge only when the head is that commit, the branch is on current master
+and CI is green on it."
+  if [ -z "$pr" ]; then
+    pr="$(own pr create --base master --head "$BRANCH" --title "$subject" --body "$body")"
+    pr="${pr##*/}"
+  else
+    own pr edit "$pr" --title "$subject" --body "$body" > /dev/null
+  fi
+}
+is_current() { # the branch is this version on current master
+  [ -n "$old" ] && [ "$parent" = "$base" ] && [ "$(git log -1 --format=%s "$old")" = "$subject" ]
 }
 
-# Step one or two: no branch yet, or one behind master or the releases. A branch that is
-# current keeps its commit and its CI results.
-if [ -z "$old" ] || [ "$parent" != "$base" ] || [ "$(git log -1 --format=%s "$old")" != "$subject" ]; then
-  verify "$newest" "$TMPD/pin.json"
-  git checkout -q -B "$BRANCH"
-  cp "$TMPD/pin.json" "$PIN"
-  git add -- "$PIN"
-  git -c "user.name=$BOT" -c "user.email=$BOT_EMAIL" commit -q -m "$subject"
-  git push -q "--force-with-lease=refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
-  if [ -z "$pr" ]; then open_pr; else own pr edit "$pr" --title "$subject" --body "$body" > /dev/null; fi
-  done_with "pushed $newest to pull request #$pr; waits for CI"
-fi
-if [ -z "$pr" ]; then
-  open_pr
-  done_with "opened pull request #$pr for the current $BRANCH; waits for CI"
-fi
-
-# Step three. A second pull request with this commit as its head would own some of its runs.
-heads="$(jq -r --arg h "$old" '[.[] | select(.head.sha == $h) | .number] | join(" ")' <<< "$pulls")" ||
-  die "cannot read the pull requests of $old"
-[ "$heads" = "$pr" ] || needs_person "stops: the pull requests of $old are '$heads', not only #$pr"
-runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$old&per_page=100")" ||
-  die "cannot read the workflow runs of $old"
-state="$(verdict "$pr" "$base" <<< "$runs")" || die "cannot read the workflow runs of $old"
-case "$state" in
-  green) ;;
-  red) needs_person "stops: a workflow failed on pull request #$pr" ;;
-  *) done_with "waits: CI of pull request #$pr has not succeeded yet" ;;
-esac
-# The release may have been withdrawn or replaced since the pull request was built.
+# An open pull request of a current branch keeps its commit and its CI results.
+if [ -n "$pr" ] && is_current; then done_with "waits: pull request #$pr is current; a person merges it"; fi
 verify "$newest" "$TMPD/pin.json"
-git show "$old:$PIN" | cmp -s - "$TMPD/pin.json" || die "$newest no longer matches the pin of pull request #$pr"
-[ "$(git ls-remote origin refs/heads/master | cut -f 1)" = "$base" ] || done_with "waits: master moved; the next run rebuilds"
-# No --auto: with no required check it merges at once, whatever CI says.
-own pr merge "$pr" --squash --match-head-commit "$old" --subject "$subject (#$pr)" || die "could not merge pull request #$pr"
-done_with "merged pull request #$pr"
+# A current branch with no pull request keeps its commit when it holds the pin just verified.
+if is_current && git show "$old:$PIN" | cmp -s - "$TMPD/pin.json"; then
+  open_pr "$old"
+  done_with "opened pull request #$pr for the current $BRANCH"
+fi
+git checkout -q -B "$BRANCH"
+cp "$TMPD/pin.json" "$PIN"
+git add -- "$PIN"
+git -c "user.name=$BOT" -c "user.email=$BOT_EMAIL" commit -q -m "$subject"
+git push -q "--force-with-lease=refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
+open_pr "$(git rev-parse HEAD)"
+done_with "pushed $newest to pull request #$pr"
