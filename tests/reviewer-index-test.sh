@@ -274,6 +274,10 @@ references/check-g-behaviour.md|A payload the resource deploys never takes this 
 references/check-g-behaviour.md|none of the ignored-input, documented-intent, ignore-list and output-correction bands below holds
 references/check-g-behaviour.md|except the ignore-list band below, which reads the type's page
 references/check-g-behaviour.md|Neither is a changed file with no `trigger` line when the `behaviour:` line counts one or more changes over the cap
+references/check-g-behaviour.md|An `inert` line settles its file for this rule: a file with one, such as a file with only a changed description, has no `trigger` line by design, and that is no gap.
+references/check-g-behaviour.md|An `inert` line settles only the path it names, never another file.
+references/check-g-behaviour.md|No `inert` line covers a `.tf.json` file or a file an HCL read site names: each needs its `trigger` line.
+references/check-g-behaviour.md|An `inert` line settles nothing else: a defect you read in that file is reported under its own rule.
 references/check-g-behaviour.md|For the maintainers, not the author
 references/check-b-coverage.md|takes the caller's value unchanged, with no default but null and no fallback
 references/check-b-coverage.md|and none grants or restricts access or is a security control
@@ -513,6 +517,10 @@ the Budget gaps made to wait for a fetch~sentences~SKILL.md~s/ An entry the Budg
 the example's key name dropped from condition 2~sentences~references/check-g-behaviour.md~s/The key's name already says what it does, so condition 2 holds even where the description does not name the key\. //
 the documented-intent example given a MEDIUM band~sentences~references/check-g-behaviour.md~s/^\(.*\)It is never MEDIUM: this rule has no MEDIUM band, and/\1It may be MEDIUM, and/
 the documented-intent example unlinked~unlinked section~references/run/check-g.md~/Worked Example: A Key a Dynamic Block Dropped/d
+an inert line read as a missing trigger line~calibration guard~references/check-g-behaviour.md~s/ An `inert` line settles its file for this rule: [^.]*\.//
+an inert line that settles every rule~calibration guard~references/check-g-behaviour.md~s/ An `inert` line settles nothing else: [^.]*\.//
+an inert line that settles another file~calibration guard~references/check-g-behaviour.md~s/ An `inert` line settles only the path it names[^.]*\.//
+an inert line read as covering a file HCL reads~calibration guard~references/check-g-behaviour.md~s/ No `inert` line covers a [^:]*: [^.]*\.//
 the classifier cap read as a missing trigger line~calibration guard~references/check-g-behaviour.md~s/ Neither is a changed file with no `trigger` line when the `behaviour:` line counts one or more changes over the cap: [^.]*\.//
 the verification gap handed to the author~calibration guard~references/check-g-behaviour.md~s/For the maintainers, not the author: review this head again once/Rerun the caller's behaviour step so/
 a sentence of the spec rewritten~sentences~references/check-g-behaviour.md~s/^- `claim.refuted`: a `claim` line has state `refuted`/- `claim.refuted`: a `claim` line says `refuted`/
