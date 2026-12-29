@@ -964,7 +964,7 @@ SI="$TMP/si"; mkdir -p "$SI/state" "$SI/clone/a"
   head -c 1572864 /dev/zero | tr '\0' ' ' > mid.tf &&
   printf 'z\n' > notes.md && git add . && git -c user.name=t -c user.email=t@t commit -qm i)
 SIC="$(git -C "$SI/clone" rev-parse HEAD)"
-si_fn() { sed -n '/^if command -v sha256sum /p; /^clone_git() {/,/^}/p; /^schema_inputs() {/,/^}/p' "${1:-$RR}"; }
+si_fn() { sed -n '/^if command -v sha256sum /p; /^git_in() {/,/^}/p; /^clone_git() /p; /^schema_inputs() {/,/^}/p' "${1:-$RR}"; }
 si() { # [script] commit...: the tokens, then "status <n>"
   local f="$RR"; [ -f "${1-}" ] && { f="$1"; shift; }
   bash -c "set -uo pipefail; set -f; $(si_fn "$f")"'; RUN="$1"; shift; schema_inputs "$@"; echo "status $?"' _ "$SI" "$@"
@@ -1351,6 +1351,29 @@ PATH="$TMP/dockerok:$PATH" run_rr evidence "$RUN" > "$TMP/e.out"
 check "tests: evidence at deep runs the test pass beside the others" \
   "$([ $? = 0 ] && [ "$(jq -r .result "$RUN/tests.json")" = "passed 3" ] && grep -q '^tests: passed 3' "$TMP/e.out"; echo $?)"
 run_rr cleanup "$RUN" > /dev/null
+# Provider code may have written the .git of the clone and of the merge base tree during verify: no
+# later step runs a program planted there (hostile-git/plant.sh).
+planted() { # review-run.sh -> 0 when tests, handover and render ran and no planted program did
+  local keep="$RR" t c rc=0
+  RR="$1"; prep_fn; full
+  rm -rf "$TMP/planted"; mkdir "$TMP/planted"
+  for c in "$RUN/clone" "$RUN/base"; do sh "$SRC/tests/hostile-git/plant.sh" "$c" "$TMP/planted" || rc=1; done
+  t="$TMP/render-planted"; rm -rf "$t"
+  PATH="$TMP/dockerok:$PATH" run_rr tests "$RUN" > "$TMP/t.out" 2>&1 || rc=1
+  grep -q '^tests: passed 3 in functions ' "$TMP/t.out" || rc=1
+  run_rr handover "$RUN" > /dev/null 2>&1 || rc=1
+  render_to "$t" > /dev/null 2>&1; [ -f "$RUN/render/run-file.json" ] || rc=1
+  [ -z "$(ls "$TMP/planted")" ] || rc=1
+  run_rr cleanup "$RUN" > /dev/null
+  RR="$keep"; return "$rc"
+}
+planted "$RR"
+check "planted config: tests, handover and render run no program the clone's .git names" $?
+sed 's/git_in "$view" archive/git_in "$RUN\/clone" archive/' "$RR" > "$SK/review-run-planted.sh"
+planted "$SK/review-run-planted.sh"
+check "self-check: a test archive made in the clone runs the planted smudge filter" \
+  "$([ $? != 0 ] && ! cmp -s "$RR" "$SK/review-run-planted.sh" && [ -e "$TMP/planted/smudge" ]; echo $?)"
+rm -f "$SK/review-run-planted.sh"
 # A Pipfile only the head has is never read: the widget base holds none.
 mkrepo widget; ghfiles open false APPROVED
 prep; pytrigger functions/app.py; mkdir -p "$RUN/clone/functions"; cp "$FB/functions/Pipfile" "$RUN/clone/functions/"
@@ -2815,7 +2838,7 @@ t_all "$RR"; check "facts-stats: examples_all counts the examples selected with 
 rmut "examples_all read from the reason" 's/select\(\.affected == "all"\)/select(.reason == "all")/' t_all
 
 # The Base tree: line and the module root guard, as functions taken from review-run.sh.
-BT_SRC() { awk '/^(base_root_ok|base_tree_line)\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "${1:-$RR}"; }
+BT_SRC() { awk '/^(git_in|base_root_ok|base_tree_line)\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "${1:-$RR}"; }
 BTW="$TMP/btl"
 bt_base() { # a run directory whose base is a checkout of one commit holding modules/a; sets BTC
   rm -rf "$BTW"; mkdir -p "$BTW/run"; git init -q "$BTW/run/base" && mkdir -p "$BTW/run/base/modules/a" &&

@@ -443,6 +443,8 @@ print $env ? "environment" : "code", "\n", $line, "\n";
 # path inside the clone or the run directory counts as no binary. Writes $W/sel.tsv,
 # "<affected><TAB><dir>" per selected example in order, and $W/selection.json.
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+# No read of a clone provider code may have written fetches a missing object or follows a replace ref.
+export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 # shellcheck source=facts-resolve.sh
 . "$HERE/facts-resolve.sh" || die "facts-resolve.sh cannot be read"
 # shellcheck disable=SC2016 # a jq program
@@ -931,18 +933,32 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
 }
 BTREE="$RUN/verify-base"
 BASEFAIL=
-base_git() { # git arguments: one git command in the clone, with the Workspace options, under what is left of the budget
+# Provider code of the head has run: it may have written the clone's .git, which names programs git
+# runs on a checkout or a fetch. Each command below runs in a git directory of this pass's own,
+# which borrows the clone's objects, under what is left of the budget.
+base_git() { # directory, git arguments
   bl=$(left); [ "$bl" -gt 0 ] || return 1
-  run_capped "$bl" "$W/git.txt" / env GIT_LFS_SKIP_SMUDGE=1 git -C "$DIR" -c core.hooksPath=/dev/null \
-    -c filter.lfs.smudge=cat -c filter.lfs.process= -c filter.lfs.required=false "$@"
+  bd=$1; shift
+  run_capped "$bl" "$W/git.txt" / env GIT_LFS_SKIP_SMUDGE=1 git -C "$bd" -c core.hooksPath=/dev/null \
+    -c core.fsmonitor=false "$@"
 }
 base_ready() { # the merge base worktree for a re-run, added once; a fetch or add the budget stops fails
   [ -z "$BASEFAIL" ] || return 1
   [ -d "$BTREE" ] && return 0
+  objs="$(cd "$DIR" && cd "$(git rev-parse --git-path objects)" && pwd -P)" || { BASEFAIL=1; return 1; }
   if ! git -C "$DIR" cat-file -e "${BASESHA}^{commit}" 2> /dev/null; then
-    base_git fetch -q --depth=1 -- origin "$BASESHA" || { BASEFAIL=1; return 1; }
+    # into the clone's object store, with no transport setting of the clone's config; the origin
+    # URL is the clone's, so https or a local path only
+    url="$(git -C "$DIR" config --get remote.origin.url)" && git init -q --template= "$W/fetch" &&
+      GIT_ALLOW_PROTOCOL=https:file GIT_OBJECT_DIRECTORY="$objs" base_git "$W/fetch" fetch -q --depth=1 -- "$url" "$BASESHA" ||
+      { BASEFAIL=1; return 1; }
+    # the clone's shallow list, replaced and never written through a link
+    cat "$objs/../shallow" "$W/fetch/.git/shallow" 2> /dev/null | sort -u > "$W/shallow"
+    [ ! -s "$W/shallow" ] || mv -f -- "$W/shallow" "$objs/../shallow"
   fi
-  base_git worktree add -q --detach -- "$BTREE" "$BASESHA" || { BASEFAIL=1; return 1; }
+  git init -q --template= "$BTREE" && printf '%s\n' "$objs" > "$BTREE/.git/objects/info/alternates" &&
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null base_git "$BTREE" checkout -q --detach "$BASESHA" ||
+    { rm -rf -- "$BTREE"; BASEFAIL=1; return 1; }
 }
 
 TFV=

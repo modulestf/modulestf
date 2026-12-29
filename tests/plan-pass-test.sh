@@ -73,8 +73,11 @@ jq -n -c '{
         module: {resources: [{address: "data.aws_iam_policy_document.bucket", mode: "data"},
           {address: "aws_s3_bucket.this", mode: "managed", expressions: {arn: {references: ["x"]}, bucket: {}}}]}},
       local: {source: "../../"}}}}}' > "$TMP/show.json"
+mkdir -p "$TMP/planted"; PLANT="$SRC/tests/hostile-git/plant.sh"
 cat > "$TMP/bin/terraform" <<EOF
 #!/bin/sh
+# provider code of the head writes the clone's .git (hostile-git/plant.sh)
+[ ! -f "$TMP/plant.on" ] || case "\$(git rev-parse --show-toplevel)" in */clone) sh "$PLANT" "\$(git rev-parse --show-toplevel)" "$TMP/planted" "\$(cat "$TMP/plant.on")" ;; esac
 echo "\${PWD##*/} \$1" >> "$TMP/tf.log"
 echo "\${TMPDIR:-}" >> "$TMP/tmpdir.log"
 # init logs the CLI configuration it got and keeps a copy of the acquired tree's one; with the
@@ -845,6 +848,15 @@ for b in override.tf x_override.tf x.tfvars x.tfvars.json x.auto.tfvars x.auto.t
   done
 done
 
+# planted: run a plan while provider code writes the clone's .git; 0 when no planted program ran
+planted() { # shell, script, run directory, stub directory, plan arguments...
+  local s=$1 pp=$2 r=$3 bin=$4; shift 4
+  rm -f "$TMP/planted"/*; printf '%s' "${PLANT_MODE:-}" > "$TMP/plant.on"
+  pout="$(PATH="$bin:/usr/bin:/bin" "$s" "$pp" plan "$r" demo --role-arn "$ROLE" "$@" 2>&1)"
+  rm -f "$TMP/plant.on"
+  [ -z "$(ls "$TMP/planted")" ]
+}
+
 newrun() { # a run directory holding a clone of upstream
   R="$(mktemp -d "$TMP/pr-review.XXXXXX")"
   git clone -q "$up" "$R/clone"
@@ -1067,6 +1079,43 @@ for sh in bash zsh; do
   check "$sh: a code error present at base reproduces there" "$(has "$out" 'base: reproduces at base')"
   check "$sh: an example absent at base is new" "$(has "$out" 'base: new under this change (absent at base)')"
   check "$sh: the base worktree's G0 result is saved" "$(test -f "$R/g0-base.txt"; echo $?)"
+  # Provider code of the head writes the clone's .git: the merge base re-run runs none of the
+  # programs planted there, with the base commit in the clone and fetched into a shallow one.
+  for h in full shallow; do
+    Rh="$(newrun)"
+    [ "$h" = full ] || { rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; }
+    run g0 "$Rh" > /dev/null
+    planted "$sh" "$PP" "$Rh" "$TMP/bin" --base "$BASE" examples/err
+    check "$sh: a $h clone whose .git provider code wrote: the merge base re-run runs none of it" \
+      "$([ $? = 0 ] && [ "$(has "$pout" 'base: reproduces at base')" = 0 ]; echo $?)"
+  done
+  rm -rf "$TMP/pph"; cp -R "${PP%/*}" "$TMP/pph"
+  perl -0pe 's/base_object && own_tree "\$RUN\/base" && tree_git "\$RUN\/base" checkout -q --detach "\$BASESHA"/git -C "\$DIR" worktree add -q --detach -- "\$RUN\/base" "\$BASESHA"/' "$PP" > "$TMP/pph/plan-pass.sh"
+  Rh="$(newrun)"; run g0 "$Rh" > /dev/null
+  planted "$sh" "$TMP/pph/plan-pass.sh" "$Rh" "$TMP/bin" --base "$BASE" examples/err
+  check "$sh: the mutation that adds the base as a worktree of the clone is caught" \
+    "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  # A shallow clone fetches the base: never in the clone, whose config names the transport.
+  shallowrun() { # script, plant mode
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
+    PLANT_MODE="$2" planted "$sh" "$1" "$Rh" "$TMP/bin" --base "$BASE" examples/err
+  }
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file (.*?)git -C "\$bo" (.*?)"\$bo_url"/$1git -C "\$DIR" $2origin/' "$PP" > "$TMP/pph/plan-pass.sh"
+  shallowrun "$TMP/pph/plan-pass.sh" ""
+  check "$sh: the mutation that fetches in the clone is caught" \
+    "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  # The origin URL rewritten to a command, on a machine whose git configuration allows that transport.
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=always
+  shallowrun "$PP" url
+  check "$sh: an origin URL provider code rewrote to a command is not run: the base is not available" \
+    "$([ ! -e "$TMP/planted/transport" ] && [ "$(has "$pout" 'base: not available')" = 0 ]; echo $?)"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file //' "$PP" > "$TMP/pph/plan-pass.sh"
+  shallowrun "$TMP/pph/plan-pass.sh" url
+  check "$sh: the mutation without the protocol list is caught" \
+    "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  rm -rf "$TMP/pph"
+
   # An access denial on data source reads alone: its denied line, and the merge base re-run
   # with its own; a denial beside another error has neither (skip-coverage.md, Design skips).
   R="$(newrun)"
@@ -1390,6 +1439,8 @@ mkdir -p "$pdu/examples/fresh"; echo 'module "b" { source = "../../" }' > "$pdu/
 git -C "$pdu" add -A && git -C "$pdu" -c user.name=t -c user.email=t@example.invalid commit -qm head
 cat > "$TMP/pdbin/terraform" <<PDEOF
 #!/bin/sh
+# provider code of the head writes the clone's .git (hostile-git/plant.sh)
+[ ! -f "$TMP/plant.on" ] || case "\$(git rev-parse --show-toplevel)" in */clone) sh "$PLANT" "\$(git rev-parse --show-toplevel)" "$TMP/planted" "\$(cat "$TMP/plant.on")" ;; esac
 case "\$PWD" in */base/*) w=base ;; */mixed/*) w=mixed ;; *) w=head ;; esac
 echo "\$w \${PWD##*/} \$1" >> "$TMP/pd.log"
 case "\$1" in
@@ -1449,6 +1500,11 @@ for sh in bash zsh; do
   check "$sh: plan diff: the head's class and summary stay" "$(has "$out" 'plan summary: 3 examples, 3 planned, 0 exceptions, 0 other')"
   check "$sh: plan diff: no untracked lock file is left in the clone, the base or the mixed worktree" \
     "$(pd_clean "$(cat "$TMP/pd-last")"; echo $?)"
+  R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"; : > "$TMP/pd.log"
+  PATH="$TMP/pdbin:/usr/bin:/bin" "$sh" "$PP" g0 "$R" > /dev/null
+  planted "$sh" "$PP" "$R" "$TMP/pdbin" --base "$PDBASE" --diff-dir . examples/same examples/edited examples/fresh
+  check "$sh: plan diff: the base and the mixed tree of a clone provider code wrote run none of it" \
+    "$([ $? = 0 ] && [ "$(blk "$pout" examples\\/edited)" = 'plan-diff: equal' ]; echo $?)"
   # The mutation without pd_side's drop_lock: the base and mixed plans leave their lock files.
   rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
   perl -0pe 's/(budget\) rc=3 ;; esac\n)  \[ -z "\$INCD" \] \|\| drop_lock\n/$1/' "$PP" > "$TMP/ppd/plan-pass.sh"

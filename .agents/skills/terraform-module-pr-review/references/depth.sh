@@ -41,7 +41,8 @@ abs() { case "$1" in /?*) ;; *) die "$2 must be an absolute path" ;; esac; }
 canon() { (cd -- "$1" 2> /dev/null && pwd -P); }
 regular() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1")" -le "${2:-$CAP}" ]; } # file [cap]
 # git with no hook, monitor, pager or colour, so the diff bytes depend on the trees alone
-g() { git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c color.ui=never \
+g() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
+  GIT_GRAFT_FILE=/dev/null git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c color.ui=never \
   -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false -c diff.renames=true \
   -c core.quotePath=true "${@:2}"; }
 

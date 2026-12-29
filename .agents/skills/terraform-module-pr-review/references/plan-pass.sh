@@ -534,6 +534,8 @@ exc_or_gate() { # all hits as one argument: a gate hit wins; exceptions alone ar
   esac
 }
 PHERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+# No read of a clone provider code may have written fetches a missing object or follows a replace ref.
+export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 # Runner mode: the eight named providers, plus the profile's lines (plan-pass.md, Runner providers)
 RPROV='hashicorp/(aws|random|time|tls|cloudinit|null|local|external)'
 # The file is mounted beside this script in the runner, and read from the profile in a checkout
@@ -762,7 +764,7 @@ lock_hits() { # lock file: providers outside the mode's allowlist
 }
 committed_locks() { # example directory: providers in lock files the head committed
   for d in $(scope "$1" | grep '^/' | sed 's|/[^/]*$||' | sort -u); do
-    (cd "$d" && git ls-files --error-unmatch .terraform.lock.hcl > /dev/null 2>&1) || continue
+    (cd "$d" && git -c core.fsmonitor=false ls-files --error-unmatch .terraform.lock.hcl > /dev/null 2>&1) || continue
     lock_hits "$d/.terraform.lock.hcl"
   done
 }
@@ -1132,19 +1134,21 @@ pd_compare() {
 }
 # mixed_ready <example>: the head tree with this example directory as at the merge base, in
 # <run-dir>/mixed, a worktree of the clone, and its G0 result in g0-mixed.txt.
-mixed_git() {
-  GIT_LFS_SKIP_SMUDGE=1 git -C "$RUN/mixed" -c core.hooksPath=/dev/null -c filter.lfs.smudge=cat \
-    -c filter.lfs.process= -c filter.lfs.required=false "$@"
-}
 mixed_ready() {
-  [ -d "$RUN/mixed" ] || clone_git worktree add -q --detach -- "$RUN/mixed" HEAD > /dev/null 2>&1 || return 1
-  mixed_git rm -r -q --ignore-unmatch -- "$1" > /dev/null 2>&1 &&
-    mixed_git checkout -q "$BASESHA" -- "$1" > /dev/null 2>&1 || return 1
+  if [ -d "$RUN/mixed" ]; then
+    # its .git made anew: a plan there ran provider code since
+    own_tree "$RUN/mixed" && tree_git "$RUN/mixed" read-tree "$MIXHEAD" > /dev/null 2>&1 || return 1
+  else
+    MIXHEAD="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}')" && own_tree "$RUN/mixed" &&
+      tree_git "$RUN/mixed" checkout -q --detach "$MIXHEAD" > /dev/null 2>&1 || { rm -rf -- "$RUN/mixed"; return 1; }
+  fi
+  tree_git "$RUN/mixed" rm -r -q -f --ignore-unmatch -- "$1" > /dev/null 2>&1 &&
+    tree_git "$RUN/mixed" checkout -q "$BASESHA" -- "$1" > /dev/null 2>&1 || return 1
   g0 "$(cd "$RUN/mixed" && pwd -P)" > "$RUN/g0-mixed.txt"
 }
 # example_changed <example>: the change touches the example directory, or the question fails.
 example_changed() {
-  ! clone_git diff --quiet --no-ext-diff --no-textconv "$BASESHA" HEAD -- "$1" > /dev/null 2>&1
+  ! tree_git "$DIR" diff --quiet --no-ext-diff --no-textconv "$BASESHA" HEAD -- "$1" > /dev/null 2>&1
 }
 # The plan diff directories (--diff-dir), one per line; reaches <example> <addresses file>: a
 # local module call of the example's root module resolves to one, outside the example's own
@@ -1364,7 +1368,7 @@ pe_plan() { # key: the credentials and the plan, then the kept line and the deni
   fi
 }
 drop_lock() { # the lock file of the working directory, removed only when git answers and does not track it
-  dl="$(git ls-files -- .terraform.lock.hcl 2> /dev/null)" && [ -z "$dl" ] && rm -f .terraform.lock.hcl
+  dl="$(git -c core.fsmonitor=false ls-files -- .terraform.lock.hcl 2> /dev/null)" && [ -z "$dl" ] && rm -f .terraform.lock.hcl
   return 0
 }
 plan_example() { # absolute example directory, key, root (the clone or the base worktree), saved g0 file
@@ -1386,16 +1390,35 @@ load_state() { # key; false when the init phase saved nothing for it
   return 0
 }
 
-clone_git() {
-  GIT_LFS_SKIP_SMUDGE=1 git -C "$DIR" -c core.hooksPath=/dev/null \
-    -c filter.lfs.smudge=cat -c filter.lfs.process= \
-    -c filter.lfs.required=false "$@"
+# Provider code may have written the clone's .git, which names programs git runs on a checkout or a
+# fetch: no hook or monitor here, and a tree that writes files has a .git made by own_tree.
+tree_git() { # directory, git arguments
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
+    GIT_GRAFT_FILE=/dev/null git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false "${@:2}"
+}
+clone_objects() { (cd "$DIR" && cd "$(tree_git . rev-parse --git-path objects)" && pwd -P); }
+own_tree() { # directory: a new .git there that borrows the clone's objects, with no config of the clone's
+  [ ! -L "$1" ] && rm -rf -- "$1/.git" && git init -q --template= "$1" &&
+    clone_objects > "$1/.git/objects/info/alternates"
+}
+# The commit in the clone, fetched when it lacks it: from a git directory of this run's own, into the
+# clone's object store, so no transport setting of the clone's config is read. It uses the user's
+# configuration, for credentials. The origin URL is the clone's: https or a local path only.
+base_object() {
+  tree_git "$DIR" cat-file -e "${BASESHA}^{commit}" 2> /dev/null && return 0
+  bo_url="$(tree_git "$DIR" config --get remote.origin.url)" && bo_obj="$(clone_objects)" &&
+    bo="$(mktemp -d "$RUN/fetch.XXXXXX")" && git init -q --template= "$bo" &&
+    GIT_ALLOW_PROTOCOL=https:file GIT_OBJECT_DIRECTORY="$bo_obj" git -C "$bo" -c core.hooksPath=/dev/null fetch -q --depth=1 -- "$bo_url" "$BASESHA" \
+      > /dev/null 2>&1 || return 1
+  # the clone's shallow list, replaced and never written through a link
+  cat "$bo_obj/../shallow" "$bo/.git/shallow" 2> /dev/null | sort -u > "$bo/shallow" &&
+    { [ ! -s "$bo/shallow" ] || mv -f -- "$bo/shallow" "$bo_obj/../shallow"; } && rm -rf -- "$bo"
 }
 base_ready() { # the base worktree for a re-run, added once with its G0 saved first
   [ -d "$RUN/base" ] && return 0
   printf '%s\n' "$BASESHA" | grep -Eqx '[0-9a-f]{40}' || return 1 # a full SHA only, never an option
-  clone_git fetch -q --depth=1 -- origin "$BASESHA" > /dev/null 2>&1 || return 1
-  clone_git worktree add -q --detach -- "$RUN/base" "$BASESHA" > /dev/null 2>&1 || return 1
+  base_object && own_tree "$RUN/base" && tree_git "$RUN/base" checkout -q --detach "$BASESHA" > /dev/null 2>&1 ||
+    { rm -rf -- "$RUN/base"; return 1; }
   g0 "$(cd "$RUN/base" && pwd -P)" > "$RUN/g0-base.txt"
 }
 
@@ -1570,7 +1593,7 @@ if [ "$PHASE" = base-plan ]; then
   exit 0
 fi
 rm -rf -- "$RUN/plan-addresses" && mkdir -m 700 "$RUN/plan-addresses"
-[ "$GMODE" = laptop ] && PHEAD="$(clone_git rev-parse --verify -q 'HEAD^{commit}' 2> /dev/null)"
+[ "$GMODE" = laptop ] && PHEAD="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}' 2> /dev/null)"
 NALL=$#
 STOP=; : > "$PLAN/out/pdq"
 # example_block <example>: one example's record lines, written to its block file so a plan diff,
