@@ -908,6 +908,55 @@ DIFF="$TMP/files-readme.json" classify; evalp
 check "inert: the record" "$([ "$(cat "$O/record.txt")" = "behaviour: ran, 0 triggers, 0 over the cap, inert" ]; echo $?)"
 check "inert: the run object" "$(q '. == {status: "ran", reason: null, triggers: [], claims: [], capped: 0}')"
 
+# --- Settled files: one inert line per changed .tf file the classifier read and found no behaviour
+# change in, in the record alone. A file with a trigger, an entry that is not settled, a file that is
+# not .tf and every file of a capped run get none. A name outside the charset and the files past 40
+# are one count.
+inert_case() { # jq edit of the classifier output, wanted inert lines; not in a subshell, setup counts
+  setup
+  jq '.entries += [{path: "modules/user-group/variables.tf", change_kind: "modified", inert: true, trigger_ids: []},
+    {path: "README.md", change_kind: "modified", inert: true, trigger_ids: []},
+    {path: "a$(touch-x).tf", change_kind: "modified", inert: true, trigger_ids: []}]' "$TMP/behaviour-556.json" | jq "$1" > "$TMP/behaviour.out"
+  jq --slurpfile b "$TMP/behaviour.out" '.capped = $b[0].capped' "$TMP/eval-556.json" > "$TMP/eval.out"
+  classify; evalp --claims "$TMP/claims-556.json"
+  [ "$(q '.status == "ran" and (.triggers | length) == 2 and (has("inert") | not)')" = 0 ] && [ "$(grep '^inert ' "$O/record.txt")" = "$2" ]
+}
+MORE='inert and 1 more `.tf` files, not named'
+t_inert_one() { inert_case . "$(printf 'inert `modules/user-group/variables.tf`\n%s' "$MORE")"; }
+t_inert_plain() { inert_case 'del(.entries[3])' 'inert `modules/user-group/variables.tf`'; }
+t_inert_bound() { # 43 more files: 40 named, the other three and the two of inert_case counted
+  inert_case '.entries += [range(43) | {path: "f\(. + 10).tf", change_kind: "modified", inert: true, trigger_ids: []}]' \
+    "$(for i in $(seq 10 49); do echo "inert \`f$i.tf\`"; done; echo 'inert and 5 more `.tf` files, not named')"
+}
+t_inert_trigger() { inert_case '.triggers[1].file = "modules/user-group/variables.tf"' "$MORE"; }
+t_inert_entry() { inert_case '.entries += [{path: "modules/user-group/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-002"]}]' "$MORE"; }
+t_inert_flag() { inert_case '.entries[1].trigger_ids = ["T-002"]' "$MORE"; }
+t_inert_cap() { inert_case '.capped = 1' ""; }
+t_inert_one; check "inert lines: the settled .tf file named, a name outside the charset counted, a README neither" $?
+t_inert_plain; check "inert lines: no count when every file is named" $?
+t_inert_bound; check "inert lines: 40 named, the rest one count" $?
+t_inert_trigger; check "inert lines: none for a file a trigger names" $?
+t_inert_entry; check "inert lines: none for a file with a second entry that is not inert" $?
+t_inert_flag; check "inert lines: none for an entry with a trigger id" $?
+t_inert_cap; check "inert lines: none once a change is over the cap" $?
+im=0
+inert_mut() { # name, perl substitution, case
+  local keep="$BP" s d; im=$((im + 1)); d="$TMP/imut-$im"; mkdir -p "$d"
+  cp "$REF/facts-resolve.sh" "$REF/module-files.jq" "$d/"; perl -0pe "$2" "$BP" > "$d/behaviour-pass.sh"
+  if cmp -s "$BP" "$d/behaviour-pass.sh"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
+  BP="$d/behaviour-pass.sh"; "$3" > /dev/null 2>&1; s=$?; BP="$keep"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+}
+inert_mut "the inert lines dropped" 's/if \$b\.capped > 0 then \[\] else/if true then [] else/' t_inert_one
+inert_mut "the charset of an inert line dropped" 's/select\(test\("\^\[A-Za-z0-9\._\/-\]\+\$"\)\)/./' t_inert_one
+inert_mut "a file that is not .tf given an inert line" 's/ \| select\(endswith\("\.tf"\)\)//' t_inert_one
+inert_mut "the inert lines not bounded" 's/ \| \.\[:40\]//' t_inert_bound
+inert_mut "the files not named left uncounted" 's/if \$s == \$named then/if true then/' t_inert_bound
+inert_mut "a file with a trigger given an inert line" 's/ - \[\$b\.triggers\[\]\.file\]//' t_inert_trigger
+inert_mut "a file with an open entry given an inert line" 's/ - \[\$b\.entries\[\] \| select\(settled \| not\) \| \.path\]//' t_inert_entry
+inert_mut "an entry with a trigger id read as settled" 's/ and \.trigger_ids == \[\];/;/' t_inert_flag
+inert_mut "inert lines written in a capped run" 's/if \$b\.capped > 0 then \[\] else/if false then [] else/' t_inert_cap
+
 # --- Capped triggers are carried.
 setup
 jq '.capped = 3' "$TMP/behaviour-556.json" > "$TMP/behaviour.out"

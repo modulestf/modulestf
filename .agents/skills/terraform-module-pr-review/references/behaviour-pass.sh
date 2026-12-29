@@ -638,6 +638,16 @@ evaluate() {
             + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then ", identical" else "" end)
             + (if ($et.outstanding // []) != [] and $et.evidence_digest != null
                then ", outstanding \($et.outstanding | length), digest \($et.evidence_digest)" else "" end)]
+       # Each changed .tf file the classifier read and found no behaviour change in: with no line the
+       # reviewer cannot tell it from a file the record leaves out. At most 40 are named; the rest, and
+       # a name outside the charset, are one count. None once a trigger was cut.
+       + (if $b.capped > 0 then [] else
+            def settled: .inert == true and .trigger_ids == [];
+            ([$b.entries[] | select(settled) | .path | select(endswith(".tf"))] | unique
+              | . - [$b.entries[] | select(settled | not) | .path] - [$b.triggers[].file]) as $s
+            | ([$s[] | select(test("^[A-Za-z0-9._/-]+$"))] | .[:40]) as $named
+            | [$named[] | "inert `\(.)`"]
+              + (if $s == $named then [] else ["inert and \(($s | length) - ($named | length)) more `.tf` files, not named"] end) end)
        # Each base and head difference claims-eval found, for the compatibility judgement; no input crosses.
        + [$e.triggers[] as $t | ($t.changes // [])[]
           | "change \($t.id) \(.level) case \(.case) \(.attribute): \(if .explained then "explained" + (if (.explained_by // []) == [] then "" else " by " + (.explained_by | join(", ")) end) else "unexplained" end)"]
