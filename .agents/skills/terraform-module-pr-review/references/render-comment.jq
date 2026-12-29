@@ -114,9 +114,13 @@ def behaviour_categories: ["wrapper-change", "default-change", "count-for_each-c
   "provider-version-floor-change", "unknown-propagation-candidate", "literal-argument-change",
   "resource-added-or-removed", "lifecycle-change", "unclassified-change", "non-hcl-dependency"];
 def behaviour_limits: ["file-size", "parser-limit", "no-input-states", "module-call-argument"];
+def sha40: type == "string" and test("^[0-9a-f]{40}$");
 def valid_behaviour:
-  type == "object" and keys == ["capped", "claims", "reason", "status", "triggers"]
+  type == "object" and (keys - ["inert_change"]) == ["capped", "claims", "reason", "status", "triggers"]
   and (.capped | nat)
+  # behaviour-pass.sh's mark of a change its classifier proved inert: no trigger and nothing over the cap.
+  and ((has("inert_change") | not) or (.status == "ran" and .triggers == [] and .capped == 0
+        and (.inert_change | type == "object" and keys == ["base_sha", "head_sha"] and all(.[]; sha40))))
   # The classifier's caps: at most 40 triggers that may need evidence and, apart from them, 40 that no
   # ladder level can verify. behaviour-pass.sh checks the split by levels and follows; this object has
   # neither, so a version floor or moved address not merged with another category is read as off-ladder.
@@ -189,9 +193,15 @@ def behaviour_refuted: if . == null then 0 else [.triggers[], .claims[] | select
 # rule 4), whatever the classifier's own call. The caller also skips it beside any other rule 4
 # unknown (has_unknown), which already covers a cap and an unverified claim; the clauses here stay
 # as a second lock, held by their own mutations. Fail closed: the step ran, no trigger is over the cap,
-# there is at least one trigger, every trigger is inert and every claim is verified.
-def triggers_inert: . != null and .status == "ran" and .capped == 0 and (.triggers | length) > 0
+# there is at least one trigger or the inert_change mark, every trigger is inert and every claim is
+# verified. No trigger alone is no evidence: an empty report has none either.
+def triggers_inert: . != null and .status == "ran" and .capped == 0 and ((.triggers | length) > 0 or has("inert_change"))
   and all(.triggers[]; .state == "inert") and all(.claims[]; .state == "verified");
+
+# The run with an inert_change mark of another head or merge base dropped, as if it were not there.
+def bind_inert($h): if (.behaviour | type == "object" and has("inert_change"))
+    and ((.behaviour.inert_change == {head_sha: $h.head_sha, base_sha: $h.merge_base}) | not)
+  then del(.behaviour.inert_change) else . end;
 
 # A claim.* finding words a refuted state; one with no refuted state in the behaviour object is
 # refused.
@@ -266,7 +276,6 @@ def with_reported($findings):
 
 # The covered skips of skip-coverage.sh (skip-coverage.md): per skipped example its gate hit and
 # one witness per changed attribute. Names are checked as paths here and allowlisted when shown.
-def sha40: type == "string" and test("^[0-9a-f]{40}$");
 # One spelling per path, so a witness cannot pass for another directory: no leading or trailing
 # slash, no empty or "." segment.
 def canon_path: plain_path and (test("^/|/$|//") | not) and all(split("/")[]; . != ".");
@@ -1579,7 +1588,7 @@ def binary_yes($in; $l; $b; $cov; $nh):
 # --- The whole render. $in: {findings, host, checks, run, assessment, standard, registry}.
 
 def render($in):
-  ($in | .run |= scoped_run) as $in
+  ($in | .host as $h | .run |= (scoped_run | bind_inert($h))) as $in
   | $in.host as $h | $in.host.prefix as $p
   # Only a registry rule is read by the ladder; the rest are unknowns (verdict.md). Every rung reads
   # $known, never $in.findings, so an unregistered MEDIUM is never a MEDIUM that blocks. An

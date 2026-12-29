@@ -2066,5 +2066,106 @@ wmutate "base tree: the base report not checked" 's/ok\) if jq -e --slurpfile d 
 wmutate "stats: passed without the feature" 's/\[ -z "\$stats" \] \|\| ! facts_has flag:behaviour:stats-file \|\| st=/[ -z "\$stats" ] || st=/' t_stats_nofeat
 wmutate "stats: eval passed without the feature" 's/! facts_has flag:claims-eval:stats-file \|\| set --/set --/' t_eval_nofeat
 
+# --- The inert_change mark (behaviour-pass.md, An Inert Change): a variable description and its README
+# row, classified on the merge base tree of a whole repository. Each case breaks one condition.
+IC_REP='{"schema_version":1,"inert":true,"entries":[{"path":"README.md","change_kind":"modified","inert":true,"trigger_ids":[]},
+  {"path":"variables.tf","change_kind":"modified","inert":true,"trigger_ids":[]}],"triggers":[],"capped":0}'
+IC_FILES='[{"filename":"README.md","status":"modified"},{"filename":"variables.tf","status":"modified"}]'
+IC_EVAL='{"schema_version":1,"capped":0,"triggers":[],"claims":[],"discarded_claims":[]}'
+ic() { # report update, files list update [, prefix] -> a classify on both inputs, then eval
+  FEATS="${IC_FEATS-behaviour.constant-description}" setup
+  jq -c "$1" <<< "$IC_REP" > "$TMP/base.out"; cp "$TMP/base.out" "$TMP/behaviour.out"; printf '%s\n' "$IC_EVAL" > "$TMP/eval.out"
+  jq -c "$2" <<< "$IC_FILES" > "$TMP/files-ic.json"
+  [ -z "${IC_RC-}" ] || echo "$IC_RC" > "$TMP/base.rc"
+  local b=(--base "$BT"); [ -z "${IC_NOBASE-}" ] || b=()
+  bash "$BP" classify --facts "$FACTS" --dir "$MOD" --diff "$TMP/files-ic.json" ${3:+--prefix "$3"} ${b[@]+"${b[@]}"} --out "$O" > "$O/classify.txt" 2>&1
+  evalp ${3:+--prefix "$3"}
+}
+ic_none() { ic "$@"; jq -e '.status == "ran" and (has("inert_change") | not)' "$O/run-behaviour.json" > /dev/null; }
+t_ic_ok() { ic . . && jq -e --arg h "$HEAD" --arg b "$BASE" '. == {status: "ran", reason: null, triggers: [], claims: [], capped: 0,
+  inert_change: {head_sha: $h, base_sha: $b}}' "$O/run-behaviour.json" > /dev/null; }
+t_ic_diff() { IC_NOBASE=1 ic_none . .; }
+t_ic_fallback() { IC_RC=2 ic_none . . && [ "$(cat "$O/input")" = "diff (base mtf-facts failed)" ]; }
+t_ic_prefix() { ic_none . 'map(.filename |= "mod/" + .)' mod; }
+t_ic_feat() { IC_FEATS=behaviour.declarations ic_none . .; }
+t_ic_inert() { ic_none '.inert = false' .; }
+t_ic_cap() { FEATS="behaviour.constant-description" setup; IC_EVAL="$(jq -c '.capped = 1' <<< "$IC_EVAL")" ic_none '.capped = 1' .; }
+t_ic_trig() { IC_EVAL="$(jq -c '.triggers = [{id: "T-001", state: "inert"}]' <<< "$IC_EVAL")" \
+  ic_none '.triggers = [{id: "T-001", file: "variables.tf", line: 2, category: "default-change"}] | .entries[1].trigger_ids = ["T-001"]' .; }
+t_ic_empty() { ic_none '.entries = []' '[]'; }
+t_ic_kind() { ic_none '.entries[0].path = "data.json"' '.[0].filename = "data.json"'; }
+t_ic_test() { ic_none '.entries[0].path = "tests/a.tftest.hcl"' '.[0].filename = "tests/a.tftest.hcl"'; }
+t_ic_added() { ic_none '.entries[1].change_kind = "added"' .; }
+t_ic_removed() { ic_none '.entries[1].change_kind = "removed"' .; }
+t_ic_renamed() { ic_none '.entries[1] += {change_kind: "renamed", previous_path: "vars.tf"}' '.[1] += {previous_filename: "vars.tf"}'; }
+t_ic_status() { ic_none . '.[1].status = "changed"'; }
+t_ic_extra() { ic_none '.entries += [{path: "x.tf", change_kind: "modified", inert: true, trigger_ids: []}]' .; }
+t_ic_left() { # a changed file the report leaves out: both runs are refused and the step did not run
+  ic . '. + [{filename: "data.json", status: "modified"}]'; jq -e '.status == "not-run" and .reason == "output refused"' "$O/run-behaviour.json" > /dev/null; }
+t_ic_ok; check "inert change: a description and its README row, on the merge base tree, carries the bound mark" $?
+t_ic_diff; check "inert change: a run from the files list alone carries none" $?
+t_ic_fallback; check "inert change: a fallback run carries none" $?
+t_ic_prefix; check "inert change: a module root prefix carries none" $?
+t_ic_feat; check "inert change: a binary without behaviour.constant-description carries none" $?
+t_ic_inert; check "inert change: a report that is not inert carries none" $?
+t_ic_cap; check "inert change: a change over the cap carries none" $?
+t_ic_trig; check "inert change: a report with a trigger carries none" $?
+t_ic_empty; check "inert change: an empty report carries none" $?
+t_ic_kind; check "inert change: a changed file that is no .tf or .md file carries none" $?
+t_ic_test; check "inert change: a native test file carries none" $?
+t_ic_added; check "inert change: an added file carries none" $?
+t_ic_removed; check "inert change: a removed file carries none" $?
+t_ic_renamed; check "inert change: a renamed file carries none" $?
+t_ic_status; check "inert change: a files list status other than modified carries none" $?
+t_ic_extra; check "inert change: a report naming a file the list does not carries none" $?
+t_ic_left; check "inert change: a changed file the report leaves out is refused" $?
+wmutate "inert change: the merge base run not required" 's/ && \[ "\$\(cat "\$out\/input"\)" = base \]//' t_ic_diff
+wmutate "inert change: a fallback run taken" 's/ && \[ "\$\(cat "\$out\/input"\)" = base \]//' t_ic_fallback
+wmutate "inert change: the prefix ignored" 's/\[ -z "\$prefix" \] && \[ -n "\$diff" \] && \[ "\$\(cat/[ -n "\$diff" ] \&\& [ "\$(cat/' t_ic_prefix
+wmutate "inert change: the feature ignored" 's/ && facts_has behaviour\.constant-description \|\| return 0/ || return 0/' t_ic_feat
+wmutate "inert change: the report inert ignored" 's/\.inert == true and \.capped == 0 and \.triggers/.capped == 0 and .triggers/' t_ic_inert
+wmutate "inert change: the cap ignored" 's/\.inert == true and \.capped == 0 and \.triggers/.inert == true and .triggers/' t_ic_cap
+wmutate "inert change: a trigger ignored" 's/ and \.triggers == \[\] and \.entries != \[\]/ and .entries != []/' t_ic_trig
+wmutate "inert change: an empty report taken" 's/ and \.triggers == \[\] and \.entries != \[\]/ and .triggers == []/' t_ic_empty
+wmutate "inert change: any file kind taken" 's/ and \(\.path \| endswith\("\.tf"\) or endswith\("\.md"\)\)\)/)/' t_ic_kind
+wmutate "inert change: any change kind taken" 's/\.change_kind == "modified" and \(\.path \| endswith/(.path | endswith/' t_ic_added
+wmutate "inert change: any status taken" 's/\n    and all\(\$d\[0\]\[\]; \.status == "modified"\)//' t_ic_status
+wmutate "inert change: an extra entry taken" 's/\n    and \(\[\.entries\[\]\.path\] \| sort\) == \(\[\$d\[0\]\[\]\.filename\] \| sort\)//' t_ic_extra
+wmutate "inert change: a file left out taken" 's/and \(\$d == \[\] or covers\(\$d\[0\]\)\)//; s/\n    and \(\[\.entries\[\]\.path\] \| sort\) == \(\[\$d\[0\]\[\]\.filename\] \| sort\)//' t_ic_left
+
+# Live, with a real mtf-facts that lists behaviour.constant-description: the change and its neighbours.
+ic_live() { # name, expected (mark or none), files changed; the head is $LV/head
+  local o; o="$(mktemp -d "$TMP/ic-live.XXXXXX")"
+  bash "$BP" classify --facts "$MTF_FACTS_BIN" --dir "$LV/head" --diff "$LV/files.json" --base "$LV/base" --out "$o" > /dev/null 2>&1
+  bash "$BP" eval --facts "$MTF_FACTS_BIN" --out "$o" --head "$HEAD" --base-sha "$BASE" > /dev/null 2>&1
+  jq -e --arg w "$2" '.status == "ran" and has("inert_change") == ($w == "mark")' "$o/run-behaviour.json" > /dev/null 2>&1
+  check "inert change live: $1 ($2)" $?
+}
+lv_new() { cp -R "$LV/base/." "$LV/head/"; perl -pi -e 's/Old/New/' "$LV/head/variables.tf" "$LV/head/README.md"; printf '%s\n' "$IC_FILES" > "$LV/files.json"; }
+lv_file() { jq -c --arg f "$1" --arg s "${2:-modified}" '. + [{filename: $f, status: $s}]' <<< "$IC_FILES" > "$LV/files.json"; }
+if [ -n "${MTF_FACTS_BIN:-}" ] && [ -x "$MTF_FACTS_BIN" ] \
+   && "$MTF_FACTS_BIN" version --json 2> /dev/null | jq -e '.features | index("behaviour.constant-description") != null' > /dev/null 2>&1; then
+  LV="$TMP/ic-tree"; mkdir -p "$LV/base/examples/a" "$LV/head"
+  printf 'variable "x" {\n  description = "Old"\n  type        = string\n  default     = "a"\n}\n' > "$LV/base/variables.tf"
+  printf 'resource "aws_kms_key" "this" {\n  policy      = var.x\n  description = "Old"\n}\n' > "$LV/base/main.tf"
+  printf '# M\n\n| x | Old |\n' > "$LV/base/README.md"; echo '{}' > "$LV/base/data.json"; printf '# c\n' > "$LV/base/c.tf"
+  printf 'module "a" {\n  source = "../../"\n}\n' > "$LV/base/examples/a/main.tf"
+  lv_new; ic_live "a description and its README row" mark
+  for a in 'nullable = false' 'sensitive = true' 'ephemeral = true' $'validation {\n    condition     = true\n    error_message = "x"\n  }'; do
+    lv_new; A="$a" perl -0pi -e 's/\n\}\n$/\n  $ENV{A}\n}\n/' "$LV/head/variables.tf"; ic_live "beside it, ${a%% *}" none
+  done
+  lv_new; perl -pi -e 's/= string/= any/' "$LV/head/variables.tf"; ic_live "beside it, a type" none
+  lv_new; perl -pi -e 's/"a"/"b"/' "$LV/head/variables.tf"; ic_live "beside it, a default" none
+  lv_new; perl -pi -e 's/"New"/var.y/' "$LV/head/variables.tf"; ic_live "a description that reads a variable" none
+  lv_new; perl -pi -e 's/Old/New/' "$LV/head/main.tf"; lv_file main.tf; ic_live "beside it, the description of a resource" none
+  lv_new; echo '{"a": 1}' > "$LV/head/data.json"; lv_file data.json; ic_live "beside it, a changed JSON file" none
+  lv_new; echo '}' >> "$LV/head/main.tf"; lv_file main.tf; ic_live "beside it, a file that does not parse" none
+  lv_new; mv "$LV/head/c.tf" "$LV/head/d.tf"; jq -c '. + [{filename: "d.tf", previous_filename: "c.tf", status: "renamed"}]' <<< "$IC_FILES" > "$LV/files.json"
+  ic_live "beside it, a renamed .tf file" none; mv "$LV/head/d.tf" "$LV/head/c.tf"
+  lv_new; mv "$LV/head/c.tf" "$LV/removed"; lv_file c.tf removed; ic_live "beside it, a removed .tf file" none
+else
+  echo "skip inert change live: MTF_FACTS_BIN names no mtf-facts that lists behaviour.constant-description"
+fi
+
 echo
 if [ "$fails" -eq 0 ]; then echo "behaviour pass: all checks hold"; else echo "behaviour pass: $fails failed"; exit 1; fi

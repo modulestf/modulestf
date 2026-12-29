@@ -32,6 +32,9 @@
 # identical when every merge base example that reaches it planned the same against the base and
 # the head module.
 #
+# classify also writes <out>/inert-change, an empty file, when the report proves an inert change
+# (behaviour-pass.md, An Inert Change); eval then binds it to --head and --base-sha as inert_change.
+#
 # classify writes <out>/behaviour.json, the checked classifier output, or <out>/status, the reason
 # nothing was classified, and prints one line. eval writes <out>/run-behaviour.json, the run file's
 # behaviour object, and <out>/record.txt, the record lines for the handover, and prints the record.
@@ -341,6 +344,21 @@ decl_vars() {
   fi
 }
 
+# inert_change: writes <out>/inert-change when the report proves that the change edits no more than
+# comments, layout, constant descriptions and Markdown, so that no trigger is evidence and not a gap
+# (behaviour-pass.md, An Inert Change). It takes only a run on the merge base tree of a whole
+# repository: a configuration outside a module root prefix may read the changed files. Every changed
+# file is a .tf or .md file modified in place, and the report and the files list name the same ones.
+# valid_behaviour already holds that an entry with no trigger is inert when nothing is over the cap.
+inert_change() {
+  [ -z "$prefix" ] && [ -n "$diff" ] && [ "$(cat "$out/input")" = base ] && facts_has behaviour.constant-description || return 0
+  jq -e --slurpfile d "$out/files-module.json" '.inert == true and .capped == 0 and .triggers == [] and .entries != []
+    and all(.entries[]; .change_kind == "modified" and (.path | endswith(".tf") or endswith(".md")))
+    and all($d[0][]; .status == "modified")
+    and ([.entries[].path] | sort) == ([$d[0][].filename] | sort)' "$out/behaviour.json" > /dev/null 2>&1 || return 0
+  : > "$out/inert-change"
+}
+
 # classify_run <split> <files list or /dev/null> <base or diff> <args...>: one behaviour run. On "ok" behaviour.json
 # holds its checked output; else it prints the reason and nothing is kept.
 classify_run() { # split, files list or /dev/null, input (base or diff), args...
@@ -410,7 +428,7 @@ classify() {
       [ "$why" = ok ] || echo "$why" > "$out/status"
       if [ -z "$base" ]; then echo diff > "$out/input"; else printf 'diff (base %s)\n' "$bwhy" > "$out/input"; fi
     fi
-    [ -f "$out/status" ] || { if [ "$decl" = true ]; then decl_vars; else null_vars; fi; }
+    [ -f "$out/status" ] || { if [ "$decl" = true ]; then decl_vars; else null_vars; fi; inert_change; }
   fi
   if [ -f "$out/status" ]; then echo "behaviour: not run: $(cat "$out/status")"
   else jq -r '"behaviour: ran, \(.triggers | length) triggers, \(.capped) over the cap"' "$out/behaviour.json"; fi
@@ -641,7 +659,8 @@ evaluate() {
           + (if (.params | type == "object") and (.params.node | tid) and (.params.revision | IN("base", "head")) and (.predicate_type | IN(preds[]))
              then " on \(.params.node) at \(.params.revision), \(.predicate_type)" else "" end)
           + ": \(kstate(.claim_id))"])}' > "$out/eval.json" || not_run "output refused"
-  jq '.run' "$out/eval.json" > "$out/run-behaviour.json"
+  jq --argjson i "$( [ -f "$out/inert-change" ] && echo true || echo false)" --arg h "$head" --arg b "$bsha" \
+    '.run + (if $i then {inert_change: {head_sha: $h, base_sha: $b}} else {} end)' "$out/eval.json" > "$out/run-behaviour.json"
   jq -r '.record[]' "$out/eval.json" | tee "$out/record.txt"
   rm -f -- "$out/eval.json"
 }

@@ -1342,6 +1342,43 @@ t_ti_noexdir() { # no example directory: no line saying the examples below leave
   [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && ! grep -qF 'Every behaviour change is inert' "$O/comment.md" &&
     ! grep -qF 'no example directory' "$O/comment.md" && ! grep -qF 'Checks that could not run' "$O/comment.md"
 }
+# No trigger at all: inert only with behaviour-pass.sh's mark, bound to the head and the merge base.
+ic_run() { # name [, jq update of the behaviour object] -> run file
+  runf "ic-$1" ".plan_ran = true | .behaviour = ({status: \"ran\", reason: null, triggers: [], claims: [], capped: 0,
+      inert_change: {head_sha: \"$HEAD\", base_sha: \"$BASE\"}} | ${2-.})
+    | .coverage = {class: \"none\", inert: false, unplanned: [{dir: \"examples/complete\", reason: \"no AWS profile named\"}]}"
+}
+t_ic_ok() { render "$NONE" "" "" "$(ic_run ok)"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve APPROVE" ] && [ "$(rule)" = 8 ]; }
+t_ic_low() { render "$(one structure.docs-contradict-code LOW variables.tf 2 "S." "F.")" "" "" "$(ic_run low)"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(rule)" = 7 ]; }
+t_ic_stays() { render "$NONE" "${3-}" "" "$(ic_run "$1" "$2")"; [ "$ST" = 0 ] && [ "$(verdict)" = "not approved COMMENT" ] && [ "$(rule)" = 4 ] &&
+  ! grep -qF "Every behaviour change is inert" "$O/comment.md"; }
+t_ic_nomark() { t_ic_stays nomark 'del(.inert_change)'; }
+t_ic_head() { t_ic_stays head '.inert_change.head_sha = "1111111111111111111111111111111111111111"'; }
+t_ic_base() { t_ic_stays base '.inert_change.base_sha = "1111111111111111111111111111111111111111"'; }
+t_ic_nomb() { t_ic_stays nomb . "$(host icnomb '.merge_base = null')"; }
+t_ic_claim() { t_ic_stays claim '.claims = [{claim_id: "C-1", state: "unverifiable"}]'; }
+t_ic_gap() { t_ic_stays gap . "$(host icgap '.could_not_run = [{kind: "patch-unavailable", path: "main.tf"}]')"; }
+t_ic_refused() { # name, update: the render refuses the run file
+  render "$NONE" "" "" "$(ic_run "$1" "$2")"; [ "$ST" != 0 ]; }
+t_ic_trig() { t_ic_refused trig ".triggers = [$(bt T-001 default-change unverifiable)]"; }
+t_ic_cap() { t_ic_refused cap '.capped = 1'; }
+t_ic_notrun() { t_ic_refused notrun '.status = "not-run" | .reason = "mtf-facts failed"'; }
+t_ic_shape() { t_ic_refused shape1 '.inert_change = true' && t_ic_refused shape2 '.inert_change.x = 1'; }
+t_ic_sha() { t_ic_refused sha '.inert_change.head_sha = "abc"'; }
+t_ic_ok; check "inert change: the bound mark with no trigger approves at rule 8" $?
+t_ic_low; check "inert change: beside a LOW finding, approve with nits" $?
+t_ic_nomark; check "inert change: no trigger and no mark keeps the coverage unknown" $?
+t_ic_head; check "inert change: a mark of another head keeps the coverage unknown" $?
+t_ic_base; check "inert change: a mark of another merge base keeps the coverage unknown" $?
+t_ic_nomb; check "inert change: no merge base keeps the coverage unknown" $?
+t_ic_claim; check "inert change: an unverified claim keeps the coverage unknown" $?
+t_ic_gap; check "inert change: another unknown keeps the coverage unknown" $?
+t_ic_trig; check "inert change: a mark beside a trigger is refused" $?
+t_ic_cap; check "inert change: a mark beside a cap is refused" $?
+t_ic_notrun; check "inert change: a mark on a step that did not run is refused" $?
+t_ic_shape; check "inert change: a mark outside its shape is refused" $?
+t_ic_sha; check "inert change: a mark with a short SHA is refused" $?
 t_ti_mixed; check "inert triggers: one verified trigger beside an inert one keeps the coverage unknown" $?
 t_ti_unver; check "inert triggers: one unverifiable trigger keeps the coverage unknown" $?
 t_ti_capped; check "inert triggers: a trigger over the cap keeps the coverage unknown" $?
@@ -2422,8 +2459,18 @@ mutate "the rule 7 rationale for covered skips alone dropped" 's/elif \$r == 7 a
 mutate "the base not checked" 's/ and \$h\.merge_base != null and \$cv\.skip_base_sha == \$h\.merge_base//' t_cov_base
 mutate "a plan pass that did not run accepted" 's/and \$run\.plan_ran and \(\$cv\.inert/and (\$cv.inert/' t_cov_noplan
 mutate "inert triggers: one inert trigger enough" 's/all\(\.triggers\[\]; \.state == "inert"\)/any(.triggers[]; .state == "inert")/' t_ti_mixed
-mutate "inert triggers: no trigger counts" 's/ and \(\.triggers \| length\) > 0\n//' t_ti_none
-mutate "inert triggers: a cap with no other unknown ignored" 's/ or \(\$l0 \| has_unknown\)//; s/\.status == "ran" and \.capped == 0 and \(\.triggers/.status == "ran" and (.triggers/' t_ti_capped
+mutate "inert triggers: no trigger counts" 's/ and \(\(\.triggers \| length\) > 0 or has\("inert_change"\)\)\n//' t_ti_none
+mutate "inert change: the mark ignored" 's/ or has\("inert_change"\)\)\n/)\n/' t_ic_ok
+mutate "inert change: the head not bound" 's/\.behaviour\.inert_change == \{head_sha: \$h\.head_sha, base_sha: \$h\.merge_base\}/.behaviour.inert_change.base_sha == \$h.merge_base/' t_ic_head
+mutate "inert change: the merge base not bound" 's/\.behaviour\.inert_change == \{head_sha: \$h\.head_sha, base_sha: \$h\.merge_base\}/.behaviour.inert_change.head_sha == \$h.head_sha/' t_ic_base
+mutate "inert change: another unknown ignored" 's/ or \(\$l0 \| has_unknown\)//' t_ic_gap
+mutate "inert change: an unverified claim ignored" 's/ or \(\$l0 \| has_unknown\)//; s/ and all\(\.claims\[\]; \.state == "verified"\);/;/' t_ic_claim
+mutate "inert change: a mark beside a trigger accepted" 's/\(\.status == "ran" and \.triggers == \[\] and \.capped == 0\n/(.status == "ran" and .capped == 0\n/' t_ic_trig
+mutate "inert change: a mark beside a cap accepted" 's/\(\.status == "ran" and \.triggers == \[\] and \.capped == 0\n/(.status == "ran" and .triggers == []\n/' t_ic_cap
+mutate "inert change: a mark on a step not run accepted" 's/\(\.status == "ran" and \.triggers == \[\] and \.capped == 0\n/(.triggers == [] and .capped == 0\n/' t_ic_notrun
+mutate "inert change: any keys accepted" 's/type == "object" and keys == \["base_sha", "head_sha"\] and all\(\.\[\]; sha40\)/true/' t_ic_shape
+mutate "inert change: any SHA accepted" 's/(keys == \["base_sha", "head_sha"\]) and all\(\.\[\]; sha40\)/$1/' t_ic_sha
+mutate "inert triggers: a cap with no other unknown ignored" 's/ or \(\$l0 \| has_unknown\)//; s/\.status == "ran" and \.capped == 0 and \(\(\.triggers/.status == "ran" and ((.triggers/' t_ti_capped
 mutate "inert triggers: an unverified claim with no other unknown ignored" 's/ or \(\$l0 \| has_unknown\)//; s/\n  and all\(\.triggers\[\]; \.state == "inert"\) and all\(\.claims\[\]; \.state == "verified"\);/\n  and all(.triggers[]; .state == "inert");/' t_ti_claim
 mutate "inert triggers: the no example directory line shown" 's/\(if \$run\.coverage\.by_triggers then empty else tx\("unplanned-no-examples"\) end\)/tx("unplanned-no-examples")/' t_ti_noexdir
 mutate "inert triggers: another unknown ignored" 's/ or \(\$l0 \| has_unknown\)//' t_ti_gap
