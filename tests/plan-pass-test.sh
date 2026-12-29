@@ -1100,7 +1100,7 @@ for sh in bash zsh; do
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
     PLANT_MODE="$2" planted "$sh" "$1" "$Rh" "$TMP/bin" --base "$BASE" examples/err
   }
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file (.*?)git -C "\$bo" (.*?)"\$bo_url"/$1git -C "\$DIR" $2origin/' "$PP" > "$TMP/pph/plan-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file (.*?)git -C "\$bo" (.*?)"\$bo_url"/$1git -C "\$DIR" $2origin/' "$PP" > "$TMP/pph/plan-pass.sh"
   shallowrun "$TMP/pph/plan-pass.sh" ""
   check "$sh: the mutation that fetches in the clone is caught" \
     "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
@@ -1109,7 +1109,7 @@ for sh in bash zsh; do
   shallowrun "$PP" url
   check "$sh: an origin URL provider code rewrote to a command is not run: the base is not available" \
     "$([ ! -e "$TMP/planted/transport" ] && [ "$(has "$pout" 'base: not available')" = 0 ]; echo $?)"
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file //' "$PP" > "$TMP/pph/plan-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file //' "$PP" > "$TMP/pph/plan-pass.sh"
   shallowrun "$TMP/pph/plan-pass.sh" url
   check "$sh: the mutation without the protocol list is caught" \
     "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
@@ -1130,6 +1130,18 @@ for sh in bash zsh; do
   perl -0pe 's/GLOBAL=\/dev\/null GIT_NO_LAZY_FETCH=1 /GLOBAL=\/dev\/null /' "$PP" > "$TMP/pph/plan-pass.sh"
   lazyrun "$TMP/pph/plan-pass.sh"
   check "$sh: the mutation without GIT_NO_LAZY_FETCH is caught" "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  # An ssh origin is never dialled: the fetch would reach a host the clone's config names.
+  overssh() { # script -> 0 when the base is not available and no ssh ran
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
+    git -C "$Rh/clone" config remote.origin.url "ssh://git@example.invalid/x.git"
+    rm -f "$TMP/planted"/*
+    pout="$(GIT_SSH_COMMAND="touch $TMP/planted/ssh; false" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" plan "$Rh" demo --role-arn "$ROLE" --base "$BASE" examples/err 2>&1)"
+    [ ! -e "$TMP/planted/ssh" ] && [ "$(has "$pout" 'base: not available')" = 0 ]
+  }
+  overssh "$PP"; check "$sh: an ssh origin is refused: the base is not available" $?
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file /GIT_ALLOW_PROTOCOL=https:ssh:file /' "$PP" > "$TMP/pph/plan-pass.sh"
+  overssh "$TMP/pph/plan-pass.sh"
+  check "$sh: the mutation that allows ssh is caught" "$([ -e "$TMP/planted/ssh" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
   # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
   relrun() { # script -> 0 when a shallow clone with a relative origin fetched the base
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null

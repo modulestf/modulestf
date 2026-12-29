@@ -1404,14 +1404,14 @@ own_tree() { # directory: a new .git there that borrows the clone's objects, wit
 }
 # The commit in the clone, fetched when it lacks it: from a git directory of this run's own, into the
 # clone's object store, so no transport setting of the clone's config is read. It uses the user's
-# configuration, for credentials. The origin URL is the clone's: https, ssh or a local path only,
+# configuration, for credentials. The origin URL is the clone's: https or a local path only,
 # and a relative one is relative to the clone.
 base_object() {
   tree_git "$DIR" cat-file -e "${BASESHA}^{commit}" 2> /dev/null && return 0
   bo_url="$(tree_git "$DIR" config --get remote.origin.url)" && bo_obj="$(clone_objects)" &&
     bo="$(mktemp -d "$RUN/fetch.XXXXXX")" && git init -q --template= "$bo" || return 1
   case "$bo_url" in /* | *:*) ;; *) bo_url="$(cd "$DIR" && pwd -P)/$bo_url" ;; esac
-  GIT_ALLOW_PROTOCOL=https:ssh:file GIT_OBJECT_DIRECTORY="$bo_obj" git -C "$bo" -c core.hooksPath=/dev/null fetch -q --depth=1 -- "$bo_url" "$BASESHA" \
+  GIT_ALLOW_PROTOCOL=https:file GIT_OBJECT_DIRECTORY="$bo_obj" git -C "$bo" -c core.hooksPath=/dev/null fetch -q --depth=1 -- "$bo_url" "$BASESHA" \
       > /dev/null 2>&1 || return 1
   # the clone's shallow list, replaced and never written through a link
   cat "$bo_obj/../shallow" "$bo/.git/shallow" 2> /dev/null | sort -u > "$bo/shallow" &&

@@ -569,7 +569,7 @@ for sh in bash zsh; do
   planted "$TMP/vph/verify-pass.sh" full
   check "$sh: the mutation that adds the base as a worktree of the clone is caught" \
     "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh" && [ -n "$(ls "$TMP/planted")" ]; echo $?)"
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file (.*?)base_git "\$W\/fetch" fetch -q --depth=1 -- "\$url"/$1base_git "\$DIR" fetch -q --depth=1 -- origin/' "$VP" > "$TMP/vph/verify-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file (.*?)base_git "\$W\/fetch" fetch -q --depth=1 -- "\$url"/$1base_git "\$DIR" fetch -q --depth=1 -- origin/' "$VP" > "$TMP/vph/verify-pass.sh"
   planted "$TMP/vph/verify-pass.sh" shallow
   check "$sh: the mutation that fetches in the clone is caught" \
     "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh" && [ -e "$TMP/planted/transport" ]; echo $?)"
@@ -578,7 +578,7 @@ for sh in bash zsh; do
   ext_url "$VP"
   check "$sh: an origin URL provider code rewrote to a command is not run: the base is unavailable" \
     "$([ ! -e "$TMP/planted/transport" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]; echo $?)"
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file //' "$VP" > "$TMP/vph/verify-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file //' "$VP" > "$TMP/vph/verify-pass.sh"
   ext_url "$TMP/vph/verify-pass.sh"
   check "$sh: the mutation without the protocol list is caught" \
     "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
@@ -608,6 +608,18 @@ for sh in bash zsh; do
     guard "$TMP/vph/verify-pass.sh" "$k"
     check "$sh: the mutation without $var is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
   done
+  # An ssh origin is never dialled: the fetch would reach a host the clone's config names.
+  overssh() { # script -> 0 when the base is unavailable and no ssh ran
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+    git -C "$Rh/clone" config remote.origin.url "ssh://git@example.invalid/x.git"
+    rm -f "$TMP/planted"/*
+    GIT_SSH_COMMAND="touch $TMP/planted/ssh; false" EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ ! -e "$TMP/planted/ssh" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]
+  }
+  overssh "$VP"; check "$sh: an ssh origin is refused: the base is unavailable" $?
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file /GIT_ALLOW_PROTOCOL=https:ssh:file /' "$VP" > "$TMP/vph/verify-pass.sh"
+  overssh "$TMP/vph/verify-pass.sh"
+  check "$sh: the mutation that allows ssh is caught" "$([ -e "$TMP/planted/ssh" ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
   # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
   relative() { # script -> 0 when a shallow clone with a relative origin fetched the base
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
