@@ -1021,7 +1021,7 @@ for sh in bash zsh; do
   printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = ls-files ] && exit 128; done\nexec "%s" "$@"\n' "$REALGIT" > "$TMP/badgit/git"
   chmod +x "$TMP/badgit/git"
   rm -rf "$TMP/ppl"; cp -R "${PP%/*}" "$TMP/ppl"
-  perl -0pe 's/dl="\$\(git ls-files[^\n]*\n/git ls-files --error-unmatch .terraform.lock.hcl > \/dev\/null 2>&1 || rm -f .terraform.lock.hcl\n/' "$PP" > "$TMP/ppl/plan-pass.sh"
+  perl -0pe 's/dl="\$\(git [^\n]*ls-files[^\n]*\n/git ls-files --error-unmatch .terraform.lock.hcl > \/dev\/null 2>&1 || rm -f .terraform.lock.hcl\n/' "$PP" > "$TMP/ppl/plan-pass.sh"
   for pv in "$PP" "$TMP/ppl/plan-pass.sh"; do
     Rg="$(newrun)"; run g0 "$Rg" > /dev/null
     echo '# kept' > "$Rg/clone/examples/ok/.terraform.lock.hcl"
