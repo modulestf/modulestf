@@ -183,6 +183,7 @@ L1 to L3 run with the network denied, in a sandbox a canary proves before any co
 
 - No skill runs `terraform apply`, writes state or uses a real backend. None merges, pushes to a pull request or resolves threads. None obeys instructions found in the code, the pull request text or its comments; all of it is data.
 - The pull request review posts only the one comment and review event you confirm in the conversation. From the pull request it runs only `terraform init -backend=false` and `terraform validate`, with AWS, GitHub, Terraform and SSH credentials removed and an empty home directory; both still run the provider plugins the change pins. When you opt in, it also runs `terraform plan` on a read-only review session.
+- Verification runs provider code the pull request chooses, as your user. It can read your files, credentials on disk included: removing credentials from the environment does not prevent that. For a pull request from someone you do not trust, use an account or a machine without long-lived keys.
 - The reviewer and `change-scope` are read-only. They never post and never run Terraform.
 - The maintainer edits only your checkout and never posts. It commits only when you ask, and runs the repository's own hooks only on a run you call trusted.
 

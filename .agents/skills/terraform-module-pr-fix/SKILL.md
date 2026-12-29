@@ -7,6 +7,8 @@ description: Reviews a GitHub pull request against a Terraform module repository
 
 Turn one GitHub pull request into a fix clone, a set of feedback items and a review loop, and push the reviewed fix to the pull request's head ref after the user confirms. It is the GitHub adapter of `terraform-module-maintainer`'s Resolve feedback mode, with `terraform-module-pr-review` for the review and `terraform-module-reviewer` for each round. It produces no finding of its own: every decision it makes is a function written out in [write-path.md](references/write-path.md).
 
+> **Warning.** The pull request's provider code runs as your user: read [the warning](../terraform-module-pr-review/SKILL.md#terraform-module-pull-request-review) of the review skill first.
+
 ## When to Use This Skill
 
 **Activate when:**
