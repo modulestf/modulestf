@@ -686,11 +686,12 @@ def pdiff($head): type == "object" and keys == ["addresses", "module_calls", "re
   and (.result != "equal" or ($head.class | IN("planned", "planned-no-changes")));
 "examples/" as $ex
 | if ($p | length) != 1 or ($p[0] | type) != "object" then "plan record content"
+  elif $p[0].schema_version != 2 then "plan record version"
   elif $h[0].prefix != "" then "plan record prefix"
   elif $p[0].head != $head then "plan record head"
   elif $h[0].merge_base == null or $p[0].merge_base != $h[0].merge_base then "plan record merge base"
   elif ($p[0] | (keys != ["examples", "head", "merge_base", "refused_hosts", "schema_version"])
-        or .schema_version != 1 or (.refused_hosts | nat | not) or (.examples | type != "array")
+        or (.refused_hosts | nat | not) or (.examples | type != "array")
         or (.examples | all(.[]; type == "object" and (keys - ["plan_diff"]) == ["addresses", "attributes", "base", "head", "path"]
               and ((has("plan_diff") | not) or (.head as $hd | .plan_diff | pdiff($hd)))
               and (.path | type == "string" and startswith($ex)

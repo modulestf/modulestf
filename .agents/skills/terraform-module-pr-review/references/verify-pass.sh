@@ -730,9 +730,9 @@ def pnorm: if . == "equal" then {result: ., reason: null}
   else
     [ -f "$HOSTED" ] && [ ! -L "$HOSTED" ] && [ "$(wc -c < "$HOSTED")" -le 1048576 ] \
       || die "--hosted must name a regular file of at most 1 MiB"
-    jq "$NORM"'
-      if type == "object" and (.examples | type == "array") then
-        [.examples | to_entries[] | .key as $k | .value
+    jq -s "$NORM"'
+      if length == 1 and (.[0] | type == "object" and .schema_version == 2 and (.examples | type == "array")) then
+        [.[0].examples | to_entries[] | .key as $k | .value
          | select(type == "object" and (.path | type == "string"))
          | {n: ($k + 1), dir: .path, plan: (.head.class | if type == "string" then norm else "output unrecognised" end),
             base: (.base.class? // null | if type == "string" then bnorm else null end),

@@ -2897,7 +2897,7 @@ echo '{"addresses":["aws_b.c"]}' > "$good/addresses-2.json"
 echo '{"addresses":["data.aws_iam_policy_document.this","module.s3.data.aws_iam_policy_document.bucket","data.aws_bad","module.m.data.x"],"attributes":{"data.aws_iam_policy_document.this":["json","statement"],"data.aws_bad":["json"]}}' > "$good/addresses-5.json"
 check "hosted-record: a good record is reduced" "$(hr "$good")"
 check "hosted-record: the exact top-level keys, head and merge base" \
-  "$(hq "keys == [\"examples\",\"head\",\"merge_base\",\"refused_hosts\",\"schema_version\"] and .schema_version == 1 and .head == \"$HH\" and .merge_base == \"$HM\"")"
+  "$(hq "keys == [\"examples\",\"head\",\"merge_base\",\"refused_hosts\",\"schema_version\"] and .schema_version == 2 and .head == \"$HH\" and .merge_base == \"$HM\"")"
 check "hosted-record: one entry per example, in order" \
   "$(hq '[.examples[].path] == ["examples/complete","examples/broken","examples/gated","examples/late","examples/nochange","examples/imports","examples/new"]')"
 check "hosted-record: planned keeps the three counts only" \
@@ -2909,6 +2909,11 @@ HPJ="$(sed -n "/^PLAN_HOSTED_JQ='\$/,/^'\$/p" "${PP%/*}/host-pass.sh" | sed '1d;
 hp() { jq -n -r --arg head "$HH" --slurpfile p "$1" --slurpfile h "$TMP/hp-host.json" --slurpfile f "$TMP/hp-files.json" "$HPJ"; }
 echo "{\"prefix\": \"\", \"merge_base\": \"$HM\"}" > "$TMP/hp-host.json"; echo '[]' > "$TMP/hp-files.json"
 check "host-pass: the reduced record with its addresses is accepted" "$([ "$(hp "$TMP/hr.json")" = ok ] && echo 0 || echo 1)"
+# A version 1 record can list a block type that made no block.
+jq '.schema_version = 1' "$TMP/hr.json" > "$TMP/hp-v1.json"
+check "host-pass: a version 1 record is refused" "$([ "$(hp "$TMP/hp-v1.json")" = "plan record version" ] && echo 0 || echo 1)"
+HPF='$p[0].schema_version != 2'; HPV="${HPJ/"$HPF"/false}"
+check "host-pass: the mutation that takes any version is caught" "$([ "$HPV" != "$HPJ" ] && [ "$(HPJ="$HPV"; hp "$TMP/hp-v1.json")" = ok ] && echo 0 || echo 1)"
 jq '.examples[0].addresses += ["a b"]' "$TMP/hr.json" > "$TMP/hp-bad1.json"
 check "host-pass: an address outside the pattern is refused" "$([ "$(hp "$TMP/hp-bad1.json")" = "plan record content" ] && echo 0 || echo 1)"
 jq '.examples[0].attributes.other = ["x"]' "$TMP/hr.json" > "$TMP/hp-bad2.json"

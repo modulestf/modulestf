@@ -233,7 +233,7 @@ Pick one with `profile: in-repo-modules` in your request, or name your own with 
 
 ### Hosted adapters
 
-A host that runs the review's verify job, plan job, records and render itself pins one commit of this repository and moves them together. This release changes the files they exchange, with no fallback to the older shapes: the render's run file requires `coverage`, and `verify.json` and `plan-hosted.json` gained keys. See [host-pass.md](.agents/skills/terraform-module-pr-review/references/host-pass.md#compatibility).
+A host that runs the review's verify job, plan job, records and render itself pins one commit of this repository and moves them together. This release changes the files they exchange, with no fallback to the older shapes: the render's run file requires `coverage`, `verify.json` and `plan-hosted.json` gained keys, and `plan-hosted.json` has `schema_version` 2, with version 1 refused. See [host-pass.md](.agents/skills/terraform-module-pr-review/references/host-pass.md#compatibility).
 
 ### Checks that need permission
 

@@ -33,6 +33,7 @@ The example selection and plan coverage change the files a host exchanges with t
 
 - The verify job's results, `verify.json`, carry `selection` and a per-directory `affected` ([verify-pass.md](verify-pass.md#output)); `verify-pass.sh check` refuses results without them. The verify job also selects every example, not only the touched ones, and runs with `--budget 3600`.
 - `plan-hosted.json` examples carry `addresses` and `attributes` ([plan-pass.md](plan-pass.md#hosted-runner)); `check-plan` refuses an example without them, and it no longer requires every example to be one the change touches.
+- `plan-hosted.json` has `schema_version` `2`. In version `1`, `attributes` could list a block type that made no block, which reads as cover ([Planned names](plan-pass.md#planned-names)); `check-plan` and `check` refuse it with `plan record version`, and `verify-pass.sh coverage --hosted` as no plan record.
 - The render's run file carries `coverage` ([render-comment.sh](render-comment.sh)); a run file without it is refused.
 - The run file may carry `examples`, `{"count": M, "skipped": S, "validated": K}`: every selected example of `verify.json`, the ones of them skipped as `skipped-version-bump`, and the ones that passed `validate` at the head (`.dirs | {count: length, skipped: (map(select(.reason == "skipped-version-bump")) | length), validated: (map(select(.reason == "verified" and .head.validate == 0)) | length)}`). The examples not planned are counted against the same selected examples, so the run file grammar refuses more of them than `count`, and `validated` and `skipped` together with the verification gaps more than `count`. A host that wants the COMPACT tier of [comment-format.md](comment-format.md) sends it; one that omits it is safe and always gets STANDARD.
 - The run file may carry `plan_mode`, `laptop` or `runner`: the plan pass mode of the plan record, `runner` for a hosted plan job. A gate hit is a cause the COMPACT tier admits only with `laptop`; with `runner` or no `plan_mode` it forces STANDARD.
@@ -44,6 +45,7 @@ The example selection and plan coverage change the files a host exchanges with t
 
 - a regular file, not a symbolic link, within 1 MiB;
 - one JSON object with exactly the keys and value types plan-pass.md gives, every class from its lists, and plan counts on `planned` only (`plan record content`);
+- `schema_version` is `2` (`plan record version`);
 - `host.json`'s `prefix` is empty (`plan record prefix`): the plan record's paths assume an empty module root prefix, as the verify job does;
 - `head` equals `--head` (`plan record head`);
 - `merge_base` equals `host.json`'s `merge_base`, which must not be null (`plan record merge base`);
