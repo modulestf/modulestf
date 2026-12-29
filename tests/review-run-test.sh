@@ -2876,7 +2876,7 @@ t_bt_head "$RR"; check "base tree line: none when the checkout is not the merge 
 t_bt_link "$RR"; check "base tree line: none when the base directory is a link" $?
 t_bt_missing "$RR"; check "base tree line: none when the merge base has no module root" $?
 t_bt_rootlink "$RR"; check "base tree line: none when the module root is a link" $?
-rmut "the base tree line with no merge base check" 's/ \|\| \[ "\$\(git -C "\$RUN\/base" rev-parse HEAD 2> \/dev\/null\)" != "\$2" \]//' t_bt_head
+rmut "the base tree line with no merge base check" 's/ \|\| \[ "\$\(git_in "\$RUN\/base" rev-parse HEAD 2> \/dev\/null\)" != "\$2" \]//' t_bt_head
 rmut "the base tree line through a linked base" 's/ \|\| \[ -L "\$RUN\/base" \] \|\|\n    ! base_root_ok/ ||\n    ! base_root_ok/' t_bt_link
 rmut "the base tree line with no module root check" 's/\n    ! base_root_ok "\$PREFIX" \|\| \[/\n    [/' t_bt_missing
 t_bt_uplink() { bt_base; mv "$BTW/run/base/modules" "$BTW/up" && ln -s "$BTW/up" "$BTW/run/base/modules"; [ -z "$(btl "$1" false "$BTC" modules/a)" ]; }
