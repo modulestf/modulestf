@@ -1447,6 +1447,30 @@ wmutate "limit: any token taken" 's/\(\.limit \| IN\([^)]*\)\)/true/' t_limit_re
 wmutate "limit: a token on any state taken" 's/ and \.state == "unverifiable"\)\)\n        and \(\.id as/))\n        and (.id as/' t_limit_state
 wmutate "limit: not copied to the run trigger" 's/"evidence_digest", "limit"\)/"evidence_digest")/' t_limit
 wmutate "limit: left out of the record line" 's/ \+ \(if \$et\.limit != null then ", limit \\\(\$et\.limit\)" else "" end\)//' t_limit
+# A plan record names top-level blocks alone: a trigger on a dynamic block inside another block is
+# never covered by one, a top-level dynamic block and an argument are, and the other states stay.
+nested() { # attribute, levels as JSON, state, the state T-001 must end in; no subshell, so the case counter moves on
+  setup; jq --arg a "$1" --argjson l "$2" '.triggers[0] |= (.attribute = $a | .levels = $l | .category = "dynamic-block-change")' \
+    "$TMP/behaviour-556.json" > "$TMP/behaviour.out"
+  jq --arg s "$3" '.triggers[0].state = $s' "$TMP/eval-556.json" > "$TMP/eval.out"
+  classify; evalp --claims "$TMP/claims-556.json"; [ "$(q ".triggers[0].state == \"$4\"")" = 0 ]
+}
+t_nested_dynamic() { nested dynamic.rule.dynamic.filter '["L4"]' covered unverifiable; }
+t_nested_static() { nested rule.dynamic.filter '["L4"]' covered unverifiable; }
+t_nested_levels() { nested dynamic.rule.dynamic.filter '["L1","L4"]' covered unverifiable; }
+t_nested_top() { nested dynamic.rule '["L4"]' covered covered && nested rule.filter '["L4"]' covered covered; }
+t_nested_state() { nested dynamic.rule.dynamic.filter '["L4"]' refuted refuted; }
+t_nested_l1() { nested dynamic.rule.dynamic.filter '["L1"]' verified verified && nested dynamic.rule.dynamic.filter '["L1"]' covered covered; }
+t_nested_dynamic; check "nested block: a dynamic block inside a dynamic block is not covered by a plan" $?
+t_nested_static; check "nested block: a dynamic block inside a static block is not covered by a plan" $?
+t_nested_levels; check "nested block: the plan level beside another level is enough" $?
+t_nested_top; check "nested block: a top-level dynamic block and a static nested block stay covered" $?
+t_nested_state; check "nested block: a refuted trigger stays refuted" $?
+t_nested_l1; check "nested block: a trigger that takes no plan level keeps its state" $?
+wmutate "nested block: the plan taken as cover" 's/contains\("\.dynamic\."\)/contains("NEVER")/' t_nested_dynamic
+wmutate "nested block: a top-level dynamic block refused" 's/contains\("\.dynamic\."\)/contains("dynamic.")/' t_nested_top
+wmutate "nested block: any state taken" 's/if \.state == "covered" and \(\$t\.levels/if (\$t.levels/' t_nested_state
+wmutate "nested block: the plan level not required" 's/ and \(\$t\.levels \| index\("L4"\) != null\)//' t_nested_l1
 t_untriggered() { # an entry with no trigger and not inert is refused
   setup; jq '.entries += [{path: "x.tf", change_kind: "modified", inert: false, trigger_ids: []}]' "$TMP/behaviour-556.json" > "$TMP/behaviour.out"
   classify; evalp --claims "$TMP/claims-556.json"

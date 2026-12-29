@@ -940,7 +940,11 @@ kept() { PROFILE="$PROFILE" LEAKS="$LEAKS" perl -e "$EVID_PL"; }
 # plan (prior_state and planned_values, each matched to a data block of the configuration at
 # the same module path, only when the plan did not error), each index key removed, and per
 # address the top-level attributes it plans or reads a value for: names only, never a value
-# or a key, which can carry what the account returned. Per address too, those attributes the
+# or a key, which can carry what the account returned. A name counts when the configuration sets it
+# as an argument and its value is not null or is unknown, or, when it does not (a nested block, a
+# dynamic one included, which the configuration does not show, or a computed value), only when the
+# plan holds a value for it: a block type with no block is [] or {}, or unknown when the provider
+# computes it, and none of these shows that a block was made. Per address too, those attributes the
 # plan marks sensitive in any instance, the head commit given as $h when it is a full SHA, and
 # the example directory given as $e when it is a plain repository-relative path.
 # shellcheck disable=SC2016 # a jq program
@@ -949,6 +953,11 @@ def addr_ok: length <= 300
   and test("^(module\\.[A-Za-z0-9_-]+\\.)*(data\\.)?(?!data\\.|module\\.)[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z");
 def cfg_data: (.resources[]? | objects | select(.mode == "data") | .address | strings),
   (.module_calls? | objects | to_entries[] | .key as $k | .value.module? | objects | cfg_data | "module.\($k).\(.)");
+# The expressions of the resource at the path $p of an address, through its module calls: an
+# argument is an object, a repeatable nested block a list. {} when it is not found.
+def set_at($p): objects | if $p[0] == "module" then .module_calls | objects | .[$p[1]] | objects | .module | set_at($p[2:])
+  else ($p | join(".")) as $r | .resources[]? | objects | select(.address == $r) | .expressions | objects end;
+def made: if type == "array" then length > 0 elif type == "object" then any(.. | scalars; . != null) else . != null end;
 def nokey: gsub("\\[(\"([^\"\\\\]|\\\\.)*\"|[0-9]+)\\]"; ""); # a whole quoted or numeric key, never cut at a ] inside it
 . as $plan
 | [$plan.configuration | objects | .root_module | objects | cfg_data] as $cfg
@@ -962,8 +971,10 @@ def nokey: gsub("\\[(\"([^\"\\\\]|\\\\.)*\"|[0-9]+)\\]"; ""); # a whole quoted o
       | select(.a | IN($cfg[])) end)
  | select(.a | addr_ok)]
 | (group_by(.a) | map(.[0].a as $a | [.[].c] as $cs
-   | ([$cs[] | ((.after | if type == "object" then to_entries[] | select(.value != null) | .key else empty end),
-                (.after_unknown | if type == "object" then to_entries[] | select(.value == true) | .key else empty end))]
+   | (first($plan.configuration | objects | .root_module | set_at($a | split("."))) // {}) as $set
+   | def arg: $set[.key] | type == "object";
+     ([$cs[] | ((.after | if type == "object" then to_entries[] | select((.value | made) or (.value != null and arg)) | .key else empty end),
+                (.after_unknown | if type == "object" then to_entries[] | select(.value == true and arg) | .key else empty end))]
       | map(select(test("^[a-z0-9_]{1,128}$"))) | unique | .[:500]) as $at
    # An instance whose after_sensitive is not an object or false marks every attribute sensitive
    | {a: $a, at: $at,

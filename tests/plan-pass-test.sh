@@ -64,11 +64,14 @@ jq -n -c '{
   configuration: {root_module: {
     resources: (([
       "data.aws_iam_policy_document.this", "data.aws_x.map", "data.aws_secretsmanager_secret_version.s",
-      "data.aws_iam_policy_document.deferred", "data.aws_iam_policy_document.planned_only", "data.aws_bad"]
-      | map({address: ., mode: "data"})) + [{address: "aws_s3_bucket.stale", mode: "managed"}]),
+      "data.aws_iam_policy_document.planned_only", "data.aws_bad"]
+      | map({address: ., mode: "data"})) + [{address: "data.aws_iam_policy_document.deferred", mode: "data",
+        expressions: {json: {references: ["x"]}, statement: {references: ["x"]}}},
+        {address: "aws_s3_bucket.stale", mode: "managed"}]),
     module_calls: {
       s3: {source: "terraform-aws-modules/s3-bucket/aws",
-        module: {resources: [{address: "data.aws_iam_policy_document.bucket", mode: "data"}]}},
+        module: {resources: [{address: "data.aws_iam_policy_document.bucket", mode: "data"},
+          {address: "aws_s3_bucket.this", mode: "managed", expressions: {arn: {references: ["x"]}, bucket: {}}}]}},
       local: {source: "../../"}}}}}' > "$TMP/show.json"
 cat > "$TMP/bin/terraform" <<EOF
 #!/bin/sh
@@ -3069,7 +3072,8 @@ aj() { jq -c --arg h "$2" --arg e "${3:-}" "$AJ" <<< "$1"; }
 o="$(aj "$(jq -n -c '[range(600) | "a\(1000 + .)"] as $n
   | {resource_changes: [{address: "aws_x.big", change: {after: ($n | map({(.): 1}) | add + {Bad: 1}),
       after_sensitive: ($n | map({(.): true}) | add + {Bad: true})}},
-    {address: "aws_x.whole", change: {after: {a: 1, b: null}, after_unknown: {c: true}, after_sensitive: true}}]}')" nosha)"
+    {address: "aws_x.whole", change: {after: {a: 1, b: null}, after_unknown: {c: true}, after_sensitive: true}}],
+  configuration: {root_module: {resources: [{address: "aws_x.whole", expressions: {c: {references: ["x"]}}}]}}}')" nosha)"
 check "addresses: sensitive names keep the pattern and the 500 cap of the attributes" \
   "$(jq -e '(.attributes["aws_x.big"] | length) == 500 and .sensitive["aws_x.big"] == .attributes["aws_x.big"]' <<< "$o" > /dev/null 2>&1; echo $?)"
 check "addresses: an instance wholly sensitive marks every attribute of its address" \
@@ -3111,6 +3115,50 @@ ad_mut lookahead 's/\(\?!data\\\\\.\|module\\\\\.\)//' '.addresses | index("data
 ad_mut nested 's/\(\.after \| if type == "object" then to_entries\[\]/(.after | if type == "object" then (.. | objects | to_entries[])/' \
   '.attributes["data.aws_x.map"] | index("leaked_map_key")'
 ad_mut sensitive 's/after_sensitive: \.sensitive_values/after_sensitive: {}/' '.sensitive["data.aws_secretsmanager_secret_version.s"] == []'
+# A block type with no block is no planned attribute. The recorded plan (Terraform 1.17 with
+# hashicorp/aws, offline) holds dynamic blocks that generate nothing: replica planned as [],
+# ingress and root_block_device, which the provider also computes, as unknown, and network_interface
+# over an unknown for_each; replica generated once; and ingress and security_groups set to [] as arguments.
+EB="$SRC/tests/plan-diff-fixture/empty-block.json"
+eb() { jq -e "$1" <<< "$o" > /dev/null 2>&1; echo $?; }
+o="$(aj "$(cat "$EB")" nosha)"
+check "empty block: a dynamic block that generates nothing is not listed, planned as []" "$(eb '.attributes["module.m.aws_dynamodb_table.none"] | index("name") != null and index("replica") == null')"
+check "empty block: one that generates a block is listed" "$(eb '.attributes["module.m.aws_dynamodb_table.one"] | index("replica") != null')"
+check "empty block: one the provider computes is not listed, planned as unknown" "$(eb '.attributes["module.m.aws_security_group.none"] | index("name") != null and index("ingress") == null')"
+check "empty block: root_block_device, and one with an unknown for_each, are not listed" \
+  "$(eb '.attributes["module.m.aws_instance.none"] | index("ami") != null and index("root_block_device") == null and index("network_interface") == null')"
+check "empty block: an argument the configuration sets to [] is listed, known or unknown" \
+  "$(eb '(.attributes["module.m.aws_security_group.empty"] | index("ingress") != null) and (.attributes["module.m.aws_instance.none"] | index("security_groups") != null)')"
+check "empty block: an argument that plans null is not listed" "$(eb '.attributes["module.m.aws_instance.none"] | index("user_data") == null')"
+# Each kind of value. x is under two module calls; the names starting with a are arguments.
+EBQ='{resource_changes: [{address: "module.o.module.i.aws_x.x[\"k\"]", change: {
+    after: {a_list: [], a_map: {}, a_null: null, a_false: false, a_sens: [], b_list: [], b_map: {}, b_null: null, b_group: {v: null, w: []},
+      b_gen: [{}], b_nulls: [{v: null}], b_one: {v: false}, b_labels: {k: {v: "x"}}, b_sens: [], b_static: [{v: 1}], c_num: 0, c_list: []},
+    after_unknown: {a_unk: true, a_part: [true], b_unk: true, b_gen: [{v: true}], b_static_unk: true, c_id: true},
+    after_sensitive: {a_sens: true, b_sens: true, b_one: {v: true}}}},
+  {address: "module.o.module.i.aws_x.x[\"l\"]", change: {after: {b_other: [{v: 1}], b_list: []}, after_unknown: {}, after_sensitive: {}}},
+  {address: "aws_x.nocfg", change: {after: {l: [], s: "v"}, after_unknown: {u: true}, after_sensitive: {}}},
+  {address: "aws_x.x", change: {after: {a_list: []}, after_unknown: {a_unk: true}, after_sensitive: {}}}],
+  prior_state: {values: {root_module: {resources: [{address: "data.aws_x.x", mode: "data",
+    values: {statement: [], filter: [{v: 1}], ids: [], names: []}, sensitive_values: {}}]}}},
+  configuration: {root_module: {resources: [{address: "data.aws_x.x", mode: "data", expressions: {names: {constant_value: []}, filter: [{}]}}],
+    module_calls: {o: {module: {module_calls: {i: {module: {resources: [{address: "aws_x.x", mode: "managed", expressions:
+      ((["a_list", "a_map", "a_null", "a_false", "a_sens", "a_unk", "a_part"] | map({(.): {references: ["x"]}}) | add) + {b_static: [{}], b_static_unk: [{}]})}]}}}}}}}}}'
+o="$(aj "$(jq -n -c "$EBQ")" nosha)"
+check "empty block: arguments set to [], {}, false or unknown count; of blocks and computed values only one the plan holds a value for" \
+  "$(eb '.attributes["module.o.module.i.aws_x.x"] == ["a_false","a_list","a_map","a_sens","a_unk","b_gen","b_labels","b_nulls","b_one","b_other","b_static","c_num"]')"
+check "empty block: a sensitive mark never lists an empty block" "$(eb '.sensitive["module.o.module.i.aws_x.x"] == ["a_sens","b_one"]')"
+check "empty block: a resource the configuration does not hold, or holds in another module, keeps only names with a value" \
+  "$(eb '.attributes["aws_x.nocfg"] == ["s"] and .attributes["aws_x.x"] == []')"
+check "empty block: a data source read at plan lists no empty block" "$(eb '.attributes["data.aws_x.x"] == ["filter","names"]')"
+ad_mut empty-block 's/^def made: .*$/def made: . != null;/' '.attributes["module.o.module.i.aws_x.x"] | index("b_list")' "$EBQ"
+ad_mut empty-list 's/then length > 0 elif type == "object"/then true elif type == "object"/' '.attributes["module.o.module.i.aws_x.x"] | index("b_list")' "$EBQ"
+ad_mut empty-object 's/then any\(\.\. \| scalars; \. != null\)/then true/' '.attributes["module.o.module.i.aws_x.x"] | index("b_map")' "$EBQ"
+ad_mut group-of-nulls 's/then any\(\.\. \| scalars; \. != null\)/then length > 0/' '.attributes["module.o.module.i.aws_x.x"] | index("b_group")' "$EBQ"
+ad_mut unknown-block 's/select\(\.value == true and arg\)/select(.value == true)/' '.attributes["module.o.module.i.aws_x.x"] | index("b_unk")' "$EBQ"
+ad_mut static-block-as-argument 's/def arg: \$set\[\.key\] \| type == "object";/def arg: \$set[.key] != null;/' '.attributes["module.o.module.i.aws_x.x"] | index("b_static_unk")' "$EBQ"
+ad_mut set-to-empty 's/ or \(\.value != null and arg\)//' '.attributes["module.o.module.i.aws_x.x"] | index("a_list") == null' "$EBQ"
+ad_mut module-path 's/\| set_at\(\$p\[2:\]\)/| set_at(\$p[4:])/' '.attributes["module.o.module.i.aws_x.x"] | index("a_list") == null' "$EBQ"
 # An index key is removed whole: a quoted key holding "]" and a fake segment, or escaped quotes,
 # never leaves part of itself in the address, and an address with a key that does not close is
 # dropped.
