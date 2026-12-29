@@ -637,6 +637,24 @@ t_check_nobase() {
   recheck --base "$NOBASE" && all_why merge-base-unresolved && [ "$(q '.base_sha == null and .covered == []')" = 0 ]
 }
 t_check_nobase; check "check with a base commit the clone does not hold: merge-base-unresolved" $?
+t_check_lazy() { # a promisor remote of the clone is never fetched from
+  fresh; reset_knobs; plain_change; run_case || return 1
+  rm -f "$TMP/lazy"
+  git -C "$RUN/clone" config core.repositoryformatversion 1
+  git -C "$RUN/clone" config extensions.partialClone lazy
+  git -C "$RUN/clone" config remote.lazy.url "ext::sh -c touch% $TMP/lazy"
+  git -C "$RUN/clone" config remote.lazy.promisor true
+  git -C "$RUN/clone" config protocol.ext.allow always
+  recheck --base "$NOBASE" && [ ! -e "$TMP/lazy" ] && all_why merge-base-unresolved
+}
+t_check_lazy; check "check with a promisor remote and a missing base: no lazy fetch" $?
+t_check_replace() { # a replace ref never makes an object that is no commit the merge base
+  fresh; reset_knobs; plain_change; run_case || return 1
+  local blob; blob="$(echo no-commit | git -C "$RUN/clone" hash-object -w --stdin)" &&
+    git -C "$RUN/clone" update-ref "refs/replace/$blob" "$(git -C "$RUN/clone" rev-parse HEAD)" || return 1
+  recheck --base "$blob" && [ "$(q '.base_sha == null')" = 0 ]
+}
+t_check_replace; check "check with a replace ref that reads a blob as the base: unresolved" $?
 t_dup_both() { # the per-file gates print the s1 hit twice at head and at base; the record, like the pass, once
   fresh; reset_knobs; plain_change; run_case || return 1
   [ "$(grep -c '^hit G3 examples/s1/main.tf$' "$TMP/base-gates.txt")" = 2 ] && grep -q '^plan: plan gate G3 examples/s1/main.tf:[0-9]* (1 hits)$' "$TMP/record.txt" \
@@ -1070,6 +1088,8 @@ mutate "the changed file count ignored" 's/\(\$files \| length\) != \$nchanged o
 mutate "the example of an addresses file ignored" 's/ and \.example == \$b\.dir//' t_example_other
 mutate "duplicate hits folded" 's/\| sort\n/| sort -u\n/' t_dup_one
 mutate "a base commit missing from the clone not caught by check" 's/ \|\| BASESHA=unresolved//' t_check_nobase
+mutate "a lazy fetch allowed" 's/^export GIT_NO_LAZY_FETCH=1 /export /m' t_check_lazy
+mutate "a replace ref followed" 's/^(export GIT_NO_LAZY_FETCH=1) GIT_NO_REPLACE_OBJECTS=1/$1/m' t_check_replace
 mutate "a downloaded hit with no line accepted" 's/\(\.line \/\/ ""\) \| test\("\^:\[0-9\]\+\$"\)/true/' t_dl_noline
 mutate "a downloaded hit taken while the clone scope has hits" 's/ and \(any\(\$h\.lines\[\]; startswith\("hit "\)\) \| not\)//' t_downloaded_hit
 mutate "downloaded hits never covered" 's/elif \$dl and \(all/elif \$dl or (all/' t_dl

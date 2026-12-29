@@ -569,7 +569,7 @@ for sh in bash zsh; do
   planted "$TMP/vph/verify-pass.sh" full
   check "$sh: the mutation that adds the base as a worktree of the clone is caught" \
     "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh" && [ -n "$(ls "$TMP/planted")" ]; echo $?)"
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file (.*?)base_git "\$W\/fetch" fetch -q --depth=1 -- "\$url"/$1base_git "\$DIR" fetch -q --depth=1 -- origin/' "$VP" > "$TMP/vph/verify-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file (.*?)base_git "\$W\/fetch" fetch -q --depth=1 -- "\$url"/$1base_git "\$DIR" fetch -q --depth=1 -- origin/' "$VP" > "$TMP/vph/verify-pass.sh"
   planted "$TMP/vph/verify-pass.sh" shallow
   check "$sh: the mutation that fetches in the clone is caught" \
     "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh" && [ -e "$TMP/planted/transport" ]; echo $?)"
@@ -578,10 +578,47 @@ for sh in bash zsh; do
   ext_url "$VP"
   check "$sh: an origin URL provider code rewrote to a command is not run: the base is unavailable" \
     "$([ ! -e "$TMP/planted/transport" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]; echo $?)"
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file //' "$VP" > "$TMP/vph/verify-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file //' "$VP" > "$TMP/vph/verify-pass.sh"
   ext_url "$TMP/vph/verify-pass.sh"
   check "$sh: the mutation without the protocol list is caught" \
     "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  # A partial clone's promisor remote and a replace ref, as provider code can write them into the
+  # clone's .git, are not used: no lazy fetch, and the merge base is read as itself.
+  guard() { # script, lazy|replace -> 0 when the base re-ran as the merge base and nothing ran
+    Rh="$(newrun)"; rm -f "$TMP/planted"/*
+    if [ "$2" = lazy ]; then
+      rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+      git -C "$Rh/clone" config core.repositoryformatversion 1
+      git -C "$Rh/clone" config extensions.partialClone lazy
+      git -C "$Rh/clone" config remote.lazy.url "ext::sh -c touch% $TMP/planted/lazy"
+      git -C "$Rh/clone" config remote.lazy.promisor true
+      git -C "$Rh/clone" config protocol.ext.allow always
+    else
+      empty="$(git -C "$Rh/clone" -c user.name=t -c user.email=t@example.invalid commit-tree -m empty "$(git -C "$Rh/clone" mktree < /dev/null)")"
+      git -C "$Rh/clone" replace "$BASE" "$empty"
+    fi
+    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ ! -e "$TMP/planted/lazy" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result" and .base.validate == 0')")" = 0 ]
+  }
+  for g in "lazy GIT_NO_LAZY_FETCH" "replace GIT_NO_REPLACE_OBJECTS"; do
+    k=${g% *} var=${g#* }
+    guard "$VP" "$k"
+    check "$sh: a $k setting of the clone does not reach the merge base re-run" $?
+    perl -0pe "s/^(export [^\n]*?) ?$var=1/\$1/m" "$VP" > "$TMP/vph/verify-pass.sh"
+    guard "$TMP/vph/verify-pass.sh" "$k"
+    check "$sh: the mutation without $var is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  done
+  # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
+  relative() { # script -> 0 when a shallow clone with a relative origin fetched the base
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+    git -C "$Rh/clone" config remote.origin.url "../../${up##*/}"
+    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result"')")" = 0 ]
+  }
+  relative "$VP"; check "$sh: a relative origin URL fetches the merge base" $?
+  perl -0pe 's/\n    case "\$url" in [^\n]*//' "$VP" > "$TMP/vph/verify-pass.sh"
+  relative "$TMP/vph/verify-pass.sh"
+  check "$sh: the mutation that resolves it in the fetch directory is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
   rm -rf "$TMP/vph"
 
   # A merge base the clone cannot fetch.

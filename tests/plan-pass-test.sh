@@ -1100,7 +1100,7 @@ for sh in bash zsh; do
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
     PLANT_MODE="$2" planted "$sh" "$1" "$Rh" "$TMP/bin" --base "$BASE" examples/err
   }
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file (.*?)git -C "\$bo" (.*?)"\$bo_url"/$1git -C "\$DIR" $2origin/' "$PP" > "$TMP/pph/plan-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file (.*?)git -C "\$bo" (.*?)"\$bo_url"/$1git -C "\$DIR" $2origin/' "$PP" > "$TMP/pph/plan-pass.sh"
   shallowrun "$TMP/pph/plan-pass.sh" ""
   check "$sh: the mutation that fetches in the clone is caught" \
     "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
@@ -1109,11 +1109,39 @@ for sh in bash zsh; do
   shallowrun "$PP" url
   check "$sh: an origin URL provider code rewrote to a command is not run: the base is not available" \
     "$([ ! -e "$TMP/planted/transport" ] && [ "$(has "$pout" 'base: not available')" = 0 ]; echo $?)"
-  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file //' "$PP" > "$TMP/pph/plan-pass.sh"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:ssh:file //' "$PP" > "$TMP/pph/plan-pass.sh"
   shallowrun "$TMP/pph/plan-pass.sh" url
   check "$sh: the mutation without the protocol list is caught" \
     "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
   unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  # A partial clone's promisor remote, as provider code can write it: no lazy fetch.
+  lazyrun() { # script -> 0 when the base re-ran and the promisor's transport did not
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
+    git -C "$Rh/clone" config core.repositoryformatversion 1
+    git -C "$Rh/clone" config extensions.partialClone lazy
+    git -C "$Rh/clone" config remote.lazy.url "ext::sh -c touch% $TMP/planted/lazy"
+    git -C "$Rh/clone" config remote.lazy.promisor true
+    git -C "$Rh/clone" config protocol.ext.allow always
+    rm -f "$TMP/planted"/*
+    pout="$(PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" plan "$Rh" demo --role-arn "$ROLE" --base "$BASE" examples/err 2>&1)"
+    [ ! -e "$TMP/planted/lazy" ] && [ "$(has "$pout" 'base: reproduces at base')" = 0 ]
+  }
+  lazyrun "$PP"; check "$sh: a promisor remote of the clone does not reach the merge base re-run" $?
+  perl -0pe 's/GLOBAL=\/dev\/null GIT_NO_LAZY_FETCH=1 /GLOBAL=\/dev\/null /' "$PP" > "$TMP/pph/plan-pass.sh"
+  lazyrun "$TMP/pph/plan-pass.sh"
+  check "$sh: the mutation without GIT_NO_LAZY_FETCH is caught" "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
+  relrun() { # script -> 0 when a shallow clone with a relative origin fetched the base
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
+    ln -s "$up" "$Rh/clone/.git/up" # a path that exists from the clone alone
+    git -C "$Rh/clone" config remote.origin.url .git/up
+    pout="$(PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" plan "$Rh" demo --role-arn "$ROLE" --base "$BASE" examples/err 2>&1)"
+    [ "$(has "$pout" 'base: reproduces at base')" = 0 ]
+  }
+  relrun "$PP"; check "$sh: a relative origin URL fetches the merge base" $?
+  perl -0pe 's/\n  case "\$bo_url" in [^\n]*//' "$PP" > "$TMP/pph/plan-pass.sh"
+  relrun "$TMP/pph/plan-pass.sh"
+  check "$sh: the mutation that resolves it in the fetch directory is caught" "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
   rm -rf "$TMP/pph"
 
   # An access denial on data source reads alone: its denied line, and the merge base re-run
@@ -1430,11 +1458,12 @@ check "runner phases: the mutation that passes every validate is caught" \
 pdu="$TMP/pdup"; mkdir -p "$pdu/examples/same" "$pdu/examples/edited" "$TMP/pd" "$TMP/pdbin"
 git -C "$pdu" init -q
 echo 'resource "aws_s3_bucket" "this" {}' > "$pdu/main.tf"
-for e in same edited; do echo 'module "b" { source = "../../" }' > "$pdu/examples/$e/main.tf"; done
+mkdir -p "$pdu/examples/edited2"
+for e in same edited edited2; do echo 'module "b" { source = "../../" }' > "$pdu/examples/$e/main.tf"; done
 git -C "$pdu" add -A && git -C "$pdu" -c user.name=t -c user.email=t@example.invalid commit -qm base
 PDBASE="$(git -C "$pdu" rev-parse HEAD)"
 printf 'variable "new" {\n  default = null\n}\n' > "$pdu/variables.tf"
-printf 'module "b" {\n  source = "../../"\n}\n' > "$pdu/examples/edited/main.tf"
+for e in edited edited2; do printf 'module "b" {\n  source = "../../"\n}\n' > "$pdu/examples/$e/main.tf"; done
 mkdir -p "$pdu/examples/fresh"; echo 'module "b" { source = "../../" }' > "$pdu/examples/fresh/main.tf"
 git -C "$pdu" add -A && git -C "$pdu" -c user.name=t -c user.email=t@example.invalid commit -qm head
 cat > "$TMP/pdbin/terraform" <<PDEOF
@@ -1500,6 +1529,24 @@ for sh in bash zsh; do
   check "$sh: plan diff: the head's class and summary stay" "$(has "$out" 'plan summary: 3 examples, 3 planned, 0 exceptions, 0 other')"
   check "$sh: plan diff: no untracked lock file is left in the clone, the base or the mixed worktree" \
     "$(pd_clean "$(cat "$TMP/pd-last")"; echo $?)"
+  : > "$TMP/pd.log"
+  out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/edited examples/edited2)"
+  check "$sh: plan diff: two edited examples are both compared in the mixed tree" \
+    "$([ "$(blk "$out" examples\\/edited)" = 'plan-diff: equal' ] && [ "$(blk "$out" examples\\/edited2)" = 'plan-diff: equal' ] && grep -qx 'mixed edited2 show' "$TMP/pd.log"; echo $?)"
+  # A replace ref of the clone that reads the merge base as the head: the example stays edited.
+  replaced() { # script -> 0 when the edited example was compared in the mixed tree
+    R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"; : > "$TMP/pd.log"
+    git -C "$R/clone" replace "$PDBASE" HEAD
+    PATH="$TMP/pdbin:/usr/bin:/bin" "$sh" "$PP" g0 "$R" > /dev/null
+    PATH="$TMP/pdbin:/usr/bin:/bin" "$sh" "$1" plan "$R" demo --role-arn "$ROLE" --base "$PDBASE" --diff-dir . examples/edited > /dev/null 2>&1
+    grep -qx 'mixed edited show' "$TMP/pd.log"
+  }
+  replaced "$PP"; check "$sh: plan diff: a replace ref of the clone does not reach the comparison of trees" $?
+  rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
+  perl -0pe 's/ GIT_NO_REPLACE_OBJECTS=1 \\\n/ \\\n/' "$PP" > "$TMP/ppd/plan-pass.sh"
+  replaced "$TMP/ppd/plan-pass.sh"
+  check "$sh: plan diff: the mutation without GIT_NO_REPLACE_OBJECTS is caught" "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/ppd/plan-pass.sh"; echo $?)"
+  rm -rf "$TMP/ppd"
   R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"; : > "$TMP/pd.log"
   PATH="$TMP/pdbin:/usr/bin:/bin" "$sh" "$PP" g0 "$R" > /dev/null
   planted "$sh" "$PP" "$R" "$TMP/pdbin" --base "$PDBASE" --diff-dir . examples/same examples/edited examples/fresh
@@ -1832,6 +1879,28 @@ check "runner phases: plan diff of an unchanged example that moved differs" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: differs module.b.aws_s3_bucket.this' ]; echo $?)"
 check "runner phases: plan diff of a new example is absent at the base" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/fresh)" = 'plan-diff: not-run absent-at-base' ]; echo $?)"
+pdtwo() { # script copy -> the diff phase's line for two edited examples, one process per phase
+  local R i; R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"
+  rp() { PATH="$TMP/pdbin:/usr/bin:/bin" PLAN_PASS_AWS_ACCESS_KEY_ID=ASIAFIXTUREFIXTURE01 PLAN_PASS_AWS_SECRET_ACCESS_KEY=s3cr3t-value-xyz \
+    PLAN_PASS_AWS_SESSION_TOKEN=tok-fixture bash "$1" plan "$R" demo --role-arn "$ROLE" --mode runner "${@:2}" 2>&1; }
+  PATH="$TMP/pdbin:/usr/bin:/bin" bash "$PP" g0 "$R" > /dev/null
+  rp "$1" --phase init examples/edited examples/edited2 > /dev/null
+  i=0; for e in examples/edited examples/edited2; do
+    i=$((i + 1))
+    rp "$1" --phase plan --index "$i" --base "$PDBASE" "$e" > /dev/null
+    rp "$1" --phase diff-init --index "$i" --base "$PDBASE" "$e" > /dev/null
+  done
+  rp "$1" --phase diff-plan --index 1 examples/edited > /dev/null
+  rp "$1" --phase diff-plan --index 2 examples/edited2 > /dev/null
+  rp "$1" --phase diff --index 1 examples/edited | head -n 1
+  rp "$1" --phase diff --index 2 examples/edited2 | head -n 1
+}
+pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"y"}'
+check "runner phases: two edited examples are both compared in the mixed tree" \
+  "$([ "$(pdtwo "$TMP/pp-runner.sh")" = "$(printf 'plan-diff: equal\nplan-diff: equal')" ]; echo $?)"
+nocont "$PP" | perl -0pe 's/read-tree "\$MIXHEAD"/read-tree ""/' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that reads no head for the second example is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdtwo "$TMP/pp-runner-m.sh" | sed -n 2p)" != 'plan-diff: equal' ]; echo $?)"
 # A diff-init that left no decision is no evidence, and a merge base that is not a full SHA is
 # never handed to git once the base worktree exists.
 pdmark() { # script copy, marker to remove -> the diff phase's output

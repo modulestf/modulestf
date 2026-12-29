@@ -308,6 +308,27 @@ t_tokens() {
 }
 t_tokens; check "tokens: depth.md lists the tokens of render-comment.jq, in order" $?
 
+# --- A partial clone's promisor remote and a replace ref of the clone are not used.
+t_replace() {
+  G -C "$C" replace -f "$HEADSHA" "$MB" || return 1
+  verify "$L1"; G -C "$C" replace -d "$HEADSHA" > /dev/null
+  [ "$ST" = 0 ]
+}
+t_replace; check "a replace ref of the clone: verify reads the head as itself" $?
+t_lazy() {
+  rm -f "$TMP/lazy"
+  git -C "$C" config core.repositoryformatversion 1
+  git -C "$C" config extensions.partialClone lazy
+  git -C "$C" config remote.lazy.url "ext::sh -c touch% $TMP/lazy"
+  git -C "$C" config remote.lazy.promisor true
+  git -C "$C" config protocol.ext.allow always
+  compute --base ffffffffffffffffffffffffffffffffffffffff
+  for k in extensions.partialClone remote.lazy.url remote.lazy.promisor protocol.ext.allow; do git -C "$C" config --unset "$k"; done
+  git -C "$C" config core.repositoryformatversion 0
+  [ "$ST" != 0 ] && [ ! -e "$TMP/lazy" ]
+}
+t_lazy; check "a missing base on a partial clone: no lazy fetch" $?
+
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
 mutate() { # name, perl substitution, case function
   local d="$TMP/mut-$oc"; oc=$((oc + 1)); mkdir -p "$d"; cp "$REF/depth.sh" "$REF/render-comment.jq" "$REF/facts-resolve.sh" "$d/"
@@ -342,6 +363,8 @@ mutate "a schema_version in the report refused" 's/if \$bound then keys else key
 mutate "any schema_version in the report accepted" 's/\n  and \(\$bound or \(has\("schema_version"\) \| not\) or \.schema_version == 1\)//' t_sv2
 mutate "schema_version kept in the written depth.json" 's/del\(\.schema_version\) \| //' t_sv1
 mutate "a schema_version accepted in a bound depth.json" 's/\$bound or \(has\("schema_version"\)/(has("schema_version")/; s/if \$bound then keys else keys - \["schema_version"\] end/keys - ["schema_version"]/' t_vsv1
+mutate "a lazy fetch allowed" 's/ GIT_NO_LAZY_FETCH=1//' t_lazy
+mutate "a replace ref followed" 's/ GIT_NO_REPLACE_OBJECTS=1//' t_replace
 mutate "a token dropped from the list" 's/"deep-policy", //' t_tokens
 mutate "the 1 MiB refusal of the files list restored" 's/regular "\$files" "\$FILES_CAP"/regular "\$files"/' t_large
 mutate "the whole files list, patches included, handed to mtf-facts" 's/--files "\$W\/files\.json"/--files "\$files"/' t_large

@@ -948,9 +948,11 @@ base_ready() { # the merge base worktree for a re-run, added once; a fetch or ad
   objs="$(cd "$DIR" && cd "$(git rev-parse --git-path objects)" && pwd -P)" || { BASEFAIL=1; return 1; }
   if ! git -C "$DIR" cat-file -e "${BASESHA}^{commit}" 2> /dev/null; then
     # into the clone's object store, with no transport setting of the clone's config; the origin
-    # URL is the clone's, so https or a local path only
-    url="$(git -C "$DIR" config --get remote.origin.url)" && git init -q --template= "$W/fetch" &&
-      GIT_ALLOW_PROTOCOL=https:file GIT_OBJECT_DIRECTORY="$objs" base_git "$W/fetch" fetch -q --depth=1 -- "$url" "$BASESHA" ||
+    # URL is the clone's, so https, ssh or a local path only, and a relative one is the clone's
+    url="$(git -C "$DIR" config --get remote.origin.url)" && git init -q --template= "$W/fetch" ||
+      { BASEFAIL=1; return 1; }
+    case "$url" in /* | *:*) ;; *) url="$(cd "$DIR" && pwd -P)/$url" ;; esac
+    GIT_ALLOW_PROTOCOL=https:ssh:file GIT_OBJECT_DIRECTORY="$objs" base_git "$W/fetch" fetch -q --depth=1 -- "$url" "$BASESHA" ||
       { BASEFAIL=1; return 1; }
     # the clone's shallow list, replaced and never written through a link
     cat "$objs/../shallow" "$W/fetch/.git/shallow" 2> /dev/null | sort -u > "$W/shallow"

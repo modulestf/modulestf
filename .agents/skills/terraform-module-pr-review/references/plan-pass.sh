@@ -534,8 +534,6 @@ exc_or_gate() { # all hits as one argument: a gate hit wins; exceptions alone ar
   esac
 }
 PHERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
-# No read of a clone provider code may have written fetches a missing object or follows a replace ref.
-export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 # Runner mode: the eight named providers, plus the profile's lines (plan-pass.md, Runner providers)
 RPROV='hashicorp/(aws|random|time|tls|cloudinit|null|local|external)'
 # The file is mounted beside this script in the runner, and read from the profile in a checkout
@@ -1133,13 +1131,15 @@ pd_compare() {
   esac
 }
 # mixed_ready <example>: the head tree with this example directory as at the merge base, in
-# <run-dir>/mixed, a worktree of the clone, and its G0 result in g0-mixed.txt.
+# <run-dir>/mixed, a tree of the clone's head with a .git of its own, and its G0 result in g0-mixed.txt.
 mixed_ready() {
+  # read in every call: runner mode runs each diff-init in a process of its own
+  MIXHEAD="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}')" || return 1
   if [ -d "$RUN/mixed" ]; then
     # its .git made anew: a plan there ran provider code since
     own_tree "$RUN/mixed" && tree_git "$RUN/mixed" read-tree "$MIXHEAD" > /dev/null 2>&1 || return 1
   else
-    MIXHEAD="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}')" && own_tree "$RUN/mixed" &&
+    own_tree "$RUN/mixed" &&
       tree_git "$RUN/mixed" checkout -q --detach "$MIXHEAD" > /dev/null 2>&1 || { rm -rf -- "$RUN/mixed"; return 1; }
   fi
   tree_git "$RUN/mixed" rm -r -q -f --ignore-unmatch -- "$1" > /dev/null 2>&1 &&
@@ -1394,7 +1394,8 @@ load_state() { # key; false when the init phase saved nothing for it
 # fetch: no hook or monitor here, and a tree that writes files has a .git made by own_tree.
 tree_git() { # directory, git arguments
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
-    GIT_GRAFT_FILE=/dev/null git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false "${@:2}"
+    GIT_GRAFT_FILE=/dev/null git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -c advice.graftFileDeprecated=false "${@:2}"
 }
 clone_objects() { (cd "$DIR" && cd "$(tree_git . rev-parse --git-path objects)" && pwd -P); }
 own_tree() { # directory: a new .git there that borrows the clone's objects, with no config of the clone's
@@ -1403,12 +1404,14 @@ own_tree() { # directory: a new .git there that borrows the clone's objects, wit
 }
 # The commit in the clone, fetched when it lacks it: from a git directory of this run's own, into the
 # clone's object store, so no transport setting of the clone's config is read. It uses the user's
-# configuration, for credentials. The origin URL is the clone's: https or a local path only.
+# configuration, for credentials. The origin URL is the clone's: https, ssh or a local path only,
+# and a relative one is relative to the clone.
 base_object() {
   tree_git "$DIR" cat-file -e "${BASESHA}^{commit}" 2> /dev/null && return 0
   bo_url="$(tree_git "$DIR" config --get remote.origin.url)" && bo_obj="$(clone_objects)" &&
-    bo="$(mktemp -d "$RUN/fetch.XXXXXX")" && git init -q --template= "$bo" &&
-    GIT_ALLOW_PROTOCOL=https:file GIT_OBJECT_DIRECTORY="$bo_obj" git -C "$bo" -c core.hooksPath=/dev/null fetch -q --depth=1 -- "$bo_url" "$BASESHA" \
+    bo="$(mktemp -d "$RUN/fetch.XXXXXX")" && git init -q --template= "$bo" || return 1
+  case "$bo_url" in /* | *:*) ;; *) bo_url="$(cd "$DIR" && pwd -P)/$bo_url" ;; esac
+  GIT_ALLOW_PROTOCOL=https:ssh:file GIT_OBJECT_DIRECTORY="$bo_obj" git -C "$bo" -c core.hooksPath=/dev/null fetch -q --depth=1 -- "$bo_url" "$BASESHA" \
       > /dev/null 2>&1 || return 1
   # the clone's shallow list, replaced and never written through a link
   cat "$bo_obj/../shallow" "$bo/.git/shallow" 2> /dev/null | sort -u > "$bo/shallow" &&
