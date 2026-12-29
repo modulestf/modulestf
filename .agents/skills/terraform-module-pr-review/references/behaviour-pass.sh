@@ -521,6 +521,11 @@ evaluate() {
     | ($e[0] | .triggers |= map(.id as $id
         | if $pre != "" and .state == "inert" and (first($b.triggers[] | select(.id == $id)) | .caller_code == true)
           then {id, state: "unverifiable"} else . end)
+      # A plan record names the top-level blocks of a resource alone, so it never shows that a dynamic
+      # block inside another block made one: no plan covers a trigger on it.
+      | .triggers |= map(.id as $id | first($b.triggers[] | select(.id == $id)) as $t
+        | if .state == "covered" and ($t.levels | index("L4") != null) and ($t.attribute // "" | contains(".dynamic."))
+          then {id, state: "unverifiable"} + with_entries(select(.key == "changes")) else . end)
       | .triggers |= map(.id as $id | (first($b.triggers[] | select(.id == $id)) | .file) as $f
         | if .state == "unverifiable" and ($w[$f] // "" | IN("derived", "copied"))
           then {id, state: "inert", wrapper: $w[$f]} else . end)) as $e
