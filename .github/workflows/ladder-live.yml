@@ -14,6 +14,7 @@ on:
       - tests/ladder-pass-test.sh
       - .github/workflows/ladder-live.yml
   push:
+    branches: [master]
     paths:
       - .agents/skills/terraform-module-pr-review/references/ladder-*
       - .agents/skills/terraform-module-pr-review/references/ladder-templates/**
