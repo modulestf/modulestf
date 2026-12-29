@@ -1,3 +1,13 @@
+## [0.22.8](https://github.com/modulestf/modulestf/compare/v0.22.6...v0.22.8) (2026-12-29)
+
+
+### Bug Fixes
+
+* **pr-fix:** Refuse head code after a host write, validate bumped examples ([#347](https://github.com/modulestf/modulestf/issues/347)) ([9071e9b](https://github.com/modulestf/modulestf/commit/9071e9b133efb66883815faa00f9cceacb972e5f))
+* **review:** State inert files in the behaviour record ([#345](https://github.com/modulestf/modulestf/issues/345)) ([7388c58](https://github.com/modulestf/modulestf/commit/7388c58988cb9f6ba58c67aac0c8c117f1f82722))
+
+
+
 ## [0.22.7](https://github.com/modulestf/modulestf/compare/v0.22.6...v0.22.7) (2026-12-29)
 
 
