@@ -1,3 +1,12 @@
+## [0.22.4](https://github.com/modulestf/modulestf/compare/v0.22.3...v0.22.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* **review:** Do not count a dynamic block that generates nothing as planned ([#346](https://github.com/modulestf/modulestf/issues/346)) ([95034ca](https://github.com/modulestf/modulestf/commit/95034ca912d3acde629be94727e1ca3d76cd70fc))
+
+
+
 ## [0.22.3](https://github.com/modulestf/modulestf/compare/v0.22.2...v0.22.3) (2026-12-29)
 
 
