@@ -76,7 +76,7 @@ open_run() {
   trap on_int INT TERM
   trap delete_xtree EXIT
   [ "$CMD" = cleanup ] || trust_check
-  case "$CMD" in round | verify | apply | commit | generate) no_host_write ;; esac
+  case "$CMD" in round | verify | apply | commit | compare | generate) no_host_write ;; esac
 }
 
 # No round, verification or commit of this script after a host write (write-path.md, Host Writes). host_write records the push, the
@@ -257,7 +257,9 @@ cmd_prepare() {
   [[ "$repo" =~ $repo_re ]] || die "--repo must be owner/name"
   [[ "$pr" =~ ^[1-9][0-9]{0,9}$ ]] || die "--pr must be a pull request number"
   [ -z "$mp" ] || [[ "$mp" =~ ^[a-z0-9-]{1,64}$ ]] || die "--module-profile must be a shipped profile id"
-  ROOT="$(cd "${TMPDIR:-/tmp}" && pwd -P)" || die "no temporary directory"
+  ROOT="$(cd "${TMPDIR:-/tmp}" && pwd -P && printf x)" || die "no temporary directory"
+  ROOT="${ROOT%?x}" # a line break at the end of the path is kept
+  [[ "$ROOT" != *$'\n'* ]] || die "the temporary directory's path holds a line break"
   RUN="$(mktemp -d "$ROOT/pr-fix.XXXXXX")" || die "no run directory"
   trap 'rc=$?; [ "$rc" = 0 ] || delete_run; exit "$rc"' EXIT
   trap 'exit 130' INT TERM
@@ -1108,8 +1110,34 @@ vcommit() { # verification repository, message: commit its whole tree with a thr
     GDIR="$1" G rev-parse HEAD
 }
 
+# The reason a review run of this pull request holds the AWS profile or review role on disk, or why
+# that cannot be told; nothing when none does (write-path.md, Plan Inputs). Directories of another
+# user are not read.
+plan_inputs_left() {
+  local d dirs rc try
+  dirs="$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -name 'pr-review.??????' 2> /dev/null)" ||
+    { echo "the temporary directory $ROOT cannot be listed, so a review run that holds the AWS profile and review role cannot be ruled out: make it readable for this user"; return; }
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ -e "$d/state/args.json" ] || continue
+    for try in 1 2; do # a file prepare is still writing reads on the second try
+      jq -e --slurpfile s "$RUN/state.json" '((.profile // "") != "" or (.role_arn // "") != "") and (.pr == $s[0].number)
+        and ((.repo // "" | ascii_downcase) == ($s[0].repo | ascii_downcase))' "$d/state/args.json" > /dev/null 2>&1; rc=$?
+      [ "$rc" -gt 1 ] && [ "$try" = 1 ] || break
+      sleep 1
+    done
+    case "$rc" in
+      0) echo "the review run ${d##*/} under the temporary directory $ROOT holds the AWS profile and review role: when that review is finished, run review-run.sh cleanup on it"; return ;;
+      1) ;;
+      *) [ -e "$d/state/args.json" ] || continue # cleaned up while it was read
+        echo "the arguments of the review run ${d##*/} under the temporary directory $ROOT cannot be read, so it may hold the AWS profile and review role: when that review is finished, run review-run.sh cleanup on it"; return ;;
+    esac
+  done <<< "$dirs"
+}
+
 cmd_verify() {
   round_arg "$@"
+  local left; left="$(plan_inputs_left)"
+  [ -z "$left" ] || fail "$left; then verify again; nothing ran"
   [ -f "$PRR/verify-pass.sh" ] || fail "pr-review's verify-pass.sh is not beside this skill"
   local mb c v vr lb
   mb="$(jq -r '.sha // ""' "$RUN/merge-base.json")"; [[ "$mb" =~ $sha_re ]] || fail "no merge base"
@@ -1139,6 +1167,9 @@ cmd_verify() {
   [ "$rc" != 0 ] || cp -- "$v/verify.json" "$RD/verify.json" || rc=1
   delete_vtree
   [ "$(trust_lines)" = "$before" ] || abort "a trust file changed during verification"
+  # A review that started after the first look overlapped the providers: nothing of this run is pushed.
+  left="$(plan_inputs_left)"
+  [ -z "$left" ] || abort "$left; providers of the head ran meanwhile, so this run ends"
   [ "$rc" = 0 ] || fail "verify-pass.sh failed (rounds/$ROUND/verify.out)"
   printf '%s\n' "$c" > "$RD/verified.txt"
   jq -r '"verify: " + ([.dirs[] | if .reason != "verified" then .reason
@@ -1432,10 +1463,11 @@ cmd_gate() {
     # with no comment to answer, or whose item's latest decision is no-request, is left out and named.
     local dd='[]'
     for k in 1 2 3; do [ ! -f "$RUN/rounds/$k/dispositions.json" ] || dd="$(jq -c --argjson d "$dd" '$d + .' "$RUN/rounds/$k/dispositions.json")"; done
-    J -s --slurpfile s "$RUN/state.json" --argjson d "$dd" 'include "fix-run"; ([$d[] | {(.item | tostring): .decision}] | add // {}) as $dec
+    J -s --slurpfile s "$RUN/state.json" --slurpfile it "$RUN/items.json" --argjson d "$dd" 'include "fix-run"; ([$d[] | {(.item | tostring): .decision}] | add // {}) as $dec
+      | [$it[0][] | select(.role == "bot" and .source != "finding") | .id] as $bots
       | [.[][]?] | reduce .[] as $r ({}; .[$r.item | tostring] = $r)
       | [.[] | (.item | tostring) as $i | .endpoint = ($s[0] | reply_endpoint($i))
-         | .out = (if .endpoint == null then "no comment to answer" elif $dec[$i] == "no-request" then "no-request" else null end)]' "${rs[@]}" > "$RUN/drafts.tmp" ||
+         | .out = (if .endpoint == null then "no comment to answer" elif $dec[$i] == "no-request" and ($i | IN($bots[])) then "no-request" else null end)]' "${rs[@]}" > "$RUN/drafts.tmp" ||
       fail "the reply drafts are not JSON lists"
     jq -r '[.[] | select(.out) | (.item | tostring | if test("^[A-Za-z0-9._-]{1,32}$") then . else "an unnamed item" end) + " (\(.out))"]
       | select(length > 0) | "reply drafts left out: \(.[0:10] | join(", "))" + (if length > 10 then " and \(length - 10) more" else "" end)' "$RUN/drafts.tmp"
@@ -1488,6 +1520,8 @@ cmd_gate() {
   [ ! -f "$OUT/replies.json" ] || echo "replies sha256: $(shasum -a 256 < "$OUT/replies.json" | cut -d' ' -f1)"
   [ ! -f "$OUT/replies.json" ] || jq -r --arg f "$OUT/replies.json" '(.[0:10][] | "reply: \(.item) to \(.endpoint)"), (select(length > 10) | "reply: \(length - 10) more in \($f)")' "$OUT/replies.json"
   [ ! -f "$OUT/replies.json" ] || jq -r 'select(.pr.locked == true) | "locked: yes (\(.pr.active_lock_reason // "none")); unlock first, a separate action before the replies: gh api -X DELETE repos/\(.repo)/issues/\(.number)/lock; without it each reply fails with 422 Issue is locked; the unlock needs write access and is a visible change on the repository"' "$RUN/state.json"
+  if [ "$last" = 0 ]; then echo "plan: this commit has not been planned; only the review of the new head after the push plans it, when the user named the AWS profile and review role"
+  else echo "plan: the fix has not been planned; only the review of Step 12 plans it, if you ask for it and named the AWS profile and review role"; fi
   echo "patch: $OUT/fix.patch"
 }
 
@@ -1610,7 +1644,7 @@ cmd_checks() {
     --slurpfile v "$vf" 'include "fix-run"; include "stage-contract";
     ({ok: $ok, runs: ($r[0] // []), statuses: ($s[0] // []), pinned_total: $st[0].checks_pinned.total} | checks_class) as $c |
     "checks: \($c.class), \($c.reason)",
-    (if $c.class == "passing" and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing"
+    (if $c.class == "passing" and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; the pushed head is planned only when the review of Step 12 ran with the AWS profile and review role"
      else "not finished: verdict \($v[0].verdict), checks \($c.class)" end)'
 }
 
