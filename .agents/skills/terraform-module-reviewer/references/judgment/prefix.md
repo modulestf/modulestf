@@ -598,7 +598,8 @@ The Confirm when part of each `candidate` rule's section in `references/engine/`
 
 - The path is profile-owned, as Profile-owned files lists, and no file rule earlier in the profile's precedence order fires on it.
 - The change adds the path, or adds or removes a job, step, key or plugin in it, as that section reads.
-- An added file under the workflow directory counts only when it is not one of the profile's workflows. Adding one of them is no `scope.profile-file`; `profile.template-drift` compares its content.
+- An added file under the workflow directory counts only when it is not one of the profile's workflows; `profile.template-drift` compares those.
+- A step is renamed, not removed, only as that section says.
 - A `rev:` or `@` version pin alone is not an addition.
 
 ### Confirm when: `scope.pre-commit-hook`
