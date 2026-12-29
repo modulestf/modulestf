@@ -1142,6 +1142,18 @@ for sh in bash zsh; do
   perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file /GIT_ALLOW_PROTOCOL=https:ssh:file /' "$PP" > "$TMP/pph/plan-pass.sh"
   overssh "$TMP/pph/plan-pass.sh"
   check "$sh: the mutation that allows ssh is caught" "$([ -e "$TMP/planted/ssh" ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  # An exported CDPATH makes cd print the directory it takes: the objects path stays one line.
+  cdp() { # script -> 0 when a shallow clone fetched the base with CDPATH exported
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
+    pout="$(CDPATH=. PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" plan "$Rh" demo --role-arn "$ROLE" --base "$BASE" examples/err 2>&1)"
+    [ "$(has "$pout" 'base: reproduces at base')" = 0 ]
+  }
+  cdp "$PP"; check "$sh: an exported CDPATH does not reach the objects path" $?
+  if [ "$sh" = bash ]; then # zsh tries the current directory first and prints nothing
+    perl -0pe 's/CDPATH= cd "\$\(/cd "\$(/' "$PP" > "$TMP/pph/plan-pass.sh"
+    cdp "$TMP/pph/plan-pass.sh"
+    check "$sh: the mutation that lets CDPATH reach it is caught" "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/pph/plan-pass.sh"; echo $?)"
+  fi
   # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
   relrun() { # script -> 0 when a shallow clone with a relative origin fetched the base
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; run g0 "$Rh" > /dev/null
@@ -1554,6 +1566,19 @@ for sh in bash zsh; do
     grep -qx 'mixed edited show' "$TMP/pd.log"
   }
   replaced "$PP"; check "$sh: plan diff: a replace ref of the clone does not reach the comparison of trees" $?
+  # Provider code moved the clone's HEAD: the plan diff reads the pinned head.
+  pinned() { # script -> 0 when the edited example was still compared in the mixed tree
+    R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"; : > "$TMP/pd.log"
+    PATH="$TMP/pdbin:/usr/bin:/bin" "$sh" "$PP" g0 "$R" > /dev/null
+    git -C "$R/clone" update-ref HEAD "$PDBASE"
+    PATH="$TMP/pdbin:/usr/bin:/bin" "$sh" "$1" plan "$R" demo --role-arn "$ROLE" --head "$(git -C "$pdu" rev-parse HEAD)" --base "$PDBASE" --diff-dir . examples/edited > /dev/null 2>&1
+    grep -qx 'mixed edited show' "$TMP/pd.log"
+  }
+  pinned "$PP"; check "$sh: plan diff: a moved HEAD of the clone does not reach the comparison" $?
+  rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
+  perl -0pe 's/--head\) HEADSHA=\$\{2:-\}; shift 2/--head) shift 2/' "$PP" > "$TMP/ppd/plan-pass.sh"
+  pinned "$TMP/ppd/plan-pass.sh"
+  check "$sh: plan diff: the mutation that ignores the pinned head is caught" "$([ $? != 0 ] && ! cmp -s "$PP" "$TMP/ppd/plan-pass.sh"; echo $?)"
   rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
   perl -0pe 's/ GIT_NO_REPLACE_OBJECTS=1 \\\n/ \\\n/' "$PP" > "$TMP/ppd/plan-pass.sh"
   replaced "$TMP/ppd/plan-pass.sh"
@@ -1910,7 +1935,7 @@ pdtwo() { # script copy -> the diff phase's line for two edited examples, one pr
 pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"y"}'
 check "runner phases: two edited examples are both compared in the mixed tree" \
   "$([ "$(pdtwo "$TMP/pp-runner.sh")" = "$(printf 'plan-diff: equal\nplan-diff: equal')" ]; echo $?)"
-nocont "$PP" | perl -0pe 's/read-tree "\$MIXHEAD"/read-tree ""/' > "$TMP/pp-runner-m.sh"
+nocont "$PP" | perl -0pe 's/read-tree "\$HEADSHA"/read-tree ""/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that reads no head for the second example is caught" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdtwo "$TMP/pp-runner-m.sh" | sed -n 2p)" != 'plan-diff: equal' ]; echo $?)"
 # A diff-init that left no decision is no evidence, and a merge base that is not a full SHA is

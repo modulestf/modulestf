@@ -945,7 +945,7 @@ base_git() { # directory, git arguments
 base_ready() { # the merge base worktree for a re-run, added once; a fetch or add the budget stops fails
   [ -z "$BASEFAIL" ] || return 1
   [ -d "$BTREE" ] && return 0
-  objs="$(cd "$DIR" && cd "$(git rev-parse --git-path objects)" && pwd -P)" || { BASEFAIL=1; return 1; }
+  objs="$(cd "$DIR" && CDPATH= cd "$(git rev-parse --git-path objects)" && pwd -P)" || { BASEFAIL=1; return 1; }
   if ! git -C "$DIR" cat-file -e "${BASESHA}^{commit}" 2> /dev/null; then
     # into the clone's object store, with no transport setting of the clone's config; the origin
     # URL is the clone's, so https or a local path only, and a relative one is the clone's

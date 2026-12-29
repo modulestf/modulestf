@@ -575,11 +575,12 @@ fi
 
 PROFILE=${3:-}
 shift 3 2>/dev/null || { echo "plan pass not run: arguments missing"; exit 0; }
-BASESHA=; GMODE=laptop; PHASE=; INDEX=; BUDGET=; ROLE_ARN=; DIFFDIRS=
+BASESHA=; GMODE=laptop; PHASE=; INDEX=; BUDGET=; ROLE_ARN=; DIFFDIRS=; HEADSHA=
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 while :; do
   case "${1:-}" in
     --base) BASESHA=${2:-}; shift 2 2>/dev/null || shift ;;
+    --head) HEADSHA=${2:-}; shift 2 2>/dev/null || shift ;;
     --role-arn) ROLE_ARN=${2:-}; shift 2 2>/dev/null || shift ;;
     --mode) GMODE=${2:-}; shift 2 2>/dev/null || shift ;;
     --phase) PHASE=${2:-}; shift 2 2>/dev/null || shift ;;
@@ -1133,14 +1134,12 @@ pd_compare() {
 # mixed_ready <example>: the head tree with this example directory as at the merge base, in
 # <run-dir>/mixed, a tree of the clone's head with a .git of its own, and its G0 result in g0-mixed.txt.
 mixed_ready() {
-  # read in every call: runner mode runs each diff-init in a process of its own
-  MIXHEAD="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}')" || return 1
   if [ -d "$RUN/mixed" ]; then
     # its .git made anew: a plan there ran provider code since
-    own_tree "$RUN/mixed" && tree_git "$RUN/mixed" read-tree "$MIXHEAD" > /dev/null 2>&1 || return 1
+    own_tree "$RUN/mixed" && tree_git "$RUN/mixed" read-tree "$HEADSHA" > /dev/null 2>&1 || return 1
   else
     own_tree "$RUN/mixed" &&
-      tree_git "$RUN/mixed" checkout -q --detach "$MIXHEAD" > /dev/null 2>&1 || { rm -rf -- "$RUN/mixed"; return 1; }
+      tree_git "$RUN/mixed" checkout -q --detach "$HEADSHA" > /dev/null 2>&1 || { rm -rf -- "$RUN/mixed"; return 1; }
   fi
   tree_git "$RUN/mixed" rm -r -q -f --ignore-unmatch -- "$1" > /dev/null 2>&1 &&
     tree_git "$RUN/mixed" checkout -q "$BASESHA" -- "$1" > /dev/null 2>&1 || return 1
@@ -1148,7 +1147,7 @@ mixed_ready() {
 }
 # example_changed <example>: the change touches the example directory, or the question fails.
 example_changed() {
-  ! tree_git "$DIR" diff --quiet --no-ext-diff --no-textconv "$BASESHA" HEAD -- "$1" > /dev/null 2>&1
+  ! tree_git "$DIR" diff --quiet --no-ext-diff --no-textconv "$BASESHA" "$HEADSHA" -- "$1" > /dev/null 2>&1
 }
 # The plan diff directories (--diff-dir), one per line; reaches <example> <addresses file>: a
 # local module call of the example's root module resolves to one, outside the example's own
@@ -1397,7 +1396,11 @@ tree_git() { # directory, git arguments
     GIT_GRAFT_FILE=/dev/null git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -c advice.graftFileDeprecated=false "${@:2}"
 }
-clone_objects() { (cd "$DIR" && cd "$(tree_git . rev-parse --git-path objects)" && pwd -P); }
+# The head the plan diff reads: the caller's pin, which provider code cannot move as it can the
+# clone's HEAD, else that HEAD as this process found it (runner mode: a fresh copy of the clone).
+[ -n "$HEADSHA" ] || HEADSHA="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}' 2> /dev/null)"
+printf '%s\n' "$HEADSHA" | grep -Eqx '[0-9a-f]{40}' || HEADSHA=no-head # every git call on it fails
+clone_objects() { (cd "$DIR" && CDPATH= cd "$(tree_git . rev-parse --git-path objects)" && pwd -P); }
 own_tree() { # directory: a new .git there that borrows the clone's objects, with no config of the clone's
   [ ! -L "$1" ] && rm -rf -- "$1/.git" && git init -q --template= "$1" &&
     clone_objects > "$1/.git/objects/info/alternates"

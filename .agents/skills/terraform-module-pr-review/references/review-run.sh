@@ -196,7 +196,7 @@ ready() {
 # prepare's fetch and checkout only, before any provider code has run: they use the user's git
 # configuration, for credentials. Every later read goes through git_in.
 fetch_git() { # directory, git arguments
-  GIT_LFS_SKIP_SMUDGE=1 git -C "$1" -c core.hooksPath=/dev/null \
+  GIT_LFS_SKIP_SMUDGE=1 git -C "$1" -c core.hooksPath=/dev/null -c core.autocrlf=false \
     -c filter.lfs.smudge=cat -c filter.lfs.process= \
     -c filter.lfs.required=false "${@:2}"
 }
@@ -901,7 +901,7 @@ cmd_plan() {
         > "$RUN/state/plan.out" 2> "$RUN/state/plan.err" || rc=$?
       [ -f "$RUN/plan-record/plan-pass.txt" ] && src=(--plan "$RUN/plan-record/plan-pass.txt" --addresses "$RUN/plan-record")
     elif [ "${#dirs[@]}" -gt 0 ]; then
-      bash "$HERE/plan-pass.sh" plan "$RUN" "$profile" --role-arn "$role" --mode laptop ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} \
+      bash "$HERE/plan-pass.sh" plan "$RUN" "$profile" --role-arn "$role" --mode laptop --head "$HEAD_SHA" ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} \
         "${dirs[@]}" > "$RUN/plan-out.txt" 2> "$RUN/state/plan.err" || rc=$?
       # A record is usable when the pass printed its mode line or a plan line for an example.
       if grep -qE '^(plan pass mode:|plan:)' "$RUN/plan-out.txt"; then

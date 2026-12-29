@@ -620,6 +620,18 @@ for sh in bash zsh; do
   perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file /GIT_ALLOW_PROTOCOL=https:ssh:file /' "$VP" > "$TMP/vph/verify-pass.sh"
   overssh "$TMP/vph/verify-pass.sh"
   check "$sh: the mutation that allows ssh is caught" "$([ -e "$TMP/planted/ssh" ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  # An exported CDPATH makes cd print the directory it takes: the objects path stays one line.
+  cdp() { # script -> 0 when a shallow clone fetched the base with CDPATH exported
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+    CDPATH=. EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result"')")" = 0 ]
+  }
+  cdp "$VP"; check "$sh: an exported CDPATH does not reach the objects path" $?
+  if [ "$sh" = bash ]; then # zsh tries the current directory first and prints nothing
+    perl -0pe 's/CDPATH= cd "\$\(/cd "\$(/' "$VP" > "$TMP/vph/verify-pass.sh"
+    cdp "$TMP/vph/verify-pass.sh"
+    check "$sh: the mutation that lets CDPATH reach it is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  fi
   # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
   relative() { # script -> 0 when a shallow clone with a relative origin fetched the base
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
