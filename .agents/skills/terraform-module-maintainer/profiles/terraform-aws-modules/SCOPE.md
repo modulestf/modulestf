@@ -115,6 +115,25 @@ class.
   its `name`, or by its `uses:` or `run:` when it has no name.
   The version after `@`, and other version pins such as a tool version, are not read:
   templates lag the family, and a pin moved ahead of its template is current, not new.
+- A base step the head lacks is renamed, not removed, only in `pre-commit.yml` and only when all
+  of these hold. The head's job of the same id has the step `Delete unnecessary files`, and the
+  base's job has no step of that name. The missing step, and every other step of its name in the
+  base's job, is this whole step, line for line, with no other key or line:
+
+  ```yaml
+  - name: Delete huge unnecessary tools folder
+    run: |
+      rm -rf /opt/hostedtoolcache/CodeQL
+      rm -rf /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk
+      rm -rf /opt/hostedtoolcache/Ruby
+      rm -rf /opt/hostedtoolcache/go
+  ```
+
+  The head's whole file equals its template line for line. Only version numbers may differ: the
+  one after `@` in a `uses:`, and the values of `TERRAFORM_DOCS_VERSION`, `TFLINT_VERSION` and
+  `HCLEDIT_VERSION` in `env`. Only two lines may be missing, both together and only when the
+  base's file has neither: `HCLEDIT_VERSION` in `env`, and `hcledit-version` in the last step of
+  `preCommitMaxVersion`.
 - In `.releaserc.json`, a top-level key or a plugin that neither the base file nor the
   template has fails, and so does removing a top-level key or a plugin the base has. A
   plugin is identified by its name: the string, or the first element of a

@@ -348,6 +348,23 @@ references/check-c-structure.md|A page that only recommends it, or shows it in a
 references/check-c-structure.md|gated on the branch that reads the caller's list
 references/judgment/prefix.md|- A new block beside its siblings, or a new list index:
 references/run/check-c.md|`structure.prerequisite-condition-unmet` | The change adds a resource block. |
+references/engine/check-f-scope.md|A step is renamed, not removed, only as that section says.
+references/judgment/prefix.md|A step is renamed, not removed, only as that section says.
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|- A base step the head lacks is renamed, not removed, only in `pre-commit.yml` and only when all
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|of these hold. The head's job of the same id has the step `Delete unnecessary files`, and the
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|base's job has no step of that name. The missing step, and every other step of its name in the
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|base's job, is this whole step, line for line, with no other key or line:
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|- name: Delete huge unnecessary tools folder
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|rm -rf /opt/hostedtoolcache/CodeQL
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|rm -rf /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|rm -rf /opt/hostedtoolcache/Ruby
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|rm -rf /opt/hostedtoolcache/go
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|The head's whole file equals its template line for line. Only version numbers may differ: the
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|one after `@` in a `uses:`, and the values of `TERRAFORM_DOCS_VERSION`, `TFLINT_VERSION` and
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|`HCLEDIT_VERSION` in `env`. Only two lines may be missing, both together and only when the
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|base's file has neither: `HCLEDIT_VERSION` in `env`, and `hcledit-version` in the last step of
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|`preCommitMaxVersion`.
+../terraform-module-maintainer/profiles/terraform-aws-modules/review-guide.md|In `pre-commit.yml`, `Delete huge unnecessary tools folder` renamed to `Delete unnecessary files` in the same job is no removal only when the base's job has no step of the new name, the missing step, and every other step of its name there, is only a `run:` of the four lines `rm -rf /opt/hostedtoolcache/` followed by `CodeQL`, `Java_Temurin-Hotspot_jdk`, `Ruby` and `go`, in that order, and the whole file equals the family's template; there only the version numbers after `@` and of `TERRAFORM_DOCS_VERSION`, `TFLINT_VERSION` and `HCLEDIT_VERSION` in `env` may differ, and only the `HCLEDIT_VERSION` line and the `hcledit-version` input of the last step of `preCommitMaxVersion` may be missing, both together and only when the base's file has neither. Report such a rename and say the template was not checked. Any other renamed step is a removed one.
 GUARDS
 }
 
@@ -647,6 +664,23 @@ calibration guard 109 dropped~calibration guard~references/check-g-behaviour.md~
 calibration guard 110 dropped~calibration guard~references/check-g-behaviour.md~s#No argument of a resource, data source or module call changes its value\.#dropped#g
 calibration guard 111 dropped~calibration guard~references/check-g-behaviour.md~s#and it is known at plan for every input for which the base value was#dropped#g
 calibration guard 112 dropped~calibration guard~references/check-g-behaviour.md~s#An output that was right at the base and changes takes no part of this band\.#dropped#g
+calibration guard 113 dropped~calibration guard~references/engine/check-f-scope.md~s#A step is renamed, not removed, only as that section says\.#dropped#g
+calibration guard 114 dropped~calibration guard~references/judgment/prefix.md~s#A step is renamed, not removed, only as that section says\.#dropped#g
+calibration guard 115 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#- A base step the head lacks is renamed, not removed, only in `pre-commit\.yml` and only when all#dropped#g
+calibration guard 116 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#of these hold\. The head's job of the same id has the step `Delete unnecessary files`, and the#dropped#g
+calibration guard 117 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#base's job has no step of that name\. The missing step, and every other step of its name in the#dropped#g
+calibration guard 118 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#base's job, is this whole step, line for line, with no other key or line:#dropped#g
+calibration guard 119 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#- name: Delete huge unnecessary tools folder#dropped#g
+calibration guard 120 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#rm -rf /opt/hostedtoolcache/CodeQL#dropped#g
+calibration guard 121 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#rm -rf /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk#dropped#g
+calibration guard 122 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#rm -rf /opt/hostedtoolcache/Ruby#dropped#g
+calibration guard 123 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#rm -rf /opt/hostedtoolcache/go#dropped#g
+calibration guard 124 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#The head's whole file equals its template line for line\. Only version numbers may differ: the#dropped#g
+calibration guard 125 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#one after `@` in a `uses:`, and the values of `TERRAFORM_DOCS_VERSION`, `TFLINT_VERSION` and#dropped#g
+calibration guard 126 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#`HCLEDIT_VERSION` in `env`\. Only two lines may be missing, both together and only when the#dropped#g
+calibration guard 127 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#base's file has neither: `HCLEDIT_VERSION` in `env`, and `hcledit-version` in the last step of#dropped#g
+calibration guard 128 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#`preCommitMaxVersion`\.#dropped#g
+calibration guard 129 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/review-guide.md~s#In `pre-commit\.yml`, `Delete huge unnecessary tools folder` renamed to `Delete unnecessary files` in the same job is no removal only when the base's job has no step of the new name, the missing step, and every other step of its name there, is only a `run:` of the four lines `rm -rf /opt/hostedtoolcache/` followed by `CodeQL`, `Java_Temurin-Hotspot_jdk`, `Ruby` and `go`, in that order, and the whole file equals the family's template; there only the version numbers after `@` and of `TERRAFORM_DOCS_VERSION`, `TFLINT_VERSION` and `HCLEDIT_VERSION` in `env` may differ, and only the `HCLEDIT_VERSION` line and the `hcledit-version` input of the last step of `preCommitMaxVersion` may be missing, both together and only when the base's file has neither\. Report such a rename and say the template was not checked\. Any other renamed step is a removed one\.#dropped#g
 EOF
 
 echo

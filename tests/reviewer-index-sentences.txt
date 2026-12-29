@@ -837,3 +837,7 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	The output keeps its name and type, and its value for every other input, and it is known at plan for every input for which the base value was.
 +	references/check-g-behaviour.md	With `complete` and a digest on the trigger line, its `explains` lists the cases where the value differs.
 -	references/check-g-behaviour.md	|
+-	references/engine/check-f-scope.md	- An added file under the workflow directory counts only when it is not one of the profile's workflows.
+-	references/engine/check-f-scope.md	Adding one of them is no `scope.profile-file`; `profile.template-drift` compares its content.
++	references/engine/check-f-scope.md	- An added file under the workflow directory counts only when it is not one of the profile's workflows; `profile.template-drift` compares those.
++	references/engine/check-f-scope.md	- A step is renamed, not removed, only as that section says.
