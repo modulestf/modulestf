@@ -9,6 +9,8 @@
 
 `index.json` holds enumerated values and checked paths only: the head, base and merge base SHAs, the prefix, the depth with its reasons and the checks and examples out of scope, the four signals with whether the check runs file was accepted, the pull request state flags, the counts of files, changed files, checks that could not run, unresolved threads, examples and files over the [review budget](#review-budget), the behaviour status and the plan pass mode. No title, body, comment, branch name or login is in it; those stay in the records' untrusted block. The model reads it, and `prepare` prints its summary and the next commands.
 
+Each command finds `mtf-facts` on its own `PATH` anew, so a `PATH` set to choose a release is set for every command of the run.
+
 ## Refusals
 
 `prepare` refuses with one fixed reason, writes `index.json` as `{"format": 1, "status": "refused", "reason": <reason>}`, prints the reason and exits 1. The reasons:

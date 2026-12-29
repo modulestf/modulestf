@@ -686,7 +686,10 @@ cmd_prepare() {
   [ "$triage" = true ] || facts_totals
   local login_shown="${login:-none}"
   echo "RUN=$RUN"
-  echo "identity: $login_shown, posting $posting$( [ "$render_only" = false ] || echo ", render-only")"
+  # A render-only run posts nothing, so it never reads as "posting enabled".
+  local note="posting $posting"
+  if [ "$render_only" = true ]; then note=render-only; [ "$posting" = enabled ] || note="posting disabled, render-only"; fi
+  echo "identity: $login_shown, $note"
   summary_lines
   [ ! -f "$RUN/earlier.json" ] || jq -r '"earlier review: changes requested on \(.commit_id[:12]), record \(.record)"
     + (if .record == "ok" then ", \(.findings | length) blocking findings for the reviewer to judge" else ", the block stands" end)' "$RUN/earlier.json"
@@ -784,7 +787,7 @@ cmd_schema() {
   SCHEMA_DEPTH="$RUN/depth.json" SCHEMA_HEAD="$HEAD_SHA" SCHEMA_MERGE_BASE="$mbs" SCHEMA_INPUTS="$ins" SCHEMA_ROOT="$PREFIX" \
     bash "$HERE/schema-pass.sh" "$RUN/facts" "$RUN/schema-work" "$RUN/schema-handoff" > "$RUN/state/schema.out" 2>&1
   rc=$?
-  line="$(grep -v '^schema pass: source ' "$RUN/state/schema.out" | tail -n 1)"
+  line="$(grep -v -e '^schema pass: source ' -e '^schema pass reason: ' "$RUN/state/schema.out" | tail -n 1)"
   if [ "$rc" = 0 ] && [ -d "$RUN/facts" ]; then
     # The provenance lines of schema-pass.md, Focused Mode, each checked against its grammar
     # before it is copied into the verification record; one that does not match fails the step.
@@ -798,6 +801,8 @@ cmd_schema() {
       note schema ok
       grep -m 1 -E '^schema pass: (handoff written|no handoff)' "$RUN/state/schema.out" | sed 's/^schema pass: /schema: /'
       echo "schema: ${line:0:200}"
+      # Every reason with its count: one line of them would hide the others.
+      grep -E '^schema pass reason: [a-z_]{1,40} [0-9]{1,6}$' "$RUN/state/schema.out" | sed 's/^schema pass reason: /schema: reason /'
       echo "schema: $(grep -c . "$RUN/state/schema-sources.txt") source lines recorded"
       sed 's/^schema pass: /schema: /' "$RUN/state/schema-lnm.txt"
       return 0
@@ -1602,7 +1607,7 @@ cmd_render() {
     select($h[0].state.self_authored and .proposed_event != "COMMENT" and ($a[0].render_only | not) and $a[0].posting == "enabled")
     | "clamp: own pull request, propose COMMENT in place of \(.proposed_event)"' "$out/result.json"
   echo "body: $out/comment.md"
-  jq -r '"identity: \(.login | if . == "" then "none" else . end), posting \(.posting)" + (if .render_only then ", render-only" else "" end)' "$RUN/state/args.json"
+  jq -r '"identity: \(.login | if . == "" then "none" else . end), " + (if .render_only | not then "posting \(.posting)" elif .posting == "enabled" then "render-only" else "posting \(.posting), render-only" end)' "$RUN/state/args.json"
   write_plan "$out"
   [ ! -f "$out/plan.json" ] || write_carried "$out" "$r/run-file.json"
 }
