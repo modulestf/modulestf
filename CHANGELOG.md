@@ -1,3 +1,12 @@
+## [0.22.6](https://github.com/modulestf/modulestf/compare/v0.22.5...v0.22.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* **merge:** Accept the plan inputs and clean up both runs ([#355](https://github.com/modulestf/modulestf/issues/355)) ([6d40b79](https://github.com/modulestf/modulestf/commit/6d40b799b17915d62fefdd12bc294c09581d5833))
+
+
+
 ## [0.22.5](https://github.com/modulestf/modulestf/compare/v0.22.4...v0.22.5) (2026-12-29)
 
 
