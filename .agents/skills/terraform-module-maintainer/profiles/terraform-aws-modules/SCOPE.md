@@ -115,13 +115,11 @@ class.
   its `name`, or by its `uses:` or `run:` when it has no name.
   The version after `@`, and other version pins such as a tool version, are not read:
   templates lag the family, and a pin moved ahead of its template is current, not new.
-- A base step the head lacks is renamed, not removed, only when all of these hold. The
-  template's job with the same id has no step of the base step's name. The head's job has a
-  step that the base's job lacks, and both its name and its body, version pins left out, are
-  those of a step in the template's job. That step still does what the base step did, so a
-  check or a release step is never renamed to a cleanup step. One head step stands for one
-  base step. A step that is gone with no such step in its place, or renamed to any other
-  name or body, is removed.
+- A base step is renamed, not removed, only when its name is on this closed list and the head's
+  job of the same id has the step under its current name: in `pre-commit.yml`,
+  `Delete huge unnecessary tools folder` is now `Delete unnecessary files`. The head's whole
+  file must also equal its template line for line, version pins aside. A template line whose key
+  names a version may be missing only when the base lacks it too.
 - In `.releaserc.json`, a top-level key or a plugin that neither the base file nor the
   template has fails, and so does removing a top-level key or a plugin the base has. A
   plugin is identified by its name: the string, or the first element of a

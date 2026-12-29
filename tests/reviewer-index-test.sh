@@ -348,13 +348,14 @@ references/check-c-structure.md|A page that only recommends it, or shows it in a
 references/check-c-structure.md|gated on the branch that reads the caller's list
 references/judgment/prefix.md|- A new block beside its siblings, or a new list index:
 references/run/check-c.md|`structure.prerequisite-condition-unmet` | The change adds a resource block. |
-../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|template's job with the same id has no step of the base step's name
-../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|step that the base's job lacks, and both its name and its body, version pins left out, are
-../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|That step still does what the base step did
-../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|One head step stands for one
-../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|A step that is gone with no such step in its place, or renamed to any other
 references/engine/check-f-scope.md|A step is renamed, not removed, only as that section says.
 references/judgment/prefix.md|A step is renamed, not removed, only as that section says.
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|- A base step is renamed, not removed, only when its name is on this closed list and the head's
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|job of the same id has the step under its current name: in `pre-commit.yml`,
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|`Delete huge unnecessary tools folder` is now `Delete unnecessary files`. The head's whole
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|file must also equal its template line for line, version pins aside. A template line whose key
+../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md|names a version may be missing only when the base lacks it too.
+../terraform-module-maintainer/profiles/terraform-aws-modules/review-guide.md|In `pre-commit.yml`, `Delete huge unnecessary tools folder` renamed to `Delete unnecessary files` in the same job is no removal when the whole file equals the family's template, version pins aside, with a template line whose key names a version missing only when the base lacks it too; report such a rename and say the template was not checked. Any other renamed step is a removed one.
 GUARDS
 }
 
@@ -654,13 +655,14 @@ calibration guard 109 dropped~calibration guard~references/check-g-behaviour.md~
 calibration guard 110 dropped~calibration guard~references/check-g-behaviour.md~s#No argument of a resource, data source or module call changes its value\.#dropped#g
 calibration guard 111 dropped~calibration guard~references/check-g-behaviour.md~s#and it is known at plan for every input for which the base value was#dropped#g
 calibration guard 112 dropped~calibration guard~references/check-g-behaviour.md~s#An output that was right at the base and changes takes no part of this band\.#dropped#g
-calibration guard 113 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#template's job with the same id has no step of the base step's name#dropped#g
-calibration guard 114 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#step that the base's job lacks, and both its name and its body, version pins left out, are#dropped#g
-calibration guard 115 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#That step still does what the base step did#dropped#g
-calibration guard 116 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#One head step stands for one#dropped#g
-calibration guard 117 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#A step that is gone with no such step in its place, or renamed to any other#dropped#g
-calibration guard 118 dropped~calibration guard~references/engine/check-f-scope.md~s#A step is renamed, not removed, only as that section says\.#dropped#g
-calibration guard 119 dropped~calibration guard~references/judgment/prefix.md~s#A step is renamed, not removed, only as that section says\.#dropped#g
+calibration guard 113 dropped~calibration guard~references/engine/check-f-scope.md~s#A step is renamed, not removed, only as that section says\.#dropped#g
+calibration guard 114 dropped~calibration guard~references/judgment/prefix.md~s#A step is renamed, not removed, only as that section says\.#dropped#g
+calibration guard 115 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#- A base step is renamed, not removed, only when its name is on this closed list and the head's#dropped#g
+calibration guard 116 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#job of the same id has the step under its current name: in `pre-commit\.yml`,#dropped#g
+calibration guard 117 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#`Delete huge unnecessary tools folder` is now `Delete unnecessary files`\. The head's whole#dropped#g
+calibration guard 118 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#file must also equal its template line for line, version pins aside\. A template line whose key#dropped#g
+calibration guard 119 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/SCOPE.md~s#names a version may be missing only when the base lacks it too\.#dropped#g
+calibration guard 120 dropped~calibration guard~../terraform-module-maintainer/profiles/terraform-aws-modules/review-guide.md~s#In `pre-commit\.yml`, `Delete huge unnecessary tools folder` renamed to `Delete unnecessary files` in the same job is no removal when the whole file equals the family's template, version pins aside, with a template line whose key names a version missing only when the base lacks it too; report such a rename and say the template was not checked\. Any other renamed step is a removed one\.#dropped#g
 EOF
 
 echo
