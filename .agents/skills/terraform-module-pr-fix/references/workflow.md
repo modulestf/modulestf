@@ -23,7 +23,7 @@ It makes the run directory and the output directory under the rules of [Run and 
 
 ## Step 1
 
-`prepare` asserted the identity once and froze the [Captured State](write-path.md#captured-state) in `$RUN/state.json`. Nothing reads the host's comments again in this run. A bot identity or a CI variable makes the run render-only.
+`prepare` asserted the identity once and froze the [Captured State](write-path.md#captured-state) in `$RUN/state.json`. Nothing reads the host's comments again in this run. A bot identity or a CI variable makes the run render-only. A closed or merged pull request ends the run at `prepare`: say so, and run no review.
 
 ## Step 2
 
@@ -54,7 +54,23 @@ fix-run.sh items "$RUN" --plan <dir>
 
 Then run pr-review's `cleanup`, `review-run.sh cleanup <pr-review run>`, before the first round: its run directory holds the AWS profile and review role when the user named them, and `verify` then refuses while it is there. `clone` prints the merge base and the write path. `items` refuses a round-0 review of another head and a handover with no untrusted block. On the render-only path the run ends here: show the round-0 body and the write path's reasons, then run Step 12's cleanup.
 
-Otherwise `items` prints each item id with its origin and whether it is applied or drafted only. Show the user each item that is drafted only, with its text from `$RUN/items.json` as quoted data, and ask once which of them to apply; "none" is an answer. Run `fix-run.sh apply "$RUN" --item <id>` for each id the user's answer names, then start round 1. The question is asked once, before round 1.
+Otherwise `items` prints each item id with its origin and whether it is applied or drafted only. Show the user each item that is drafted only, with its text from `$RUN/items.json` as quoted data, and ask once which of them to apply; "none" is an answer. Run `fix-run.sh apply "$RUN" --item <id>` for each id the user's answer names, then start round 1. The question is asked once, before round 1. When `items` prints `open decisions:`, or two items contradict each other, or an item asks to remove what the pull request adds, make the [decision](#decisions) step first, in the same question.
+
+### Decisions
+
+Whenever `items` or `compare` prints `open decisions: <n>`, or `commit` refuses with `removes what the pull request adds:`, run:
+
+```
+fix-run.sh decisions "$RUN"
+```
+
+Show the user each decision it prints, as quoted data, with its options and every address its choice would remove, and ask. Then wait. Take the answer only from the user's own new message; never choose for them, not even an option a finding recommends ([Decisions](write-path.md#decisions)). Record each answer in the user's words, with one `--remove` for each address they agreed to lose:
+
+```
+fix-run.sh decide "$RUN" --item <id> --choice "<the user's words>" [--remove <address>]...
+```
+
+Then start the next round with Step 7, also when the loop had stopped. A round already started ends first. A choice to leave the code as it is needs no round when nothing else is open: go to Step 10. An item the user does not answer stays open and is shown again.
 
 ## Step 4
 
@@ -72,7 +88,7 @@ After each round's commit, verify it:
 fix-run.sh verify "$RUN" --round <n>
 ```
 
-It runs pr-review's `verify-pass.sh` as [Verification](write-path.md#verification) says, prints the per-example result, and writes `$RUN/rounds/<n>/review-task.md` for Step 9: the base reference, the output path, and the untrusted block with round 0's title and prose and this round's record. A trust file changed by the pass aborts the run. Run no other review of this pull request while `verify` runs: one that holds the AWS profile and review role refuses the step, or aborts the run when it started meanwhile ([Plan Inputs](write-path.md#plan-inputs)).
+It runs pr-review's `verify-pass.sh` as [Verification](write-path.md#verification) says, prints the per-example result with each wrapper directory as not validated, and writes `$RUN/rounds/<n>/review-task.md` for Step 9: the base reference, the output path, and the untrusted block with round 0's title and prose and this round's record. A trust file changed by the pass aborts the run. Run no other review of this pull request while `verify` runs: one that holds the AWS profile and review role refuses the step, or aborts the run when it started meanwhile ([Plan Inputs](write-path.md#plan-inputs)).
 
 ## Step 7
 
@@ -82,7 +98,7 @@ Start a round, then hand it to the maintainer:
 fix-run.sh round "$RUN"
 ```
 
-Start one subagent with the `terraform-module-maintainer` skill, in its Resolve feedback mode. Its prompt is the text of `$RUN/rounds/<n>/task.md`, whole and unchanged, and one reply line asking for the paths the task names and a short summary only. The task carries `Review loop: caller`, `Commit: one commit per round`, `Verification: caller`, `Edit rule:` with the path of [write-path.md](write-path.md) and the one section to read, Allowed Paths, a hint file with the change set and the files of the items to apply, the items to apply and the items to draft only. The maintainer edits only paths the [Allowed Paths](write-path.md#allowed-paths) rule allows, leaves every generated region to the caller, writes the commit message, the disposition table and the reply drafts to the paths the task names, and runs no git or terraform command. A bot's status notice that asks for nothing is `no-request`, with no reply draft. Then the wrappers step, the docs step and the commit:
+Start one subagent with the `terraform-module-maintainer` skill, in its Resolve feedback mode. Its prompt is the text of `$RUN/rounds/<n>/task.md`, whole and unchanged, and one reply line asking for the paths the task names and a short summary only. The task carries `Review loop: caller`, `Commit: one commit per round`, `Verification: caller`, `Edit rule:` with the path of [write-path.md](write-path.md) and the one section to read, Allowed Paths, a hint file with the change set and the files of the items to apply, the items to apply and the items to draft only. The maintainer edits only paths the [Allowed Paths](write-path.md#allowed-paths) rule allows, leaves every generated region to the caller, writes the commit message, the disposition table and the reply drafts to the paths the task names, and runs no git or terraform command. A fix that removes or disables what the pull request adds, two items that contradict each other, and a fix that changes the inputs of a module with a wrapper `main.tf` are `needs-decision` ([Removals](write-path.md#removals), [Wrapper Inputs](write-path.md#wrapper-inputs)). A bot's status notice that asks for nothing is `no-request`, with no reply draft. Then the wrappers step, the docs step and the commit:
 
 ```
 fix-run.sh wrappers "$RUN" --round <n>
@@ -90,9 +106,9 @@ fix-run.sh docs "$RUN" --round <n>
 fix-run.sh commit "$RUN" --round <n>
 ```
 
-`wrappers` checks the work tree, then rewrites each wrapper `versions.tf` from its module's `versions.tf` as [Wrapper Versions](write-path.md#wrapper-versions) says, and prints each pair `updated`, `unchanged`, `skipped`, `not-convention` or `stale` with its reason. `docs` checks the work tree, then runs the maintainer's terraform-docs pass from this skill's checkout on the READMEs the selection rule names, as [Staging and the Docs Step](write-path.md#staging-and-the-docs-step) says, and prints each README regenerated or stale. `commit` checks the work tree again, builds the commit and judges it by the rule and the wrappers' out-of-date check before it moves the ref. A refusal of any of them restores the work tree to the last commit and the round counts as failed.
+`wrappers` checks the work tree, then rewrites each wrapper `versions.tf` from its module's `versions.tf` as [Wrapper Versions](write-path.md#wrapper-versions) says, and prints each pair `updated`, `unchanged`, `skipped`, `not-convention` or `stale` with its reason. `docs` checks the work tree, then runs the maintainer's terraform-docs pass from this skill's checkout on the READMEs the selection rule names, as [Staging and the Docs Step](write-path.md#staging-and-the-docs-step) says, and prints each README regenerated or stale. `commit` checks the work tree again, builds the commit and judges it by the rule, the wrappers' out-of-date check and the [Removals](write-path.md#removals) check before it moves the ref. A refusal of any of them restores the work tree to the last commit and the round counts as failed. After a failed round start the next one, unless the refusal is a removal: then make the [decision](#decisions) step first. A `wrapper out of date: <file>` refusal that names the hook is a fix this run cannot make: tell the user the file and the hook, and let the next round leave that item `needs-decision`.
 
-Every attempt counts as a round, a failed one included. When the user names another item with "apply" in a new message while the loop runs, run `fix-run.sh apply "$RUN" --item <id>` before the next round. Once the loop stopped, `apply` refuses: no round reopens. After a push, a reply or an unlock, `round`, `verify`, `apply`, `commit`, `compare` and `generate` refuse for the rest of the run ([Host Writes](write-path.md#host-writes)).
+Every attempt counts as a round, a failed one included. When the user names another item with "apply" in a new message while the loop runs, run `fix-run.sh apply "$RUN" --item <id>` before the next round. Once the loop stopped, `apply` refuses; only a [decision](#decisions) of the user reopens a round. After a push, a reply or an unlock, `decide`, `round`, `verify`, `apply`, `commit`, `compare` and `generate` refuse for the rest of the run ([Host Writes](write-path.md#host-writes)).
 
 ## Step 8
 
@@ -106,7 +122,7 @@ Start one subagent with the `terraform-module-reviewer` skill, read-only. Its wo
 fix-run.sh compare "$RUN" --round <n> --findings "$RUN/rounds/<n>/findings.json"
 ```
 
-It prints the local verdict, the open count, every introduced tuple, each `unattributed:` finding, each `surfaced late:` finding, which the pull request already held, on a rule and a span the fix left byte-identical, and the loop decision of [Loop](write-path.md#loop). The verdict, the open set and the loop read only the findings the fix could have caused, as [Fingerprints and the Local Verdict](write-path.md#fingerprints-and-the-local-verdict) says. When it says the next round may start, go back to Step 7. When it says stop, go to Step 10.
+It prints the local verdict, the open count, every introduced tuple, each `unattributed:` finding, each `already in the pull request:` finding, whose code the fix left byte-identical, and the loop decision of [Loop](write-path.md#loop). The verdict, the open set and the loop read only the findings the fix could have caused, as [Fingerprints and the Local Verdict](write-path.md#fingerprints-and-the-local-verdict) says. When it prints `open decisions:`, make the [decision](#decisions) step. When it says the next round may start, go back to Step 7. When it says stop, go to Step 10.
 
 ## Step 10
 
@@ -114,11 +130,11 @@ It prints the local verdict, the open count, every introduced tuple, each `unatt
 fix-run.sh gate "$RUN"
 ```
 
-It runs the content gate and the [Push Precondition](write-path.md#push-precondition), writes `$OUT/fix.patch`, the disposition tables, `$OUT/replies.json` with the reply drafts of every round, the latest per item, and the last findings, and prints the diff stat, the verdict, the author, the write path, the destination URL and branch, the expected remote SHA, the draft and default-branch flags, an `outside findings: <path>` flag for each changed path that is neither in the change set nor the file of an applied item, a `not-convention: <path>` line for each wrapper pair that fails the convention test, an `unattributed:` line for each finding of the last round the fix did not cause, a `surfaced late:` line for each finding of the last round that surfaced late, all of them past the cap on information lines, and, for a locked pull request with reply drafts, the `locked:` line with the unlock command. On a refusal it prints every reason. On path B the run ends here with the patch.
+It runs the content gate and the [Push Precondition](write-path.md#push-precondition), writes `$OUT/fix.patch`, the disposition tables, `$OUT/replies.json` with the reply drafts of every round, the latest per item, and the last findings, and prints the diff stat, the verdict, the author, the write path, the destination URL and branch, the expected remote SHA, the draft and default-branch flags, an `outside findings: <path>` flag for each changed path that is neither in the change set nor the file of an applied item, a `not-convention: <path>` line for each wrapper pair that fails the convention test, an `unattributed:` line for each finding of the last round the fix did not cause, a `not mergeable:` line when findings the pull request already held still block it, an `already in the pull request:` line for each finding still open that it already held, a `decided:` line for each choice of the user, all of them past the cap on information lines, and, for a locked pull request with reply drafts, the `locked:` line with the unlock command. On a refusal it prints every reason. On a refusal, tell the user each reason, that nothing can be pushed, and where the patch is. On path B the run ends here with the patch.
 
 ## Step 11
 
-Show the gate: the diff (`$OUT/fix.patch`), the disposition table, the verdict, the author identity, the destination URL and branch, the expected remote SHA, the new SHA and the patch digest (`new SHA:` and `patch sha256:`), the endpoint of each reply (`reply: <item> to <endpoint>`), the `reply drafts left out:` line when there is one, the `plan:` line, with and without the AWS profile and review role, the reply drafts' digest (`replies sha256:`), and the flags, each `outside findings:`, `not-convention:`, `unattributed:` and `surfaced late:` line among them as information only. Ask once whether to push, and wait. Only a new user message after the gate that names the push, the branch and the new SHA confirms it. Take each argument from its source, as [Push](write-path.md#push) lists them: `--target` from the user's original request; `--confirm-branch` and `--confirm-head` from that confirmation, a short SHA in it expanded only when it is a prefix of the gate's `new SHA:` line; `--expect-sha` and `--confirm-patch` from the gate's lines the user saw. Then:
+Show the gate: the diff (`$OUT/fix.patch`), the disposition table, the verdict, the author identity, the destination URL and branch, the expected remote SHA, the new SHA and the patch digest (`new SHA:` and `patch sha256:`), the endpoint of each reply (`reply: <item> to <endpoint>`), the `reply drafts left out:` line when there is one, the `plan:` line, with and without the AWS profile and review role, the reply drafts' digest (`replies sha256:`), and the flags, each `outside findings:`, `not-convention:` and `unattributed:` line among them as information only. Show every `decided:` line, and when there is a `not mergeable:` line say first that the push improves the pull request but does not make it mergeable, and list each `already in the pull request:` line. Ask once whether to push, and wait. Only a new user message after the gate that names the push, the branch and the new SHA confirms it. Take each argument from its source, as [Push](write-path.md#push) lists them: `--target` from the user's original request; `--confirm-branch` and `--confirm-head` from that confirmation, a short SHA in it expanded only when it is a prefix of the gate's `new SHA:` line; `--expect-sha` and `--confirm-patch` from the gate's lines the user saw. Then:
 
 ```
 fix-run.sh push "$RUN" --target <owner>/<repo>#<number> --confirm-branch <ref> --expect-sha <pinned head> \
@@ -131,7 +147,7 @@ It checks the target against the pinned pull request, refuses unless the clone's
 fix-run.sh checks "$RUN"
 ```
 
-Right after the push the checks are pending, and the run says not finished yet. It is finished only when the last local verdict is clean or nits and the checks are passing. Finished does not mean planned: no round plans, and the review of [Step 12](#step-12) runs only when the user asks for it. So a run can end finished with no plan of the pushed head at all. The `finished:` line says so; when no such review ran, or it ran without the AWS profile and review role, tell the user in the final report that the pushed head was not planned.
+Right after the push the checks are pending, and the run says not finished yet. It is finished only when the last local verdict is clean or nits and the checks are passing. Finished does not mean mergeable or planned. A round's review sees less than a full pr-review run, no round plans, and the review of [Step 12](#step-12) runs only when the user asks for it. So a run can end finished with no plan of the pushed head at all. The `finished:` line says so; when no such review ran, or it ran without the AWS profile and review role, or it planned no example, tell the user in the final report that the pushed head was not planned. The final report also says what was checked, the last round review and the pull request's checks, and what was not, and that only the full review after the push decides whether the pull request is mergeable. Never call the pull request mergeable or ready before that review approves it.
 
 ## Step 12
 
@@ -168,4 +184,4 @@ fix-run.sh generate "$RUN"
 fix-run.sh gate "$RUN"
 ```
 
-`generate` prints each wrapper pair and each README with its result, the `terraform-docs pin:` line and the commit. It refuses for a profile that declares no generated artifacts, and when nothing was regenerated. Show the gate as Step 11 says, with every `unknown`, `stale`, `not-convention` and `skipped` line it prints; it prints all of them, past the usual 30 lines, so a skip never reads as success. Only the user's confirmation that names the push, the branch and the new SHA confirms it; then `push` as in Step 11, and `cleanup`. The last step of this run is a pr-review run at the new head, `review-run.sh prepare` with `--profile <name> --role-arn <arn>` when the user named both ([Step 0](#step-0)), under pr-review's own rules.
+`generate` prints each wrapper pair and each README with its result, the `terraform-docs pin:` line and the commit. It refuses for a profile that declares no generated artifacts, and when nothing was regenerated. Show the gate as Step 11 says, with every `unknown`, `stale`, `not-convention` and `skipped` line it prints; it prints all of them, past the usual 30 lines, so a skip never reads as success. Only the user's confirmation that names the push, the branch and the new SHA confirms it; then `push` as in Step 11, and `cleanup`. The last step of this run is a pr-review run at the new head, `review-run.sh prepare` with `--module-profile <id>` when the user named one and `--profile <name> --role-arn <arn>` when the user named both ([Step 0](#step-0)), under pr-review's own rules.

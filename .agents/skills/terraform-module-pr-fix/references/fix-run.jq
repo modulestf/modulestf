@@ -170,17 +170,18 @@ def under($prefix): $prefix == "" or startswith($prefix + "/");
 def dir_of: rindex("/") as $i | if $i == null then "" else .[0:$i] end;
 # The NUL-separated output of git diff-tree --name-only as module-relative paths.
 def module_paths($x): [split("\u0000")[] | select(. != "" and under($x)) | if $x == "" then . else .[($x | length) + 1:] end];
-# The rules a finding may surface late on (write-path.md, Surfaced Late), each with its evidence
-# span: "item", the top-level item that holds the line, or "file", the whole file.
+# The rules whose verdict reads the cited text alone (write-path.md, Already in the Pull Request), each with
+# its evidence span as raw bytes: "item", the top-level item that holds the line, or "file", the whole file.
 def late_rules: {"structure.comment-redundant": "item", "structure.comment-unsourced": "item",
   "structure.suppression-unexplained": "item", "structure.argument-order": "item", "structure.grouping": "file"};
-def span_kind: .rule_id as $r | late_rules[$r] // "item";
+# Every other rule reads "code", the block of a .tf file, or "whole", another file, beside what the fix changed.
+def span_kind: .rule_id as $r | late_rules[$r] // (if (.file | endswith(".tf")) then "code" else "whole" end);
 # Attribution (write-path.md, Fingerprints and the Local Verdict). Input {findings, pinned, changed,
 # prefix, same}: findings the round's list with module-relative files, pinned the pinned head's
 # list, repository-relative, changed the round's changed paths, module-relative, same the indexes
 # of the findings whose evidence span is byte-identical at the pinned head. Output {attributable,
-# unattributed, late}, repository-relative; late are the attributable findings that surfaced
-# late (S1 to S3). A5 comes first, so a malformed file never reaches A2.
+# unattributed, late}, repository-relative; late are the attributable findings the pull request
+# already held. A5 comes first, so a malformed file never reaches A2.
 def attribution:
   .prefix as $x | .changed as $ch | (.same // []) as $sm |
   [.pinned[] | [.rule_id, .file, addr]] as $pk |
@@ -190,15 +191,32 @@ def attribution:
       or ($f != "" and $f != "." and (($f | dir_of) as $d | any($ch[]; endswith(".tf") and dir_of == $d)))
       or $a3
       or (.severity | IN("HIGH", "CRITICAL")) ) as $a
-    | ($a and ($a3 | not) and (.rule_id as $r | late_rules | has($r)) and (.severity | IN("MEDIUM", "LOW")) and ($i | IN($sm[]))) as $late
+    | ($a and ($i | IN($sm[]))) as $late
     | {a: $a, late: $late, f: (.file = fp($x)[1])}]
   | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f)};
 # The multiset union by maximum of lists of values: a tuple late in two rounds counts once.
 def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
   | [.[] as $k | ([$c[] | .[$k] // 0] | max) as $n | range($n) | $k | fromjson];
 # The introduced tuples of a round: the round's attributable tuples less its late ones, against the
-# pinned head's tuples and the earlier rounds' late tuples that are not late again in this round.
-def introduced_late($pin; $lb; $now; $late): introduced($pin + msub($lb; $late); msub($now; $late));
+# pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
+def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
+
+# --- The user's decisions (write-path.md, Decisions) -------------------------------------------
+
+# Input: a round's items. $dc is decisions.json, $at the reviewed round the items come from. A decision holds
+# for the item it named in the items of that round; in a later round for the one finding with its fingerprint.
+def with_decisions($dc; $at):
+  ([.[] | .fingerprint // empty] | counts) as $n |
+  map(. as $i | .decided = ([$dc[] | select(
+      if $i.fingerprint == null or .basis == $at then .item == $i.id and .fingerprint == $i.fingerprint
+      else .unique and .fingerprint == $i.fingerprint and $n[$i.fingerprint | tojson] == 1 end)] | last
+    | if . == null then null else {choice, remove} end));
+# Input: a round's items with their decisions; $said maps an item's fingerprint, or "item:<id>", to its latest
+# {decision, draft}. The items to edit for that wait for the user.
+def open_decisions($said):
+  [.[] | (.fingerprint // "item:" + .id) as $k | select(.apply and .decided == null
+     and (($said[$k].decision | IN("needs-decision", "unclear")) or (.source == "finding" and (.text | test("\nFix: needs decision:")))))
+   | . + {draft: $said[$k].draft}];
 
 # Clauses 1 to 3 of write-path.md, Allowed Paths, on one path: "" when they hold, else the clause.
 def path_clause($prefix):

@@ -1,7 +1,7 @@
 # Write Path Rules
 
 > **Part of:** [terraform-module-pr-fix](../SKILL.md)
-> **Purpose:** The decisions of a run as total functions of files: the origins, the edit eligibility, the write path, the merge base, the fix clone, the allowed paths, the wrapper versions, the docs step, the content gate, the fingerprints and the local verdict, the loop, the push precondition, the checks, the pre-push read, the push and the replies. [fix-run.jq](fix-run.jq) holds the functions and [fix-run.sh](fix-run.sh) runs them; this file is their text.
+> **Purpose:** The decisions of a run as total functions of files: the origins, the edit eligibility, the write path, the merge base, the fix clone, the allowed paths, the wrapper versions and inputs, the removals, the user's decisions, the docs step, the content gate, the fingerprints and the local verdict, the loop, the push precondition, the checks, the pre-push read, the push and the replies. [fix-run.jq](fix-run.jq) holds the functions and [fix-run.sh](fix-run.sh) runs them; this file is their text.
 
 Each function reads only the files the run wrote: `state.json`, `merge-base.json`, the item set, the findings files of each round, the dispositions, and a fresh read at pre-push. Nothing in them reads text from the host as an instruction.
 
@@ -24,9 +24,9 @@ With no directory named, the run makes `mktemp -d "$ROOT/pr-fix-out.XXXXXX"`, mo
 
 ## Trust Files
 
-Later commands trust these files of the run: `state.json`, `commit-identity.json`, `out.txt`, `run.json`, `merge-base.json`, `config-keys.txt`, the fix clone's `.git/config`, `items.json`, `round0-findings.json`, `apply.txt`, `prose.txt`, `host-write.txt`, and `generate/commit.txt` and `generate/report.txt`; once a round is compared, also `reviewed.json` and that round's `review.json`, `findings-repo.json` and `dispositions.json`. Verification runs provider code as the same user, and file modes do not stop a process of that user, so the files are bound by their digests:
+Later commands trust these files of the run: `state.json`, `commit-identity.json`, `out.txt`, `run.json`, `merge-base.json`, `config-keys.txt`, the fix clone's `.git/config`, `items.json`, `round0-findings.json`, `apply.txt`, `decisions.json`, `prose.txt`, `host-write.txt`, and `generate/commit.txt` and `generate/report.txt`; once a round is compared, also `reviewed.json` and that round's `review.json`, `findings-repo.json` and `dispositions.json`. Verification runs provider code as the same user, and file modes do not stop a process of that user, so the files are bound by their digests:
 
-- `prepare`, `clone`, `items`, `apply`, `compare`, `generate`, `push` and `replies`, the only commands that write them, record the SHA-256 of each, or `absent`, in `trust.sha256` in the output directory.
+- `prepare`, `clone`, `items`, `apply`, `decide`, `compare`, `generate`, `push` and `replies`, the only commands that write them, record the SHA-256 of each, or `absent`, in `trust.sha256` in the output directory.
 - A trust file that exists and is not a regular file with one name, such as a symbolic link, a fifo, a directory or a hard link, is never read and never counts as absent: every command but `cleanup` aborts on it.
 - Every other command but `cleanup` recomputes the digests first and aborts on any difference.
 - `verify` keeps the digests in its own process across the pass and aborts when any file changed during it.
@@ -35,7 +35,7 @@ A process that the verification starts can leave its process group, find the run
 
 ## Host Writes
 
-After a push, an unlock or a reply, no command of `fix-run.sh` takes or runs code of the head again: `round`, `verify`, `apply`, `commit`, `compare` and `generate` refuse, the run is kept, and a further fix needs a new run. `push` and `replies` add a line to `host-write.txt` immediately before the push, or before the unlock or the first reply, so an attempt that failed counts too. The line is written without following a link or waiting on a fifo, to a regular file with one name that the path still names afterwards; anything else refuses before the write to the host. The six commands refuse when any of these holds:
+After a push, an unlock or a reply, no command of `fix-run.sh` takes or runs code of the head again: `decide`, `round`, `verify`, `apply`, `commit`, `compare` and `generate` refuse, the run is kept, and a further fix needs a new run. `push` and `replies` add a line to `host-write.txt` immediately before the push, or before the unlock or the first reply, so an attempt that failed counts too. The line is written without following a link or waiting on a fifo, to a regular file with one name that the path still names afterwards; anything else refuses before the write to the host. These commands refuse when any of these holds:
 
 | Evidence | Result |
 |---|---|
@@ -62,6 +62,8 @@ Read once by `prepare`, REST only, and frozen. Identity first, as pr-review's [I
 | `commits/<head.sha>/check-runs` and `statuses`, every page | Their count, for the checks rule; a failed read leaves it unknown and is not a read failure |
 
 A read that fails is listed in `failed`. A field that is missing or of another type is unknown. The commit identity is read once here, before any clone exists, from the user's own git configuration: `git config --global user.name` and `user.email` from `/` with no inherited environment. Unset or malformed is none. GitHub's REST review object has no `updated_at`, so an edit to a review body after the plan's `read_at` cannot be detected.
+
+A pull request that is closed or merged ends the run here: `prepare` refuses with `the pull request is closed or merged: nothing to fix, and no review is needed` and leaves no directory it made, so no review is paid for. A state it cannot read goes on to the [Write Path](#write-path), which is render-only.
 
 ## Origins
 
@@ -160,7 +162,7 @@ The round's review task names the base reference, the head revision when the rou
 
 ## Plan Inputs
 
-The AWS profile and the review role's ARN are inputs of the pr-review runs of this run and of nothing else ([Step 0](workflow.md#step-0)). `fix-run.sh` takes neither: no command has an option for them, no file of the run directory or the output directory holds them, and no line prints them. A round's review is the neutral reviewer's, which has no plan pass, and `verify` runs with no credential, so a round never plans. The fix is planned only by the review after the push: `gate` prints that on its `plan:` line before the push is confirmed, and `checks` on its `finished:` line.
+The AWS profile and the review role's ARN are inputs of the pr-review runs of this run and of nothing else ([Step 0](workflow.md#step-0)). `fix-run.sh` takes neither: no command has an option for them, no file of the run directory or the output directory holds them, and no line prints them. A round's review is the neutral reviewer's, which has no plan pass, and `verify` runs with no credential, so a round never plans. The fix is planned only by the review after the push: `gate` prints that on its `plan:` line before the push is confirmed, or on path B that nothing is pushed and so no review of the run plans the fix, and `checks` on its `finished:` line.
 
 pr-review keeps the pair in its own run directory, which provider code of the head, running as the same user during `verify`, could read. So the review run is cleaned up before the first round, and `verify` refuses with `holds the AWS profile and review role`, before anything runs, while a `pr-review.XXXXXX` directory of this user under the `TMPDIR` root holds either one for this pull request. It names the directory and the temporary root, never the values. It also refuses when that root cannot be listed or the arguments of such a run cannot be read, unless the run was cleaned up meanwhile. `prepare` refuses a temporary directory whose path holds a line break, since the listing is read by line. A review run of another pull request, or a directory of another user, does not refuse.
 
@@ -219,11 +221,35 @@ A file in these terms is a 100644 blob of the tree with tree entries as its ance
 
 The ancestor check and the opens are not atomic. That is accepted: the clone has no concurrent writer, and commit, gate and push recompute from git trees. The step never creates a file. Its results go to `$RUN/rounds/<n>/wrappers.txt`, and `verify` copies them into the review task's untrusted block, each line after `wrappers: `.
 
-After the step, and at commit, gate and push, the out-of-date check holds: a wrapper of a pair that is in scope and passes the convention test and the author-edit guard equals derive(its module in the same tree), else `commit` and `gate` refuse with `wrapper out of date: <path>`. Every other wrapper is judged by clause 3, so it is unchanged from the pinned head unless the exception holds. A pair in scope that fails the convention test is listed at the gate as `not-convention: <path>` and never triggers the refusal. Wrapper `main.tf`, `variables.tf`, `outputs.tf` and `README.md` stay refused by clause 3, with the refusal printed.
+After the step, and at commit, gate and push, the out-of-date check holds: a wrapper of a pair that is in scope and passes the convention test and the author-edit guard equals derive(its module in the same tree), else `commit` and `gate` refuse with `wrapper out of date: <path>`. Every other wrapper is judged by clause 3, so it is unchanged from the pinned head unless the exception holds. A pair in scope that fails the convention test is listed at the gate as `not-convention: <path>` and never triggers the refusal. Wrapper `main.tf`, `variables.tf`, `outputs.tf` and `README.md` stay refused by clause 3, with the refusal printed; [Wrapper Inputs](#wrapper-inputs) says what that means for a fix that changes an input.
+
+## Wrapper Inputs
+
+A wrapper `main.tf` passes each input of its module through, with the input's default. The generator builds those lines with an HCL editor, its own reading of each default and its formatter's alignment, so they are not derived here, and clause 3 refuses a hand edit. So `commit` and `gate` refuse a tree in which the fix changed the inputs of a module, the set of its variables with their defaults read by [decls.pl](decls.pl), while the wrapper `main.tf` exists (`wrappers/main.tf` for the module root, `wrappers/<sub>/main.tf` for `modules/<sub>`): `wrapper out of date: <file>: the fix changes inputs of its module (<names>), and only the terraform_wrapper_module_for_each hook regenerates it: a person makes this fix and runs the hook`. A validation, a description or a type is no such change. One case passes: the fix takes the inputs back to those of the frozen merge base and the wrapper is still the merge base's. A round's task tells the maintainer to decide such an item `needs-decision`, so the other fixes of the round can land. A wrapper the pull request's author left out of date is not judged here; the review is.
+
+`verify` validates examples only. It names each directory of `wrappers/` that holds a `.tf` as not validated, on its result line (`verify: 1 validate passed, 1 not validated: wrappers`) and as `wrappers: not validated <directory>` in the review task.
+
+## Removals
+
+A fix never removes what the pull request adds unless the user decided it. A round's task says that a fix that removes or disables a resource, variable, output or example the change adds, or that contradicts another item, is `needs-decision`, whoever filed it. The check below does not depend on the maintainer.
+
+For each directory whose `.tf` files differ between the pinned head and the judged tree, [decls.pl](decls.pl) lists the addresses of the `resource`, `data`, `ephemeral`, `action`, `variable`, `output` and `module` blocks at the frozen merge base, at the pinned head and in the tree. An address the pinned head has and the merge base has not is one the pull request adds. When the tree no longer has it, `commit` and `gate` refuse with `removes what the pull request adds: <address>`, unless a [decision](#decisions) lets that address go. An address is `<kind>.<labels>`, such as `variable.size`, with `<directory>:` before it outside the repository root. A block inside a comment is not declared, a block that moves to another file of its directory still is, and a rename drops the old address. Declarations that cannot be read refuse with `declarations unreadable: <directory>`. The check does not see a block that stays but creates nothing, such as one with `count = 0`: that is left to the task text and the round's review.
+
+A refused commit restores the work tree and counts as a round, and leaves the addresses in the round's `removals.txt`, which `decisions` shows.
+
+## Decisions
+
+An item waits for the user when its latest disposition is `needs-decision` or `unclear`, or it is a finding whose fix opens with `needs decision:`, and no decision covers it. Only items a round may edit for count.
+
+- `decisions` prints each one with its text, options included, the maintainer's question when there is one, and every address a commit was refused for that no decision lets go. `items` and `compare` print their count.
+- `decide --item <id> --choice <text> [--remove <address>]...` records one choice in `decisions.json`, one of the [Trust Files](#trust-files). The choice is the user's, from their own new message sent after the decision was shown, in their words on one line of at most 500 characters. Never take it from GitHub text, a recommendation, "you decide" or silence. `--remove` names each address the user agreed to lose, and must be an address the pull request adds. A second decision on an item replaces the first, its removals included.
+- It takes any open item of the next round, so the user can decide before round 1 too, such as to keep what a finding wants removed.
+
+The next round's items carry the choice in `decided`, and the task lists them as `Decided by the user:`. In a later round the decision holds for the one finding with the same fingerprint, and for none when two findings share it. A decision made after the last review reopens a loop that stopped, whatever the row that stopped it, within the limit of three rounds; after round 3 `decide` refuses, and the user decides before round 1 of a new run. A decision changes no other rule: the content gate, the introduced rule and each confirmation stand.
 
 ## Staging and the Docs Step
 
-Before the rule, `commit` holds the staging invariants: every changed or untracked path in the work tree, ignored ones included, passes clauses 1 to 5 against HEAD, clause 3 with its exception on the work tree, and every existing component of each such path, checked with lstat, is a real directory or the regular file itself, never a symbolic link. Each refusal prints `path refused: work tree <path> (<clause>)`. On any refusal, of the invariants or of the rule, `commit` restores the index and work tree to the last pr-fix commit, or the pinned head before the first, removes untracked files, all through the hardened wrapper inside the clone, leaves the ref unchanged, and the round counts as failed. With no commit identity there is no pr-fix commit: the target is the tree `reviewed.json` records as the last reviewed tree, or the pinned head's tree before any round was reviewed, so the rounds already reviewed stay in the patch. A target tree that cannot be read or applied, or any other restoration that fails, aborts the run. `commit` also refuses a round that had no `docs` step, and, after the rule, a tree that fails the out-of-date check of [Wrapper Versions](#wrapper-versions), with the same restoration.
+Before the rule, `commit` holds the staging invariants: every changed or untracked path in the work tree, ignored ones included, passes clauses 1 to 5 against HEAD, clause 3 with its exception on the work tree, and every existing component of each such path, checked with lstat, is a real directory or the regular file itself, never a symbolic link. Each refusal prints `path refused: work tree <path> (<clause>)`. On any refusal, of the invariants or of the rule, `commit` restores the index and work tree to the last pr-fix commit, or the pinned head before the first, removes untracked files, all through the hardened wrapper inside the clone, leaves the ref unchanged, and the round counts as failed. With no commit identity there is no pr-fix commit: the target is the tree `reviewed.json` records as the last reviewed tree, or the pinned head's tree before any round was reviewed, so the rounds already reviewed stay in the patch. A target tree that cannot be read or applied, or any other restoration that fails, aborts the run. `commit` also refuses a round that had no `docs` step, and, after the rule, a tree that fails the out-of-date check of [Wrapper Versions](#wrapper-versions), [Wrapper Inputs](#wrapper-inputs) or [Removals](#removals), with the same restoration.
 
 `docs` runs after `wrappers` and before `commit`: the same work-tree check, with the same restoration and refusal on failure. Then, from the skill checkout, never the head, for each README the selection rule names (frozen merge base against the work tree): the README must be a regular file and each ancestor a real directory, neither a symbolic link; then the docs pass runs with those entries only. It writes only those READMEs and reports a README with the older pair stale without writing it. A failing entry is printed stale with its reason and leaves the README unchanged; the round continues. Results go to `$RUN/rounds/<n>/docs.txt`; `verify` copies them into the review task's untrusted block, each line after `terraform-docs: `. Nothing writes the work tree between `docs` and `commit`.
 
@@ -260,7 +286,8 @@ Anything else prints `not generated-only: <commit> <path>`. With no reviewed rou
 | Rule | Refusal |
 |---|---|
 | Every commit since the pinned head passes the [Allowed Paths](#allowed-paths) rule against its parent, in order; with no commit identity, the index tree against the pinned head | `path refused: <commit> <path> (<clause>)`, `path rule refused: <reason>` |
-| The tree to push, the committed one or with no commit identity the index tree, passes the out-of-date check of [Wrapper Versions](#wrapper-versions) | `wrapper out of date: <path>` |
+| The tree to push, the committed one or with no commit identity the index tree, passes the out-of-date check of [Wrapper Versions](#wrapper-versions) and of [Wrapper Inputs](#wrapper-inputs) | `wrapper out of date: <path>` |
+| That tree still declares every address the pull request adds, but for those the user let go ([Removals](#removals)) | `removes what the pull request adds: <address>`, `declarations unreadable: <directory>` |
 | No changed path is a symbolic link or a gitlink, in any commit or the index | `a symbolic link or gitlink mode` |
 | No component of a changed path is a symbolic link on disk, or a link or gitlink in the index | `a symbolic link in a changed path`, `under a symbolic link or gitlink` |
 | The commits since the pinned head descend from it, with no merge | `do not descend from the pinned head`, `is a merge` |
@@ -292,17 +319,27 @@ A finding of a round counts against the fix only when the fix could have caused 
 
 Otherwise it is unattributed.
 
-An attributable finding may have surfaced late, as [Surfaced Late](#surfaced-late) says.
+An attributable finding may be [already in the pull request](#already-in-the-pull-request).
 
-A tuple `(rule_id, file, block address, severity)` with severity MEDIUM or higher is introduced when its count among the round's attributable findings that did not surface late is above its count among all of the pinned head's findings and the tuples that surfaced late in the earlier reviewed rounds and not again in this round, each at its largest count over those rounds. Counting is by multiset, so a second finding with the same tuple and no address is introduced, and so is a LOW finding raised to MEDIUM. The local verdict, the open set and every [Loop](#loop) row read attributable findings only, the ones that surfaced late among them: such a finding is the pull request's, so the loop may fix it, and it is not introduced. Comment items are frozen at `prepare` and unchanged. Each unattributed finding is recorded as `unattributed: <rule_id> <file> <severity>`, the file repository-relative, in the round's `review.json` and in the gate's information file `$RUN/gate/info.txt`. Each finding that surfaced late is recorded as `surfaced late: <rule_id> <file>:<line> <severity>` in `review.json` and in `$RUN/gate/late.txt`. `compare` prints the first ten of each kind, then the count of the rest and the path of `review.json`; the gate prints its information lines at Step 11, all of them when there are at most six, else the first five and the path of the information file, and then every `surfaced late:` line, uncapped. pr-review's final review still reports every finding.
+A tuple `(rule_id, file, block address, severity)` with severity MEDIUM or higher is introduced when its count among the round's attributable findings that are not already in the pull request is above its count at the pinned head: the larger of its counts among round 0's findings and among those an earlier reviewed round found already there, less the ones this round finds already there. Counting is by multiset, so a second finding with the same tuple and no address is introduced, and so is a LOW finding raised to MEDIUM on a span the fix changed. The local verdict, the open set and every [Loop](#loop) row read attributable findings only, the ones already in the pull request among them: the loop may fix such a finding, and it is not introduced. Comment items are frozen at `prepare` and unchanged. Each unattributed finding is recorded as `unattributed: <rule_id> <file> <severity>`, the file repository-relative, in the round's `review.json` and in the gate's information file `$RUN/gate/info.txt`. Each finding already in the pull request is recorded in `review.json` and in `$RUN/gate/late.txt`. `compare` prints the first ten of each kind, then the count of the rest and the path of `review.json`; the gate prints its information lines at Step 11, all of them when there are at most six, else the first five and the path of the information file, and then every `already in the pull request:` line, uncapped. pr-review's final review still reports every finding.
 
-## Surfaced Late
+## Already in the Pull Request
 
-A finding surfaced late when the pull request already held what it reports and the round-0 review did not raise it. Line distance cannot tell that apart from a defect the fix caused somewhere else, so only a rule whose verdict depends on the text it cites alone qualifies, and only when that text is unchanged. An attributable finding surfaced late when all of these hold:
+A finding a round reports was not introduced by the fix when its evidence span is byte-identical at the pinned head: the pull request already held it, and round 0 missed it or gave it another severity. This holds for every rule and every severity. An attributable finding is already in the pull request when its line is a number in a file both trees hold and its span passes the row of its rule:
 
-- S1. Its rule is on the list below, and its severity is MEDIUM or LOW, the most the registry allows these rules, so a HIGH or CRITICAL is never late.
-- S2. Its evidence span is byte-identical at the pinned head: the span's bytes, as whole lines, occur in the pinned head's file at least once and at least as often as in the judged tree's file, so a copy the fix adds never counts.
-- S3. Its `(rule_id, file, block address)` does not occur among the pinned head's findings, so a severity raise is never late.
+| Rule | Evidence span | Same when |
+|---|---|---|
+| Those of the next table, whose verdict reads the cited text alone | `item` or `file`, below | The span's bytes, as whole lines, occur at the pinned head at least once and at least as often as in the judged tree, so a copy the fix adds never counts |
+| Any other, in a `.tf` file | The top-level block that holds the line, or the one below a line between blocks | The block's lines that hold code occur there under the same count; every comment line in it and right above it is in the pinned file, so the fix may remove a comment line and never add one; and the block names nothing the fix dropped or changed |
+| Any other, in another file | The whole file | The bytes are equal, and the file names nothing the fix dropped or changed |
+
+The last condition is what keeps a defect the fix caused from elsewhere: `wrappers/main.tf` is unchanged when a fix deletes a variable, and the finding that it passes that variable is the fix's. [decls.pl](decls.pl) reads the declarations of each directory whose `.tf` files the fix changes. A resource, data source, variable, output, module or local of the pinned head is dropped or changed unless every code line of it is still there, in order: a fix that only adds lines to it, such as a validation, changes nothing that a caller read. A variable and an output are named by their bare name, since a caller, a wrapper and a README row use that; the others by their address. What cannot be read matches every span.
+
+Three shapes pass that can still be the fix's work: a defect caused by lines the fix only adds to another declaration, by a new declaration, or by a change of a `terraform` or `provider` block; and one that reaches the span through a second declaration. The finding is not hidden then: it is open, printed at the gate as `already in the pull request:`, and the verdict stays open.
+
+Such a finding does not vanish. It joins the open set and the items of the next round. When MEDIUM or higher findings the pull request already held are still open at the end, the gate prints `not mergeable: <n> blocking findings already in the pull request still open; the push does not fix them`, and one `already in the pull request: <rule_id> <file>:<line> <severity>` line for each finding still open that round 0 raised or that a round found already there, LOW ones included, with no cap.
+
+The gate still passes. The push precondition asks whether the fix improves the pull request and adds no defect, and this fix does; refusing it would make the review's variance block every good fix, and leave the pull request worse. The pull request is not mergeable, so the gate says that before the user confirms, the verdict stays `open`, and `checks` never prints `finished`.
 
 | Rule | Span | Why its verdict reads the span alone |
 |---|---|---|
@@ -312,9 +349,7 @@ A finding surfaced late when the pull request already held what it reports and t
 | `structure.argument-order` | item | It reads the order of the arguments inside one block |
 | `structure.grouping` | file | It reads where a block sits among the other blocks of its file |
 
-Every other rule, a rule about values, types, references, scope or behaviour among them, can be caused by a change elsewhere, so a new finding of it is introduced as before, file-level ones included.
-
-The span is read from the raw blobs, `git cat-file blob` at the pinned head and in the judged tree: no attribute, filter, text conversion or diff driver applies, and a CR is a byte like any other. A `file` span is the whole file. An `item` span is the top-level item that holds the finding's line: the top-level block that holds it, from its opening line to the line that brings the brace depth back to 0, with the comment lines right above it; a comment line at depth 0, a line holding only `#`, `//` or `/* */` comments or any line of a `/* */` comment that spans lines, takes its run of comment lines through the next block, the blank and comment lines between included, or through the end of the file when no block follows, since a comment describes the code after it. Braces count outside strings, comments and heredocs, with each `${` or `%{` of a string opening an interpolation whose own braces and strings nest; a string or interpolation still open at the end of its line, a multi-line template among them, makes the span the whole file. A blank line at depth 0, a depth below 0, an unclosed string, comment or heredoc, or a depth that does not end at 0 makes the span the whole file. A finding with a null or out-of-range line, at the module level, on a malformed file, or on a file one of the two trees does not hold never surfaces late.
+The span is read from the raw blobs, `git cat-file blob` at the pinned head and in the judged tree: no attribute, filter, text conversion or diff driver applies, and a CR is a byte like any other. A `file` span is the whole file. An `item` span is the top-level item that holds the finding's line: the top-level block that holds it, from its opening line to the line that brings the brace depth back to 0, with the comment lines right above it; a comment line at depth 0, a line holding only `#`, `//` or `/* */` comments or any line of a `/* */` comment that spans lines, takes its run of comment lines through the next block, the blank and comment lines between included, or through the end of the file when no block follows, since a comment describes the code after it. Braces count outside strings, comments and heredocs, with each `${` or `%{` of a string opening an interpolation whose own braces and strings nest; a string or interpolation still open at the end of its line, a multi-line template among them, makes the span the whole file. A blank line at depth 0, a depth below 0, an unclosed string, comment or heredoc, or a depth that does not end at 0 makes the span the whole file. A finding with a null or out-of-range line, at the module level, on a malformed file, or on a file one of the two trees does not hold is never already in the pull request, so it is introduced when it is new.
 
 ## Loop
 
@@ -331,7 +366,7 @@ After round n, the first row that holds decides:
 | 5 | n is 3 | Stop: the last round |
 | 6 | Otherwise | The next round may start |
 
-`round` counts every round it started, a failed attempt included: one with no commit, no review or no comparison still uses its number, and `round` refuses a fourth. A round starts only when the last comparison did not stop.
+`round` counts every round it started, a failed attempt included: one with no commit, no review or no comparison still uses its number, and `round` refuses a fourth. A round starts only when the last comparison did not stop, or the user [decided](#decisions) an item after it.
 
 ## Push Precondition
 
@@ -340,7 +375,9 @@ Part of `gate` and `push`, after the content gate:
 - At least one item is resolved: a fingerprint of the pinned head, of any severity, is gone from the last reviewed round's attributable findings, or a disposition applied a comment item.
 - No tuple is introduced.
 
-An unattributed finding never stops the loop and never blocks the push. A finding that surfaced late joins the open set, so row 4 counts a round that closes an item as progress even when such a finding joins, and it never blocks the push.
+An unattributed finding never stops the loop and never blocks the push. A finding [already in the pull request](#already-in-the-pull-request) joins the open set, so row 4 counts a round that closes an item as progress even when such a finding joins, and it never blocks the push.
+
+`gate` prints each decision of the user as `decided: <item> (after round <n>): <choice>`, with a `may remove, as decided: <address>` line for each address it lets go ([Decisions](#decisions)).
 
 ## Checks
 
@@ -354,7 +391,7 @@ An unattributed finding never stops the loop and never blocks the push. A findin
 | Every check run is completed with `success` or `skipped`, and every status is `success` | passing |
 | Anything else | not finished |
 
-Right after a push the checks are pending, so the run says not finished yet. A run is finished only when the last local verdict is clean or nits and the checks are passing; that says nothing about a plan ([Plan Inputs](#plan-inputs)).
+Right after a push the checks are pending, so the run says not finished yet. A run is finished only when the last local verdict is clean or nits and the checks are passing; that says nothing about a plan ([Plan Inputs](#plan-inputs)) and does not say the pull request is mergeable. A round's review is the neutral reviewer alone, with no plan, no behaviour evidence and none of pr-review's host steps, so the full review of the pushed head can still block on a finding no round raised. The `finished:` line names what was checked and what was not, and that only the review of [Step 12](workflow.md#step-12) decides.
 
 ## Pre-Push
 
