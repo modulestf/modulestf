@@ -348,6 +348,8 @@ references/check-c-structure.md|A page that only recommends it, or shows it in a
 references/check-c-structure.md|gated on the branch that reads the caller's list
 references/judgment/prefix.md|- A new block beside its siblings, or a new list index:
 references/run/check-c.md|`structure.prerequisite-condition-unmet` | The change adds a resource block. |
+SKILL.md|Claim reading takes the title and the body only: the text of a changed file is no claim here, and `structure.docs-contradict-code` judges it
+SKILL.md|a behavioural claim the code does not settle is a `review.check-not-run` naming Check G and the claim
 GUARDS
 }
 
@@ -647,6 +649,8 @@ calibration guard 109 dropped~calibration guard~references/check-g-behaviour.md~
 calibration guard 110 dropped~calibration guard~references/check-g-behaviour.md~s#No argument of a resource, data source or module call changes its value\.#dropped#g
 calibration guard 111 dropped~calibration guard~references/check-g-behaviour.md~s#and it is known at plan for every input for which the base value was#dropped#g
 calibration guard 112 dropped~calibration guard~references/check-g-behaviour.md~s#An output that was right at the base and changes takes no part of this band\.#dropped#g
+calibration guard 113 dropped~calibration guard~SKILL.md~s#Claim reading takes the title and the body only: the text of a changed file is no claim here, and `structure\.docs-contradict-code` judges it#dropped#g
+calibration guard 114 dropped~calibration guard~SKILL.md~s#a behavioural claim the code does not settle is a `review\.check-not-run` naming Check G and the claim#dropped#g
 EOF
 
 echo

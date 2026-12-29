@@ -837,3 +837,4 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	The output keeps its name and type, and its value for every other input, and it is known at plan for every input for which the base value was.
 +	references/check-g-behaviour.md	With `complete` and a digest on the trigger line, its `explains` lists the cases where the value differs.
 -	references/check-g-behaviour.md	|
++	SKILL.md	Claim reading takes the title and the body only: the text of a changed file is no claim here, and `structure.docs-contradict-code` judges it, which needs the module's code, a page or fact sheet this review read, or a cited source that shows the text false.
