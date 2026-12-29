@@ -819,7 +819,7 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	A changed output value that an existing caller can read is judged by this rule too, with the output's name and type unchanged: a value that was right at the base takes the CRITICAL and HIGH bands, and one that was wrong the output-correction band below.
 +	references/check-g-behaviour.md	A queue module names a FIFO queue `<name>.fifo` and adds the suffix when the caller leaves it out.
 +	references/check-g-behaviour.md	All four conditions of the output-correction band hold.
-+	references/check-g-behaviour.md	An output that now reads a resource attribute fails this condition: a caller that uses it in `count` or `for_each` can no longer plan.
++	references/check-g-behaviour.md	An output that was known at plan and now reads an attribute known only after apply fails this condition: a caller that uses it in `count` or `for_each` can no longer plan.
 +	references/check-g-behaviour.md	An output that was right at the base and changes takes no part of this band.
 +	references/check-g-behaviour.md	Each is read from the code of the base and the head, never from the pull request text ([worked example]()).
 +	references/check-g-behaviour.md	For the inputs whose output value changes, the base value is wrong: it differs from the attribute of the resource the output stands for.

@@ -43,7 +43,7 @@ Check G judges what a changed expression does, not how it is written: whether th
   1. For the inputs whose output value changes, the base value is wrong: it differs from the attribute of the resource the output stands for.
   2. For those inputs the head value equals that attribute, since both read one expression or two expressions with one result.
   3. No argument of a resource, data source or module call changes its value.
-  4. The output keeps its name and type, and its value for every other input, and it is known at plan for every input for which the base value was. An output that now reads a resource attribute fails this condition: a caller that uses it in `count` or `for_each` can no longer plan.
+  4. The output keeps its name and type, and its value for every other input, and it is known at plan for every input for which the base value was. An output that was known at plan and now reads an attribute known only after apply fails this condition: a caller that uses it in `count` or `for_each` can no longer plan.
 
   The finding sits at the line of the changed expression. Its summary names the output, the inputs and the value it now has, and says that a caller who corrected the value on their own side must remove that correction; its fix asks for a line in the release notes. The change needs no major release. An output that was right at the base and changes takes no part of this band.
 
