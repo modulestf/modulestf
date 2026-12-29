@@ -191,12 +191,126 @@ if [ "$FACTS_STATE" = ok ] && facts_has cmd:changes \
   mv -- "$W/refs.new" "$W/refs.txt"
 fi
 
+# The witness records: addresses-<n>.json from --addresses, data only, as the plan coverage reads them
+: > "$W/addr.jsonl"
+if [ -n "$ADDRS" ] && [ -d "$ADDRS" ] && [ ! -L "$ADDRS" ]; then
+  for af in "$ADDRS"/addresses-*.json; do
+    an="${af##*/addresses-}"; an="${an%.json}"
+    printf '%s\n' "$an" | grep -Eqx '[1-9][0-9]{0,5}' || continue
+    [ -f "$af" ] && [ ! -L "$af" ] && [ "$(wc -c < "$af")" -le 1048576 ] || continue
+    jq -c --arg n "$an" '{($n): .}' "$af" >> "$W/addr.jsonl" 2> /dev/null || true
+  done
+fi
+
+# One statement added to a policy document (skip-coverage.md, An added policy statement). The perl
+# program reads the patch of the file and the module's own .tf files; it prints each variable the
+# added block reads, and exits 1 for a patch outside the closed form or a read of the document, or
+# of a resource it feeds, that is not one of the counted policy arguments.
+# shellcheck disable=SC2016 # a perl program
+STATEMENT_PL='
+use strict; use warnings;
+my ($patch, $doc, $n, $uses, @files) = @ARGV;
+sub slurp { open my $f, "<", $_[0] or exit 1; local $/; my $t = <$f>; defined $t ? $t : "" }
+my @l = split /\n/, slurp($patch);
+exit 1 unless @l && shift(@l) =~ /^@@ /;
+my ($add, $runs, $in) = ("", 0, 0);
+for (@l) {
+  if (s/^\+//) { $runs++ unless $in; $in = 1; $add .= "$_\n" }
+  elsif (/^ / || $_ eq "") { $in = 0 }
+  else { exit 1 }
+}
+exit 1 unless $runs == 1;
+my $id = qr/[A-Za-z_][A-Za-z0-9_-]*/;
+my $str = qr/"[^"\\\$%\n]*"/;
+my $ref = qr/(?:local|var)\.$id/;
+my $val = qr/(?:$str|$ref|trimsuffix\($ref, $str\))/;
+my $list = qr/\[$val(?:, $val)*\]/;
+my $cond = qr/!?var\.$id(?: && !?var\.$id)*/;
+my $attr = qr/[ ]*(?:effect +=[ ]"(?:Allow|Deny)"|actions +=[ ]$list|resources +=[ ]$list)\n/;
+exit 1 unless $add =~ /\A\n?[ ]*dynamic[ ]"statement"[ ]\{\n[ ]*for_each[ ]=[ ]$cond[ ]\?[ ]\[1\][ ]:[ ]\[\]\n\n?[ ]*content[ ]\{\n$attr{2,3}[ ]*\}\n[ ]*\}\n\n?\z/;
+my %seen; $seen{$_}++ for $add =~ /^[ ]*(effect|actions|resources) /mg;
+exit 1 if !$seen{actions} || !$seen{resources} || grep { $_ > 1 } values %seen;
+my @uses = split / /, $uses;
+my $item = qr/(?:data\.|module\.)?$id(?:\.$id)?(?:\[0\])?/;
+my $got = 0;
+for my $f (@files) {
+  my $t = slurp($f);
+  exit 1 if $t =~ /\bself\./;
+  # a depends_on list of plain addresses reads no value
+  $t =~ s/^[ \t]*depends_on[ \t]*=[ \t]*\[(?:\s|,|$item(?=[\s,\]])|#(?:(?!\*\/)[^\n])*\n)*\]//mg;
+  for (split /\n/, $t) {
+    for my $u (@uses) { exit 1 if /(?<![A-Za-z0-9_-])\Q$u\E(?![A-Za-z0-9_-])/ }
+    next unless /(?<![A-Za-z0-9_-])\Q$doc\E(?![A-Za-z0-9_-])/;
+    exit 1 unless /^\s*policy\s*=\s*\Q$doc\E(?:\[0\])?\.json\s*$/;
+    $got++;
+  }
+}
+exit 1 unless $got == $n;
+my %v; $v{$_} = 1 for $add =~ /(?<![A-Za-z0-9_.-])var\.($id)/g;
+print "$_\n" for sort keys %v;
+'
+DOCS_SHAPE_JQ='length == 1 and (.[0] | type == "object" and .schema_version == 1 and (.head | type == "object"
+  and (.directories | type == "array" and length > 0 and all(.[]; type == "object" and has("undecidable")))
+  and (.documents | type == "array" and all(.[]; type == "object" and has("uses_undecidable") and (.uses | type == "array" or . == null)))))'
+# The policy documents and the blocks that use each, from the same engine under the same limits;
+# null without the command, and read only for a change that may be an added statement.
+echo null > "$W/docs.json"
+if [ "$FACTS_STATE" = ok ] && facts_has cmd:iam-policy-docs \
+  && jq -e 'any(.files[]?.blocks[]?; .structural == true and (.address | startswith("data.aws_iam_policy_document.")))' "$W/changes.json" > /dev/null 2>&1 \
+  && printf '%s\n' "$FACTS_REPORT" | jq -e '.reports["iam-policy-docs"] == 1' > /dev/null 2>&1 \
+  && (cd "$W" && facts_run "$FACTS_TIMEOUT" "$FACTS_CAP" "$FACTS" iam-policy-docs "$CLONE" --timeout "${FACTS_TIMEOUT}s") > "$W/docs.out" \
+  && jq -e -s "$DOCS_SHAPE_JQ" "$W/docs.out" > /dev/null 2>&1; then
+  mv -- "$W/docs.out" "$W/docs.json"
+fi
+
+# The gate record of the head, computed now over the clone
+HEADGATES=
+if [ "$HEADOK" = true ]; then HEADGATES="$(record_gates "$CLONE" "$HEADSHA")" || HEADGATES=; fi
+
+names_input() { # a file: 0 unless it surely names none of the variables in $W/vars.txt
+  grep -qF -f "$W/vars.txt" -- "$1" 2> /dev/null; [ $? != 1 ]
+}
+# The class line of a file whose one change is an added statement, or nothing. Its attribute
+# carries named: the example directories that name a variable the statement reads, in their own
+# configuration or, for an example not planned, in any file of its scope outside the module.
+statement_class() { # file, directory
+  a="$(jq -r --arg f "$1" 'first(.files[]? | select(.path == $f)) // null
+    | select(. != null and .status == "modified" and .parsed == true and .outside == false and (.blocks | length) == 1)
+    | .blocks[0] | select(.kind == "data" and .status == "edited" and .structural == true and .attributes == [])
+    | .address | select(test("^data\\.aws_iam_policy_document\\.[A-Za-z0-9_-]+\\z"))' "$W/changes.json")"
+  [ -n "$a" ] || return 0
+  # every use the policy argument of a managed resource of the module, in a tree read whole
+  u="$(jq -r --arg d "$2" --arg f "$1" --arg a "$a" 'select(. != null) | .head | select(all(.directories[]; .undecidable == null))
+    | [.documents[] | select(.dir == $d and .address == $a)] | select(length == 1) | .[0]
+    | select((if $d == "." then .file else "\($d)/\(.file)" end) == $f and .uses_undecidable == null and (.uses | length) > 0
+        and all(.uses[]; .dir == $d and .argument == "policy" and (.address | type == "string" and test("^aws_[a-z0-9_]+\\.[A-Za-z0-9_-]+\\z"))))
+    | [.uses[].address] | select(length == (unique | length)) | join(" ")' "$W/docs.json")"
+  [ -n "$u" ] || return 0
+  jq -r --arg f "$1" 'first(.[] | select(.filename == $f)) | .patch // ""' "$FILES" > "$W/patch.txt"
+  find "$CLONE/$2" -maxdepth 1 -name '*.tf' -exec perl -e "$STATEMENT_PL" "$W/patch.txt" "$a" "$(printf '%s\n' "$u" | wc -w | tr -d ' ')" "$u" {} + > "$W/vars.txt" || return 0
+  [ -s "$W/vars.txt" ] || return 0
+  : > "$W/named.txt"
+  { cat "$W/dirs.txt"; jq -r '.[].example? // empty | select(type == "string" and test("^[A-Za-z0-9._/-]{1,300}$"))' "$W/addr.jsonl"; } | sort -u |
+  while IFS= read -r x; do
+    find -L "$CLONE/$x" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tf.json' -o -name '*.tofu' -o -name '*.tofu.json' \) 2> /dev/null |
+    while IFS= read -r y; do if names_input "$y"; then printf '%s\n' "$x"; fi; done
+  done >> "$W/named.txt"
+  printf '%s\n' "$HEADGATES" | awk '/^dir / { d = substr($0, 5) } /^file / { print d "\t" substr($0, 6) }' |
+  while IFS="$(printf '\t')" read -r x y; do
+    case "$y" in */*) z="${y%/*}" ;; *) z=. ;; esac
+    [ "$z" = "$2" ] || if names_input "$CLONE/$y"; then printf '%s\n' "$x"; fi
+  done >> "$W/named.txt"
+  jq -n -c --arg f "$1" --arg d "$2" --arg a "$a" --rawfile named "$W/named.txt" \
+    '{file: $f, dir: $d, ok: true, attrs: [{address: $a, attribute: "statement", named: ($named | split("\n") | map(select(length > 0)) | unique)}]}'
+}
+
 # Per changed file one JSON line {file, dir, ok, attrs}: a modified *.md is allowed with no
 # attribute; a modified .tf at the module root or under modules/ is allowed when the report gives
 # it parsed and modified with no change outside attribute values, and every block it changed is
 # an edited resource or data block with two labels, no structural edit and only changed attributes
 # that are plain at both sides (skip-coverage.md, The allow-list); the report gives a change of
-# count, for_each, provider or depends_on as a structural edit. Anything else is not allowed.
+# count, for_each, provider or depends_on as a structural edit. One structural edit is allowed, a
+# statement added to a policy document (statement_class). Anything else is not allowed.
 : > "$W/classes.jsonl"
 jq -c --arg pre "$PREFIX" '.[] | {f: .filename, s: .status, prev: (.previous_filename // null),
     kind: (if .filename | test("\\.md$") then "md"
@@ -222,7 +336,12 @@ while IFS= read -r row; do
            and all(.attributes[]; .plain.head == true and .plain.base == true))
        then {ok: true, attrs: [$e.blocks[] | .address as $a | .attributes[] | {address: $a, attribute: .name}]}
        else {ok: false, attrs: []} end)
-    | {file: $f, dir: ($f | if test("/") then sub("/[^/]*$"; "") else "." end)} + .' "$W/changes.json" >> "$W/classes.jsonl"
+    | {file: $f, dir: ($f | if test("/") then sub("/[^/]*$"; "") else "." end)} + .' "$W/changes.json" > "$W/class.json"
+  if [ "$kind" = tf ] && jq -e '.ok | not' "$W/class.json" > /dev/null; then
+    statement_class "$f" "$(jq -r .dir "$W/class.json")" > "$W/class2.json"
+    [ ! -s "$W/class2.json" ] || mv -- "$W/class2.json" "$W/class.json"
+  fi
+  cat "$W/class.json" >> "$W/classes.jsonl"
 done < "$W/files.jsonl"
 
 # The data source types of each refused-host example directory (skip-coverage.md, Design skips):
@@ -238,20 +357,8 @@ if [ "$MODE" = runner ]; then
   done
 fi
 
-# The witness records: addresses-<n>.json from --addresses, data only, as the plan coverage reads them
-: > "$W/addr.jsonl"
-if [ -n "$ADDRS" ] && [ -d "$ADDRS" ] && [ ! -L "$ADDRS" ]; then
-  for af in "$ADDRS"/addresses-*.json; do
-    an="${af##*/addresses-}"; an="${an%.json}"
-    printf '%s\n' "$an" | grep -Eqx '[1-9][0-9]{0,5}' || continue
-    [ -f "$af" ] && [ ! -L "$af" ] && [ "$(wc -c < "$af")" -le 1048576 ] || continue
-    jq -c --arg n "$an" '{($n): .}' "$af" >> "$W/addr.jsonl" 2> /dev/null || true
-  done
-fi
-
-# The gate records: the head computed now over the clone, the base read from --base-gates
-HEADGATES=; BASEGATES=
-if [ "$HEADOK" = true ]; then HEADGATES="$(record_gates "$CLONE" "$HEADSHA")" || HEADGATES=; fi
+# The base gate record, read from --base-gates
+BASEGATES=
 if [ -n "$BGATES" ] && [ -f "$BGATES" ] && [ ! -L "$BGATES" ] && [ "$(wc -c < "$BGATES")" -le 5242880 ]; then
   BASEGATES="$(cat "$BGATES")"
 fi

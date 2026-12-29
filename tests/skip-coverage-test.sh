@@ -1080,7 +1080,7 @@ mutate "a change under a design-skipped example ignored" 's/     elif dir_change
 mutate "a design skip taken without a witness" 's/     elif \$x\.wp\.nowit != null then \$x\.wp\.nowit\n//' t_v_nowit
 mutate "the design record class not checked" 's/ or \$x\.blk\.plan != \$x\.rs\[0\]//' t_v_record
 mutate "a gate hit beside a design skip ignored" 's/ or any\(\$x\.h\.lines\[\]; startswith\("hit "\)\)//' t_v_gated
-mutate "a changed data source taken for a design skip" 's/ or any\(\$x\.cls\[\]\.attrs\[\]; \.address \| startswith\("data\."\)\)//' t_v_data
+mutate "a changed data source taken for a design skip" 's/ or any\(\$x\.cls\[\]\.attrs\[\]; \(has\("named"\) \| not\) and \(\.address \| startswith\("data\."\)\)\)//' t_v_data
 mutate "a second reason of a design skip ignored" 's/  \| \(if \(\$x\.rs \| length\) > 1 then "not-sole-reason"\n     elif/  | (if/' t_v_sole
 mutate "a moved clone ignored for a design skip" 's/     elif \(\$x\.headok \| not\) then "head-mismatch"\n//' t_v_head
 mutate "a short files list ignored for a design skip" 's/     elif \(\$x\.files \| length\) != \$x\.nchanged or \(\$x\.cls \| length\) != \(\$x\.files \| length\) then "files-incomplete"\n//' t_v_count
@@ -1204,6 +1204,212 @@ t_runner_gate_hit() { # a gate hit beside the exception at head and base: the re
 }
 t_runner_gate_hit; check "runner mode: a gate hit beside the exception: wrong-gate-class" $?
 mutate "a head gate hit beside an exception ignored" 's/         elif any\(\$h\.lines\[\]; startswith\("hit G"\)\) then "wrong-gate-class"\n//' t_runner_gate_hit
+
+# --- An added policy statement (skip-coverage.md, An added policy statement): modules/pol holds a
+# policy document that one managed resource uses, called by six planned examples, by examples/p1
+# with a G3 hit, by examples/p2 with a G3 hit through modules/mid, and by examples/v2, which the
+# review role is denied a data source read in. A base commit of its own holds them.
+fresh
+mkdir -p "$C/modules/pol" "$C/modules/mid" "$C/examples/p1" "$C/examples/p2" "$C/examples/v2"
+cat > "$C/modules/pol/main.tf" <<'EOF'
+variable "existing" {
+  type    = bool
+  default = false
+}
+
+variable "attach" {
+  type    = bool
+  default = true
+}
+
+locals {
+  arn = aws_cloudwatch_log_group.this.arn
+}
+
+resource "aws_cloudwatch_log_group" "this" {
+  name = "x"
+}
+
+data "aws_iam_policy_document" "logs" {
+  count = 1
+
+  statement {
+    actions   = ["logs:PutLogEvents"]
+    resources = [local.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "logs" {
+  role   = "r"
+  policy = data.aws_iam_policy_document.logs[0].json
+}
+
+resource "aws_lambda_function" "this" {
+  function_name = "x"
+
+  depends_on = [
+    # The role needs its policies first
+    aws_iam_role_policy.logs,
+  ]
+}
+EOF
+printf 'module "pol" {\n  source = "../pol"\n}\n' > "$C/modules/mid/main.tf"
+for e in e1 e2 e3 e4 e5 e6 v2; do printf 'module "pol" {\n  source = "../../modules/pol"\n}\n' >> "$C/examples/$e/main.tf"; done
+printf 'module "pol" {\n  source = "../../modules/pol"\n}\n\ndata "aws_ssm_parameter" "p" {\n  name = "x"\n}\n' > "$C/examples/p1/main.tf"
+printf 'module "mid" {\n  source = "../../modules/mid"\n}\n\ndata "aws_ssm_parameter" "p" {\n  name = "x"\n}\n' > "$C/examples/p2/main.tf"
+rm -f "$C/examples/h8/extra.tf.json" "$C/examples/h7/main.tf" "$C/odd.tf" # each makes its directory undecidable
+G add -A; G commit -qm statement
+SBASE0="$(G rev-parse HEAD)"
+P_ADDR=module.pol.data.aws_iam_policy_document.logs
+P_BLOCK='
+  dynamic "statement" {
+    for_each = !var.existing && var.attach ? [1] : []
+
+    content {
+      effect    = "Allow"
+      actions   = ["logs:CreateLogGroup"]
+      resources = [trimsuffix(local.arn, ":*")]
+    }
+  }
+'
+add_block() { # the text of the added block, after the first statement of the document
+  B="$1" perl -0pi -e 's/(    resources = \[local\.arn\]\n  \}\n)/$1$ENV{B}/' "$C/modules/pol/main.tf"
+}
+p_case() { # commands under the clone for the base, commands for the head, the block, examples: p1, p2 and v2
+  reset_knobs; BASE="$SBASE0"; fresh
+  if [ -n "$1" ]; then (cd "$C" && eval "$1"); G add -A; G commit -qm sbase; BASE="$(G rev-parse HEAD)"; fi
+  G -C "$RUN/base" checkout -q -f --detach "$BASE"
+  add_block "$3"; (cd "$C" && eval "${2:-:}"); commit; filesjson
+  rm -rf "$TMP/addr"; mkdir -p "$TMP/addr"
+  { echo "plan pass mode: laptop"; i=0
+    for e in examples/e1 examples/e2 examples/p1 examples/p2 examples/v2; do
+      i=$((i + 1)); echo "example: $e"
+      case "$e" in
+        examples/p*) echo "gate-hit G3 $e/main.tf:5"; echo "plan: plan gate G3 $e/main.tf:5 (1 hits)" ;;
+        examples/v2) echo "plan: environment (access-denied)"; printf '%s\n' "$VDEF" ;;
+        *) echo "plan: planned | Plan: 3 to add, 0 to change, 0 to destroy."
+           jq -n --arg h "$HEAD" --arg e "$e" --arg a "$P_ADDR" '{addresses: [$a], attributes: {($a): ["id", "json", "statement"]},
+             module_calls: {pol: "../../modules/pol"}, sensitive: {($a): []}, head_sha: $h, example: $e} | '"${P_JQ:-.}" > "$TMP/addr/addresses-$i.json" ;;
+      esac
+    done; echo "plan summary: 5 examples, 2 planned, 0 exceptions, 3 other"; } > "$TMP/record.txt"
+  jq -n '{schema_version: 1, class: "partial", inert: false, unplanned: [{dir: "examples/p1", reason: "plan gate G3"},
+    {dir: "examples/p2", reason: "plan gate G3"}, {dir: "examples/v2", reason: "environment (access-denied)"}]}' > "$TMP/coverage.json"
+  "$SH" "$SC" gates "$RUN" --tree "$RUN/base" --base "$BASE" --coverage "$TMP/coverage.json" --out "$TMP/base-gates.txt"
+  recheck
+}
+p_why() { [ "$(why examples/p1) $(why examples/p2) $(why examples/v2)" = "$1" ]; }
+p_all() { p_why "$1 $1 $1"; }
+p_no() { p_case "${1:-}" "${2:-}" "${3:-$P_BLOCK}" && p_all change-not-allowed; } # refused as a whole
+t_p() { p_case "" "" "$P_BLOCK" && p_all covered && jq -e --arg a "$P_ADDR" 'all(.covered[];
+  .witnesses == [{attribute: "statement", example: "examples/e1", address: $a}]) and .covered[2].gate == "design"' "$TMP/out.json" > /dev/null; }
+for sh in bash zsh; do
+  SH=$sh
+  t_p; check "$sh: an added policy statement, planned elsewhere, every example at the same defaults: covered" $?
+done
+SH=bash
+SETS='printf "module \"q\" {\n  source   = \"../../modules/pol\"\n  existing = true\n}\n" >>'
+t_p_set() { p_case "$SETS examples/p1/main.tf; $SETS examples/v2/main.tf" "" "$P_BLOCK" && p_why "input-set covered input-set"; }
+t_p_set; check "added statement: a skipped example that sets an input the statement reads: input-set" $?
+t_p_setmid() { p_case "perl -pi -e 's/(  source = \"..\/pol\"\n)/\$1  attach = false\n/' modules/mid/main.tf" "" "$P_BLOCK" && p_why "covered input-set covered"; }
+t_p_setmid; check "added statement: a module between the skipped example and the statement sets the input: input-set" $?
+t_p_wit() { p_case "$SETS examples/e1/main.tf" "" "$P_BLOCK" && p_all covered && [ "$(q 'all(.covered[]; .witnesses[0].example == "examples/e2")')" = 0 ]; }
+t_p_wit; check "added statement: a planned example that sets the input is no witness, the next one is" $?
+t_p_nowit() { p_case "$SETS examples/e1/main.tf; $SETS examples/e2/main.tf" "" "$P_BLOCK" && p_all no-witness; }
+t_p_nowit; check "added statement: every planned example sets the input: no-witness" $?
+t_p_noattr() { P_JQ='.attributes[] = ["id", "json"]'; p_case "" "" "$P_BLOCK" && p_all no-witness; local s=$?; P_JQ=; return $s; }
+t_p_noattr; check "added statement: a plan that names no statement: no-witness" $?
+t_p_dir() { p_case "" 'printf "# Note\n" > examples/p1/README.md; git add -A; true' "$P_BLOCK" && p_all change-not-allowed; }
+t_p_dir; check "added statement: a file added under a skipped example: change-not-allowed" $?
+
+# The nearest shapes that stay refused: the block's text, then the readers of the document
+TAILB='printf "%s\n" "$X" >> modules/pol/main.tf'
+while IFS='|' read -r name from to; do
+  [ -n "$name" ] || continue
+  p_no "" "" "${P_BLOCK/"$from"/$to}"; check "added statement refused: $name" $?
+done <<'EOF'
+a local in the condition|var.attach|local.attach
+no condition|!var.existing && var.attach ? [1] : []|var.statements
+two instances|[1] : []|[1, 2] : []
+an else branch that is not empty|[1] : []|[1] : [2]
+another block type|dynamic "statement"|dynamic "timeouts"
+another function|trimsuffix(local.arn, ":*")|jsondecode(local.arn)
+a file read|trimsuffix(local.arn, ":*")|file("x.json")
+an index|trimsuffix(local.arn, ":*")|local.arns[0]
+a string with an interpolation|"logs:CreateLogGroup"|"logs:${var.action}"
+another argument|effect    = "Allow"|sid       = "Allow"
+no resources|resources = [|actions   = [
+EOF
+t_p_static() { p_no "" "" '
+  statement {
+    actions   = ["logs:CreateLogGroup"]
+    resources = ["*"]
+  }
+'; }
+t_p_static; check "added statement refused: a static statement" $?
+t_p_more() { p_no "" "perl -pi -e 's/logs:PutLogEvents/logs:*/' modules/pol/main.tf"; }
+t_p_more; check "added statement refused: another line of the document changed beside it" $?
+t_p_other() { p_no "" "perl -pi -e 's/function_name = \"x\"/function_name = \"y\"/' modules/pol/main.tf"; }
+t_p_other; check "added statement refused: another block of the file changed beside it" $?
+reader() { X="$1" p_no "$TAILB"; } # configuration the module already has at the base
+t_p_data() { reader 'data "aws_s3_bucket" "b" {
+  bucket = data.aws_iam_policy_document.logs[0].json
+}'; }
+t_p_data; check "added statement refused: a data source reads the document" $?
+t_p_dpolicy() { reader 'data "aws_iam_x" "b" {
+  policy = data.aws_iam_policy_document.logs[0].json
+}'; }
+t_p_dpolicy; check "added statement refused: a policy argument of a data source reads the document" $?
+t_p_count() { reader 'resource "aws_sns_topic" "t" {
+  count = length(data.aws_iam_policy_document.logs[0].statement)
+}'; }
+t_p_count; check "added statement refused: a count reads the document" $?
+t_p_out() { reader 'output "policy" {
+  value = data.aws_iam_policy_document.logs[0].json
+}'; }
+t_p_out; check "added statement refused: an output reads the document" $?
+t_p_pre() { reader 'resource "aws_sns_topic" "t" {
+  lifecycle {
+    precondition {
+      condition     = length(data.aws_iam_policy_document.logs[0].statement) < 2
+      error_message = "x"
+    }
+  }
+}'; }
+t_p_pre; check "added statement refused: a precondition, which the engine's use list leaves out, reads the document" $?
+t_p_self() { p_no "perl -0pi -e 's/(policy_document\" \"logs\" \\{\n  count = 1\n)/\$1\n  lifecycle {\n    postcondition {\n      condition     = length(self.statement) < 2\n      error_message = \"x\"\n    }\n  }\n/' modules/pol/main.tf"; }
+t_p_self; check "added statement refused: a postcondition of the document reads itself" $?
+t_p_chain() { reader 'data "aws_s3_bucket" "b" {
+  bucket = aws_iam_role_policy.logs.policy
+}'; }
+t_p_chain; check "added statement refused: a data source reads the resource the document feeds" $?
+t_p_tail() { reader 'locals {
+  x = [ # depends_on = [
+    aws_iam_role_policy.logs,
+  ]
+}'; }
+t_p_tail; check "added statement refused: a comment that names depends_on hides no read" $?
+t_p_json() { p_no 'printf "{}\n" > examples/e3/extra.tf.json'; }
+t_p_json; check "added statement refused: a configuration file the engine does not read anywhere in the tree" $?
+t_p_engine() { # an engine without the command
+  local keep="$PATH" s; PATH="$TMP/bin-tamper:$PATH"; export STUB_VJQ='.features -= ["cmd:iam-policy-docs"]'
+  p_no; s=$?; unset STUB_VJQ; PATH="$keep"; return $s
+}
+t_p_engine; check "added statement refused: an engine that does not list cmd:iam-policy-docs" $?
+
+mutate "an input the skipped example sets ignored" 's/def input_set\(\$cls; \$d\): [^\n]*/def input_set(\$cls; \$d): false;/' t_p_set
+mutate "the inputs a module in between sets ignored" 's/\[ "\$z" = "\$2" \] \|\| if names_input/false && if names_input/' t_p_setmid
+mutate "a witness that sets the input taken" 's/   \| select\(\(\$c\.named \/\/ \[\]\) \| index\(\$b\.dir\) \| not\)\n//' t_p_wit
+t_p_index() { p_no "" "" "${P_BLOCK/'trimsuffix(local.arn, ":*")'/'jsondecode(local.arn)'}"; }
+mutate "any function taken in the added block" 's/\|trimsuffix\\\(\$ref, \$str\\\)/|[a-z]+\\(\$ref(?:, \$str)?\\)/' t_p_index
+t_p_local() { p_no "" "" "${P_BLOCK/var.attach/local.attach}"; }
+mutate "a local taken in the condition" 's/my \$cond = [^\n]*/my \$cond = qr{!?(?:var|local)\\.\$id(?: && !?(?:var|local)\\.\$id)*};/' t_p_local
+mutate "removed lines beside the block ignored" 's/  else \{ exit 1 \}\n/  else { \$in = 0 }\n/; s/exit 1 unless \$runs == 1;//; s/\$in = 1; \$add/\$in = 1; next if \/PutLog|logs:\\*\/; \$add/' t_p_more
+mutate "a use that is no managed resource taken" 's/test\("\^aws_\[a-z0-9_\]\+/test("^(data\\\\.)?aws_[a-z0-9_]+/' t_p_dpolicy
+mutate "the mentions of the document not counted" 's/    exit 1 unless \/\^\\s\*policy[^\n]*\n/    next unless \/^\\s*policy\\s*=\/;\n/' t_p_pre
+mutate "a self reference ignored" 's/  exit 1 if \$t =~ \/\\bself\\\.\/;\n//' t_p_self
+mutate "a read of the fed resource ignored" 's/    for my \$u \(\@uses\) [^\n]*\n//' t_p_chain
+mutate "a tree with an unread file taken" 's/ \| select\(all\(\.directories\[\]; \.undecidable == null\)\)//' t_p_json
+mutate "the policy document feature not checked" 's/ && facts_has cmd:iam-policy-docs//' t_p_engine
 
 echo
 if [ "$fails" -eq 0 ]; then echo "skip coverage: all checks hold"; else echo "skip coverage: $fails failed"; exit 1; fi

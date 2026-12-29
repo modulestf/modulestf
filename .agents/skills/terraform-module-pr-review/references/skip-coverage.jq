@@ -70,6 +70,8 @@ def resolve($d): ($d + "/" + .) | split("/")
 # sensitive bit is known and clear; a candidate for another head is no candidate at all.
 def candidates($c; $blocks; $addr; $head):
   [$blocks | sort_by(.dir)[] | select(.plan == "planned" and (.dir | safe_path)) as $b
+   # an added policy statement: the witness leaves every variable it reads at its default
+   | select(($c.named // []) | index($b.dir) | not)
    | ($addr[$b.n | tostring] // null) as $r
    | select($r | type == "object" and .head_sha == $head and .example == $b.dir and (.addresses | type == "array"))
    | ($r.module_calls | if type == "object" then to_entries | sort_by(.key)[] else empty end)
@@ -107,6 +109,10 @@ def witness_part($cls; $blocks; $addr; $head):
 def dir_changed($paths; $d; $h; $b):
   any($paths[]; . as $p | any(([$d] + [($h.lines?, $b.lines?) | .[]? | select(startswith("real ")) | .[5:]])[]; . as $r | $p | startswith($r + "/")));
 
+# An added policy statement reads a variable the skipped example's own scope names: another branch
+# than the witness planned may run there (skip-coverage.md, An added policy statement).
+def input_set($cls; $d): any($cls[].attrs[]; (.named // []) | index($d) != null);
+
 # --- Design skips (skip-coverage.md, Design skips): an example that cannot plan by design, its
 # plan class an environment reason of this closed list, a property of the example and the review
 # role, never of the run. A transient reason (timeout, output-cap, network, throttling) is not here.
@@ -140,8 +146,10 @@ def design_entry($x):
        or any($x.blk.refused[0] | refused_set | .[]; . as $h | any($x.types[]; . as $t | $h | host_reads($t)) | not)) then "denial-unproven"
      # the head validates there, so the early end hides no type error
      elif $k == "refused-host" and $x.blk.validate != ["passed"] then "not-validated"
-     # a changed data source can change what the plan reads, and so what the role is denied
-     elif ($x.wp.allowed | not) or any($x.cls[].attrs[]; .address | startswith("data.")) then "change-not-allowed"
+     # a changed data source can change what the plan reads, and so what the role is denied; an added
+     # policy statement cannot, its document being local and used by managed resources alone
+     elif ($x.wp.allowed | not) or any($x.cls[].attrs[]; (has("named") | not) and (.address | startswith("data."))) then "change-not-allowed"
+     elif input_set($x.cls; $x.d) then "input-set"
      # a changed attribute some expression reads, into a local, a count, a for_each or a data source
      elif any($x.cls[].attrs[]; "\(.address) \(.attribute)" | IN($x.refs[])) then "attribute-referenced"
      elif dir_changed($x.paths; $x.d; $x.h; null) then "dir-changed"
@@ -184,6 +192,7 @@ def skip_coverage($cov; $files; $cls; $addr; $rec; $hg; $bg; $head; $base; $head
          elif $blk == null or $blk.hit == null or $blk.hit.gate != $g.g or ($d | safe_path | not)
            then "plan-record-unusable"
          elif ($allowed | not) then "change-not-allowed"
+         elif input_set($cls; $d) then "input-set"
          elif dir_changed($paths; $d; $h; $b) then "dir-changed"
          elif ($base | sha | not) then "merge-base-unresolved"
          elif $b == null or $b.done != true then "base-record-missing"
@@ -245,6 +254,7 @@ def skip_coverage_runner($cov; $files; $cls; $addr; $rec; $hg; $bg; $head; $base
          elif ($files | length) != $nchanged or ($cls | length) != ($files | length) then "files-incomplete"
          elif $blk == null or $blk.plan != $rs[0] or ($d | safe_path | not) then "plan-record-unusable"
          elif ($wp.allowed | not) then "change-not-allowed"
+         elif input_set($cls; $d) then "input-set"
          elif dir_changed($paths; $d; $h; $b) then "dir-changed"
          elif ($base | sha | not) then "merge-base-unresolved"
          elif $b == null or $b.done != true then "base-record-missing"
