@@ -64,7 +64,7 @@ A change that edits a variable `description` and its generated README row gives 
 
 - the report counted is the one of the merge base tree (`input` is `base`), checked as any report is, and a files list was given;
 - there is no module root prefix, since a configuration outside the module root may read the changed files, which the classifier cannot see;
-- the version report of `mtf-facts` lists `behaviour.constant-description`: a `description` that is not a constant string stops the module from loading, and an older binary reads that change as inert;
+- the version report of `mtf-facts` lists `behaviour.inert-evidence`: an older binary reads as inert a `description` that is not a constant string, an argument outside any block and other shapes Terraform refuses, and a file read through a symbolic link or a dynamic path that climbs;
 - the report's `inert` is true, it holds no trigger and at least one entry, and `capped` is 0;
 - every entry is a `.tf` or `.md` file modified in place, never an added, removed or renamed file, and the files list gives each the status `modified`;
 - the report and the files list name exactly the same files.

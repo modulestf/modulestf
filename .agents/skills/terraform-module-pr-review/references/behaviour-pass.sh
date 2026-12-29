@@ -351,7 +351,7 @@ decl_vars() {
 # file is a .tf or .md file modified in place, and the report and the files list name the same ones.
 # valid_behaviour already holds that an entry with no trigger is inert when nothing is over the cap.
 inert_change() {
-  [ -z "$prefix" ] && [ -n "$diff" ] && [ "$(cat "$out/input")" = base ] && facts_has behaviour.constant-description || return 0
+  [ -z "$prefix" ] && [ -n "$diff" ] && [ "$(cat "$out/input")" = base ] && facts_has behaviour.inert-evidence || return 0
   jq -e --slurpfile d "$out/files-module.json" '.inert == true and .capped == 0 and .triggers == [] and .entries != []
     and all(.entries[]; .change_kind == "modified" and (.path | endswith(".tf") or endswith(".md")))
     and all($d[0][]; .status == "modified")
