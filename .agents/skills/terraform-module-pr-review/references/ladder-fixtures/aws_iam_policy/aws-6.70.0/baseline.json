@@ -1,0 +1,18 @@
+{
+  "actions": [
+    "no-op"
+  ],
+  "after": {
+    "arn": "arn:aws:iam::000000000000:policy/ladder-l3",
+    "attachment_count": 0,
+    "delay_after_policy_creation_in_ms": null,
+    "description": "",
+    "id": "arn:aws:iam::000000000000:policy/ladder-l3",
+    "name": "ladder-l3",
+    "name_prefix": "",
+    "path": "/",
+    "policy": "{\"Statement\":[{\"Action\":\"s3:ListAllMyBuckets\",\"Effect\":\"Allow\",\"Resource\":\"*\"}],\"Version\":\"2012-10-17\"}",
+    "policy_id": "ANPALADDER00000000000",
+    "tags_all": {}
+  }
+}

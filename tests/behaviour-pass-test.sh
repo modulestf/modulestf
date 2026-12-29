@@ -340,6 +340,10 @@ t_unex_kind() { unex . '.triggers |= map(if .id == "T-008" then .change_kind = "
 t_unex_kind; check "unexercised: a modified argument is never marked" $?
 t_unex_levels() { unex . '.triggers |= map(if .id == "T-008" then .levels = ["L1", "L4"] else . end)' && [ "$(marked)" = '["T-014"]' ]; }
 t_unex_levels; check "unexercised: a trigger with a level besides L4 is never marked" $?
+t_unex_sweeplv() { unex . '.triggers |= map(if .id == "T-008" then .levels = ["L3", "L4"] | .value_sweep = {type: "string", cases: []} else . end)' && [ "$(marked)" = '["T-008","T-014"]' ]; }
+t_unex_nosweeplv() { unex . '.triggers |= map(if .id == "T-008" then .levels = ["L3", "L4"] else . end)' && [ "$(marked)" = '["T-014"]' ]; }
+t_unex_sweeplv; check "unexercised: a value sweep beside L4 keeps the mark" $?
+t_unex_nosweeplv; check "unexercised: L3 beside L4 with no value sweep is never marked" $?
 t_unex_addr() { unex . '.triggers |= map(if .id == "T-008" then .address = "data.aws_lb.secondary" elif .id == "T-014" then .address = "module.lb" else . end)' && [ "$(marked)" = '[]' ]; }
 t_unex_addr; check "unexercised: a data source or module call address is never marked" $?
 t_unex_idx() { unex . '.triggers |= map(.address |= sub("aws_lb_listener.secondary"; "aws_lb_listener.secondary[0]"))' && [ "$(marked)" = '["T-008","T-014"]' ]; }
@@ -1584,7 +1588,9 @@ wmutate "the space after id: not required" 's/id:\[ \\t\]\+\(/id:[ \\t]*(/' t_wr
 wmutate "the partial clone check dropped" 's/    elif safe_git_partial; then all="unknown partial clone"\n//' t_wr_partial
 wmutate "the sub component cap dropped" 's/\{0,63\}/*/g' t_wr_long
 wmutate "the wrappers file grammar not checked" 's/if length <= 256 and all\(\.\[\]; test\(\$re\)\) then/if true then/' t_wr_eval_malformed
-wmutate "unexercised: the plan coverage alone not required" 's/ and \$t\.levels == \["L4"\] and / and /' t_unex_cases
+wmutate "unexercised: the plan coverage alone not required" 's/ and \(\$t \| l4_arg\) and \$t\.change_kind/ and \$t.change_kind/' t_unex_cases
+wmutate "unexercised: L3 beside L4 marked with no value sweep" 's/ and \(\.value_sweep \| type == "object"\)//' t_unex_nosweeplv
+wmutate "unexercised: a value sweep takes the mark away" 's/^def l4_arg: .*$/def l4_arg: .levels == ["L4"];/m' t_unex_sweeplv
 wmutate "unexercised: a removal or edit marked" 's/ and \$t\.change_kind == "added"\n      and \(\[/\n      and ([/' t_unex_cases
 wmutate "unexercised: any category marked" 's/and \(\[\$t\.category, \(\$t\.also_categories \/\/ \[\]\)\[\]\] - unex_cats == \[\]\)/and true/' t_unex_cases
 wmutate "unexercised: merged categories not read" 's/\[\$t\.category, \(\$t\.also_categories \/\/ \[\]\)\[\]\] - unex_cats/[\$t.category] - unex_cats/' t_unex_cases
@@ -1659,7 +1665,7 @@ wmutate "identical: the head module calls read for the base" 's/elif \$p\.result
 wmutate "identical: an edited example with no plan diff ignored" 's/elif \$head or \$edited then/elif \$head then/' t_pd_edited
 wmutate "identical: a trigger in an example directory marked" 's/\n           or any\(\$l\.coverage\.examples\[\]; \.dir as \$x \| \$d \| under\(\$x\)\)//' t_pd_inex
 wmutate "identical: a variable with a level marked" 's/ and \$t\.levels == \[\] then "variable"/ then "variable"/' t_pd_valid
-wmutate "identical: an argument at any level marked" 's/-\]\*\$"\)\) and \$t\.levels == \["L4"\]\n/-]*\$"))\n/' t_pd_l1
+wmutate "identical: an argument at any level marked" 's/-\]\*\$"\)\) and \(\$t \| l4_arg\)\n/-]*\$"))\n/' t_pd_l1
 wmutate "identical: coverage with no head calls read" 's/\n           or \(any\(\$l\.coverage\.examples\[\]; \(\.module_calls \| type\) == "object" and \.module_calls != \{\}\) \| not\)//' t_pd_nocalls
 wmutate "identical: a dynamic block over any variable" 's/any\(\$b\.triggers\[\]; \.address == \("var\." \+ \$n\).*?\(\.file \| tdir\) == \$d\)/true/s' t_pd_dynold
 wmutate "identical: a dynamic block over a variable of another directory" 's/ and \(\.file \| tdir\) == \$d\)/)/' t_pd_dyndir
