@@ -1,0 +1,78 @@
+name: mtf-facts-pin
+
+# Keeps the mtf-facts pin current. When modulestf/facts has a newer release, verifies its
+# assets (names, SHA-256 against SHA256SUMS, provenance attestation), opens or updates the
+# one bump pull request and squash merges it once CI succeeds on the commit it pushed.
+# The logic is .github/scripts/mtf-facts-pin-bump.sh.
+#
+# It uses RELEASE_TOKEN of the release-automation environment, as automated-release.yml
+# does: a pull request GITHUB_TOKEN creates gets no checks. Without the secret the job does
+# nothing.
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mtf-facts-pin
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release-automation
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Check the token
+        id: token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::notice::RELEASE_TOKEN is not set; no pin pull request."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.present == 'true'
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Verify the newest release and rewrite the pin
+        if: steps.token.outputs.present == 'true'
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/mtf-facts-pin-bump.sh pin >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the pull request
+        if: steps.pin.outputs.version != ''
+        id: open
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          VERSION: ${{ steps.pin.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/mtf-facts-pin-bump.sh open "$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Merge it once CI succeeds
+        if: steps.open.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          CHECKS_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pin.outputs.version }}
+          PR: ${{ steps.open.outputs.pr }}
+          SHA: ${{ steps.open.outputs.sha }}
+        run: bash .github/scripts/mtf-facts-pin-bump.sh merge "$VERSION" "$PR" "$SHA"
