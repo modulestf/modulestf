@@ -356,7 +356,7 @@ references/check-c-structure.md|or gets the text of a name, tag or description w
 references/check-c-structure.md|or only as [Incomplete text and silent sources](#incomplete-text-and-silent-sources) sets out; MEDIUM otherwise.
 references/check-c-structure.md|("never public" beside an input that makes it public)
 references/check-c-structure.md|is LOW for text that leaves a case out only when all of these hold
-references/check-c-structure.md|To decide this band alone, read the text with `create` and the `create_<x>` style flags on
+references/check-c-structure.md|with each flag on that sits in the `count` or `for_each` of the resource the text names
 references/check-c-structure.md|The text is right for a call that leaves every input it does not name at its default.
 references/check-c-structure.md|In every case where it is wrong, all it gets wrong is the text of a name, a tag or a description.
 references/check-c-structure.md|Nothing the review read uses that text for access
@@ -370,6 +370,8 @@ references/judgment/prefix.md|or only as [Incomplete text and silent sources](..
 references/judgment/prefix.md|`structure.docs-contradict-code`, `structure.validation-missing` or a flattening:
 references/judgment/prefix.md|[C](../check-c-structure.md#incomplete-text-and-silent-sources), [C]
 references/run/check-c.md|[Incomplete text and silent sources](../check-c-structure.md#incomplete-text-and-silent-sources)
+references/check-c-structure.md|Every other input stays at its default.
+references/check-c-structure.md|so that flag stays at its default, the text is wrong for the plain call, and the other bands apply.
 GUARDS
 }
 
@@ -677,7 +679,7 @@ calibration guard 113 dropped~calibration guard~references/check-c-structure.md~
 calibration guard 114 dropped~calibration guard~references/check-c-structure.md~s#or only as \[Incomplete text and silent sources\](\#incomplete-text-and-silent-sources) sets out; MEDIUM otherwise\.#dropped#g
 calibration guard 115 dropped~calibration guard~references/check-c-structure.md~s#("never public" beside an input that makes it public)#dropped#g
 calibration guard 116 dropped~calibration guard~references/check-c-structure.md~s#is LOW for text that leaves a case out only when all of these hold#dropped#g
-calibration guard 117 dropped~calibration guard~references/check-c-structure.md~s#To decide this band alone, read the text with `create` and the `create_<x>` style flags on#dropped#g
+calibration guard 117 dropped~calibration guard~references/check-c-structure.md~s#with each flag on that sits in the `count` or `for_each` of the resource the text names#dropped#g
 calibration guard 118 dropped~calibration guard~references/check-c-structure.md~s#The text is right for a call that leaves every input it does not name at its default\.#dropped#g
 calibration guard 119 dropped~calibration guard~references/check-c-structure.md~s#In every case where it is wrong, all it gets wrong is the text of a name, a tag or a description\.#dropped#g
 calibration guard 120 dropped~calibration guard~references/check-c-structure.md~s#Nothing the review read uses that text for access#dropped#g
@@ -691,6 +693,8 @@ calibration guard 127 dropped~calibration guard~references/judgment/prefix.md~s#
 calibration guard 128 dropped~calibration guard~references/judgment/prefix.md~s#`structure\.docs-contradict-code`, `structure\.validation-missing` or a flattening:#dropped#g
 calibration guard 129 dropped~calibration guard~references/judgment/prefix.md~s#\[C\](\.\./check-c-structure\.md\#incomplete-text-and-silent-sources), \[C\]#dropped#g
 calibration guard 130 dropped~calibration guard~references/run/check-c.md~s#\[Incomplete text and silent sources\](\.\./check-c-structure\.md\#incomplete-text-and-silent-sources)#dropped#g
+calibration guard 131 dropped~calibration guard~references/check-c-structure.md~s#Every other input stays at its default\.#dropped#g
+calibration guard 132 dropped~calibration guard~references/check-c-structure.md~s#so that flag stays at its default, the text is wrong for the plain call, and the other bands apply\.#dropped#g
 EOF
 
 echo

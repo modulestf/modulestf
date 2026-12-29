@@ -67,7 +67,7 @@
 
 ## Incomplete text and silent sources
 
-`structure.docs-contradict-code` is LOW for text that leaves a case out only when all of these hold. To decide this band alone, read the text with `create` and the `create_<x>` style flags on, so that a queue that is off by default does not hide its name.
+`structure.docs-contradict-code` is LOW for text that leaves a case out only when all of these hold. To decide this band alone, read the text with the module's `create` on and with each flag on that sits in the `count` or `for_each` of the resource the text names. Every other input stays at its default.
 
 - The text is right for a call that leaves every input it does not name at its default.
 - In every case where it is wrong, all it gets wrong is the text of a name, a tag or a description.
@@ -77,7 +77,9 @@ When one of them fails or cannot be settled, this band does not hold and the oth
 
 For example, `dlq_name` says "If omitted, the value of `name` with the suffix `-dlq` is used", and `create_dlq` defaults to `false`. With `create_dlq` on that is so for `name = "orders"`. With `fifo_queue = true` the name also ends in `.fifo`, with `use_name_prefix = true` it is a prefix, and a `name` that ends in `.fifo` loses that ending first. Only the text of the name differs: one LOW finding.
 
-When a source only documents another value for the same effect and says nothing of the text's value, it is LOW, with the fix naming the documented value, unless the page lists the argument's valid values as a closed list and the text names a scalar value, or a list element, that is not on it, which is the failing-apply HIGH; an empty list, null or an omitted argument is not a value outside the list.
+Not this band: a text says the primary queue has the tag `CostCenter = "messaging"`, and the code sets that tag only with `create_dlq = true`. The `count` of the primary queue does not read `create_dlq`, so that flag stays at its default, the text is wrong for the plain call, and the other bands apply.
+
+When a source only documents another value for the same effect and says nothing of the text's value, the finding is LOW, with the fix naming the documented value, unless the page lists the argument's valid values as a closed list and the text names a scalar value, or a list element, that is not on it, which is the failing-apply HIGH; an empty list, null or an omitted argument is not a value outside the list.
 
 ## Flat single block
 

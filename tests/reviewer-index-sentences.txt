@@ -858,14 +858,17 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 -	references/check-c-structure.md	A contradiction needs the module's code, a page or fact sheet this review read, or a cited source that shows the text false: when a source only documents another value for the same effect and says nothing of the text's value, it is LOW, with the fix naming the documented value, unless the page lists the argument's valid values as a closed list and the text names a scalar value, or a list element, that is not on it, which is the failing-apply HIGH; an empty list, null or an omitted argument is not a value outside the list.
 +	references/check-c-structure.md	A contradiction needs the module's code, a page or fact sheet this review read, or a cited source that shows the text false.
 +	references/check-c-structure.md	A reference that follows the real value, such as the resource's own `arn` or the local that builds the name, is no such use.
++	references/check-c-structure.md	Every other input stays at its default.
 +	references/check-c-structure.md	For example, `dlq_name` says "If omitted, the value of `name` with the suffix `-dlq` is used", and `create_dlq` defaults to `false`.
++	references/check-c-structure.md	Not this band: a text says the primary queue has the tag `CostCenter = "messaging"`, and the code sets that tag only with `create_dlq = true`.
 +	references/check-c-structure.md	Only the text of the name differs: one LOW finding.
 -	references/check-c-structure.md	Silence is never MEDIUM or HIGH.
 +	references/check-c-structure.md	Source silence is never MEDIUM or HIGH.
 +	references/check-c-structure.md	Text that says the module cannot do what one of its inputs does is not judged here: its own bands win.
++	references/check-c-structure.md	The `count` of the primary queue does not read `create_dlq`, so that flag stays at its default, the text is wrong for the plain call, and the other bands apply.
 +	references/check-c-structure.md	The `summary` names the input that makes the case left out.
-+	references/check-c-structure.md	To decide this band alone, read the text with `create` and the `create_<x>` style flags on, so that a queue that is off by default does not hide its name.
-+	references/check-c-structure.md	When a source only documents another value for the same effect and says nothing of the text's value, it is LOW, with the fix naming the documented value, unless the page lists the argument's valid values as a closed list and the text names a scalar value, or a list element, that is not on it, which is the failing-apply HIGH; an empty list, null or an omitted argument is not a value outside the list.
++	references/check-c-structure.md	To decide this band alone, read the text with the module's `create` on and with each flag on that sits in the `count` or `for_each` of the resource the text names.
++	references/check-c-structure.md	When a source only documents another value for the same effect and says nothing of the text's value, the finding is LOW, with the fix naming the documented value, unless the page lists the argument's valid values as a closed list and the text names a scalar value, or a list element, that is not on it, which is the failing-apply HIGH; an empty list, null or an omitted argument is not a value outside the list.
 +	references/check-c-structure.md	When one of them fails or cannot be settled, this band does not hold and the other bands of the rule apply as if this section were absent.
 +	references/check-c-structure.md	With `create_dlq` on that is so for `name = "orders"`.
 +	references/check-c-structure.md	With `fifo_queue = true` the name also ends in `.fifo`, with `use_name_prefix = true` it is a prefix, and a `name` that ends in `.fifo` loses that ending first.
