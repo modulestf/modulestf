@@ -743,7 +743,7 @@ def texts: {
   "todo-lead-7": "Nothing blocks merge. The items below are optional.",
   "todo-lead-7-jobless": "Nothing in the change blocks merge. The workflow item below needs a maintainer; any other item is optional.",
   "todo-lead-0": "This change is breaking. Merge it in the next major release. To merge it sooner, restore compatibility with the fixes named below. Any checklist items below also block merge.",
-  "todo-checks": "Fix the failing checks.",
+  "todo-checks": "Fix the failing checks, or re-run them if your change did not cause the failure.",
   "todo-mergeability": "Resolve the merge conflict.",
   "todo-rebase": "Rebase the branch on its base branch to resolve the merge conflict.",
   "todo-review-decision": "Address the requested changes.",

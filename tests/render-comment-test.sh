@@ -869,13 +869,13 @@ t_pr88; check "what to do: pull request 88, the whole body byte for byte" $?
 
 HI="$(f structure.docs-contradict-code HIGH a.tf 1 "S." "F." | list wt-hi)"
 render "$HI" "" "$(checks wt-fail fail)"
-todo_is "rule 2 and a failing check" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks.' \
+todo_is "rule 2 and a failing check" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
   '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.'
 render "$HI" "$(host wt-conflict '.signals.mergeability = "fail" | .unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')"
 todo_is "rule 2, a merge conflict and two open threads" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Resolve the merge conflict.' \
   '- [ ] Resolve the 2 open review threads.' '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.'
 render "$NONE" "$(host wt-r3 '.signals.mergeability = "fail" | .signals.review_decision = "fail"')" "$(checks wt-r3 fail)"
-todo_is "rule 3 alone, every failing signal in order" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks.' \
+todo_is "rule 3 alone, every failing signal in order" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
   '- [ ] Resolve the merge conflict.' '- [ ] Address the requested changes.'
 t_r4() {
   { f review.check-not-run MEDIUM . null "Check B did not run." "no code change: none."
@@ -944,7 +944,7 @@ todo_is "rule 0, the groups as plain bullets and item e a bullet" '### What to d
   '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
   '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- Optional: `structure.grouping` at `d.tf:4`.' "- $GEN"
 render "$R0" "" "$(checks wt-r0 fail)"
-todo_is "rule 0 with a failing check, which makes item e a checkbox" '### What to do' '' "$LEAD_0" '' '- [ ] Fix the failing checks.' \
+todo_is "rule 0 with a failing check, which makes item e a checkbox" '### What to do' '' "$LEAD_0" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
   '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
   '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- Optional: `structure.grouping` at `d.tf:4`.' "- [ ] $GEN"
 R0M="$(jq '. + [{id: "F-900", rule_id: "structure.flag-polarity", severity: "MEDIUM", file: "e.tf", line: 5, summary: "W.", suggested_fix: "J.", source: "llm"}]' "$TMP/wt-r0.json" > "$TMP/wt-r0m.json"; echo "$TMP/wt-r0m.json")"
@@ -1541,7 +1541,7 @@ mutate "the cap read only when every trigger is outside Terraform" 's/and any\(n
 mutate "the outside-Terraform rationale not used" 's/and \$in\.nonhcl_cap then tx\("rationale-7-nonhcl"\)/and false then tx("rationale-7-nonhcl")/' t_nh_all
 # Job-less workflow runs: CI that never ran. Ended action_required or failure with every read
 # complete and nothing else open, the signal is jobless: approve with nits at best, one line each,
-# named by file or unnamed, and a maintainer item in place of the author's "Fix the failing checks."
+# named by file or unnamed, and a maintainer item in place of the author's request about failing checks.
 JL='.jobless = [{workflow: "unit-test.yml", conclusion: "failure"}, {workflow: null, conclusion: "action_required"}]'
 t_jobless() {
   render "$NONE" "" "$(checks jl unknown "$JL"' | .check_runs = []')"
@@ -1552,7 +1552,7 @@ t_jobless() {
     && grep -qxF 'Checks: workflow `unit-test.yml` ended `failure` without starting a job, so its tests never ran and say nothing about this change.' "$O/comment.md" \
     && grep -qxF 'Checks: workflow (unnamed) ended `action_required` without starting a job, so its tests never ran and say nothing about this change.' "$O/comment.md" \
     && grep -qxF -- '- [ ] Maintainer: approve or re-run the workflows that never started a job: `unit-test.yml`, (unnamed).' "$O/comment.md" \
-    && ! grep -qF 'Fix the failing checks.' "$O/comment.md" && ! grep -qF 'Check results could not be read' "$O/comment.md"
+    && ! grep -qF 'Fix the failing checks' "$O/comment.md" && ! grep -qF 'Check results could not be read' "$O/comment.md"
 }
 t_jobless; check "checks: job-less runs alone are approve with nits at best, with a maintainer item" $?
 t_jobless_one() {
@@ -1597,7 +1597,7 @@ t_jobless_ci() {
 t_jobless_ci; check "checks: a job-less run is no test evidence for a change outside Terraform" $?
 t_jobless_fail() {
   render "$NONE" "" "$(checks jlf fail "$JL")"
-  [ "$(rule)" = 3 ] && grep -qxF -- '- [ ] Fix the failing checks.' "$O/comment.md" \
+  [ "$(rule)" = 3 ] && grep -qxF -- '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' "$O/comment.md" \
     && grep -qF 'Maintainer: approve or re-run the workflows' "$O/comment.md"
 }
 t_jobless_fail; check "checks: a real failing check run still blocks at rule 3, beside the maintainer item" $?
