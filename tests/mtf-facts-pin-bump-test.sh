@@ -39,7 +39,7 @@ case "$1 $2" in
   "attestation verify") [ ! -f "$STUB/attest.fail" ] || ! grep -qF -- "$(cat "$STUB/attest.fail")" <<< "$3" || exit 1
     cat "$STUB/subjects.json" ;;
   "pr create") echo "$GH_TOKEN" >> "$STUB/write.token"; echo https://github.com/o/r/pull/7 ;;
-  "pr edit") echo "$GH_TOKEN" >> "$STUB/write.token" ;;
+  "pr edit") echo "$GH_TOKEN" >> "$STUB/write.token"; [ ! -f "$STUB/edit.fail" ] ;;
   *) exit 1 ;;
 esac
 EOF
@@ -105,9 +105,9 @@ run() { # one run from a checkout of master -> $RC, $TMP/out (stdout), $TMP/err
 remote() { git -C "$TMP/origin" rev-parse -q --verify "refs/heads/${1:-bot/mtf-facts-pin}"; }
 says() { grep -qF -- "$1" "$TMP/out"; }
 called() { grep -qE "^pr $1" "$STUB/gh.log"; }
-pull() { # number state sha title [base] -> added to the pull requests of the bump branch
-  jq --argjson n "$1" --arg s "$2" --arg h "$3" --arg t "$4" --arg b "${5:-master}" \
-    '. + [{number: $n, state: $s, title: $t, head: {sha: $h}, base: {ref: $b}}]' "$STUB/pulls.json" > "$STUB/p" && mv "$STUB/p" "$STUB/pulls.json"
+pull() { # number state sha title [base] [text] -> added to the pull requests of the bump branch
+  jq --argjson n "$1" --arg s "$2" --arg h "$3" --arg t "$4" --arg b "${5:-master}" --arg y "${6:-}" \
+    '. + [{number: $n, state: $s, title: $t, head: {sha: $h}, base: {ref: $b}, body: $y}]' "$STUB/pulls.json" > "$STUB/p" && mv "$STUB/p" "$STUB/pulls.json"
 }
 V='fix(pr-review): Pin mtf-facts v1.10.0'
 quiet() { ! called '(create|edit|merge)'; } # no write to any pull request
@@ -180,7 +180,7 @@ closed "$V" other; check "a closed pull request against another branch does not 
 
 opened() { # pull request #7 open for the bump branch on current master
   world; run; H="$(remote)"
-  pull 7 open "$H" "$V"
+  pull 7 open "$H" "$V" master "Verified for commit $H: the release is published."
 }
 named() { grep -qF "Verified for commit $1:" "$STUB/gh.log"; } # the body names the verified commit
 t_body() { world; run; named "$(remote)" && grep -qF 'A person merges this.' "$STUB/gh.log" && grep -qF 'CI is green' "$STUB/gh.log"; }
@@ -206,11 +206,34 @@ t_other_pin() { # the job's shape and subject, another hash
   opened; echo '[]' > "$STUB/pulls.json"; G checkout -q -B edit "$H"
   jq '.platforms.linux_amd64.sha256 = ("0" * 64)' "$TMP/clone/$PIN" > "$STUB/p" && cp "$STUB/p" "$TMP/clone/$PIN"
   G add -A; T commit -q --amend --no-edit; G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"; run
-  [ "$(remote)" != "$H" ] && rebuilt v1.10.0 && named "$(remote)" && [ "$(pin_on | jq -r .platforms.linux_amd64.sha256)" != "$(printf %064d 0)" ]
+  [ "$RC" = 0 ] && says 'has no open pull request' && [ "$(remote)" = "$H" ] && quiet
 }
-t_other_pin; check "rebuilds a current branch whose pin is not the verified one before opening it" $?
-opened; echo '[]' > "$STUB/pulls.json"; advance; run
-check "opens the pull request again after rebuilding a branch that has none" "$(rebuilt v1.10.0 && called create && ! called edit; echo $?)"
+t_other_pin; check "leaves a current branch with no pull request whose pin is not the verified one" $?
+t_behind_no_pr() { opened; echo '[]' > "$STUB/pulls.json"; advance; run
+  [ "$RC" = 0 ] && says 'has no open pull request' && [ "$(remote)" = "$H" ] && quiet; }
+t_behind_no_pr; check "does not overwrite a branch that is behind master and has no pull request" $?
+amend() { # a person changes the pin and keeps the commit's subject and shape
+  G checkout -q -B edit "$H"
+  jq '.platforms.linux_amd64.sha256 = ("0" * 64)' "$TMP/clone/$PIN" > "$STUB/p" && cp "$STUB/p" "$TMP/clone/$PIN"
+  G add -A; T commit -q --amend --no-edit; G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"
+}
+unnamed() { [ "$RC" = 0 ] && says 'is not the commit pull request #7 names' && [ "$(remote)" = "$H" ] && quiet; }
+t_amended() { opened; amend; advance; run; unnamed; }
+t_amended; check "does not overwrite an amended commit when master moves" $?
+opened; amend; run; check "does not call an amended commit current" "$(unnamed; echo $?)"
+text() { jq --arg y "$1" '.[0].body = $y' "$STUB/pulls.json" > "$STUB/p" && mv "$STUB/p" "$STUB/pulls.json"; }
+unreadable() { opened; text "$1"; advance; run; unnamed; }
+unreadable ''; check "stops on an empty pull request text" "$(unnamed; echo $?)"
+unreadable 'Pins mtf-facts.'; check "stops on a text that names no commit" "$(unnamed; echo $?)"
+opened; text "Verified for commit $H: a"$'\n'"Verified for commit $C0: b"; advance; run
+check "stops on a text that names two commits" "$(unnamed; echo $?)"
+opened; text "Verified for commit $H: edited on the web."$'\r'; advance; run
+check "reads a text with CRLF line ends" "$(rebuilt v1.10.0; echo $?)"
+t_edit_failed() { # the push succeeds and the edit fails: the text names the old commit
+  opened; advance; touch "$STUB/edit.fail"; run; [ "$RC" != 0 ] && [ "$(remote)" != "$H" ] || return 1
+  rm "$STUB/edit.fail"; H="$(remote)"; run; unnamed && says 'editing the text after a push failed'
+}
+t_edit_failed; check "stops for a person after a push whose text edit failed" $?
 t_lease() { opened; advance; touch "$STUB/race"; run; [ "$RC" != 0 ] && [ "$(remote)" = "$(remote master)" ] && quiet; }
 t_lease; check "does not overwrite a branch that moved after it was read" $?
 
@@ -258,6 +281,8 @@ mutate "a plain force push" 's/--force-with-lease=refs\/heads\/\$BRANCH:\$old/--
 mutate "the draft check of the release dropped" 's/die "\$version is a draft or a prerelease"/true/' t_turned_draft
 mutate "a current pull request rebuilt" 's/if \[ -n "\$pr" \] && is_current; then[^\n]*\n//' t_current_pr
 mutate "a current branch replaced" 's/if is_current && git show[^\n]*; then/if false; then/' t_current_branch
+mutate "an amended head taken" 's/  \[ "\$named" = "\$old" \] \|\|\n[^\n]*\n/  true\n/' t_amended
+mutate "a branch with no pull request overwritten" 's/\[ -z "\$old" \] \|\| \[ -n "\$pr" \] \|\| needs_person[^\n]*\n//' t_behind_no_pr
 mutate "another pin opened as verified" 's/ && git show "\$old:\$PIN" \| cmp -s - "\$TMPD\/pin\.json"//' t_other_pin
 mutate "the verified commit not named" 's/Verified for commit \$1:/Verified:/' t_body
 

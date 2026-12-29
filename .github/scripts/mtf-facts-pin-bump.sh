@@ -109,6 +109,14 @@ if [ -n "$old" ]; then
     needs_person "stops: $BRANCH is not one commit of this job changing only the pin file"
 fi
 pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
+# A person may amend the job's commit and keep its shape. With a pull request open, only the
+# head its text names as verified is rebuilt or left to be merged.
+if [ -n "$old" ] && [ -n "$pr" ]; then
+  named="$(jq -r --argjson n "$pr" '.[] | select(.number == $n) | .body // ""' <<< "$pulls" |
+    sed -n 's/^Verified for commit \([0-9a-f]\{40\}\):.*/\1/p')" || die "cannot read the text of pull request #$pr"
+  [ "$named" = "$old" ] ||
+    needs_person "stops: the head of $BRANCH is not the commit pull request #$pr names as verified: a person pushed to it, or editing the text after a push failed"
+fi
 open_pr() { # COMMIT: opens or retitles the pull request; the body names the verified commit
   local body
   body="Pins mtf-facts $newest.
@@ -139,6 +147,8 @@ if is_current && git show "$old:$PIN" | cmp -s - "$TMPD/pin.json"; then
   open_pr "$old"
   done_with "opened pull request #$pr for the current $BRANCH"
 fi
+# With no pull request open nothing says who wrote the head, so it is not overwritten.
+[ -z "$old" ] || [ -n "$pr" ] || needs_person "stops: $BRANCH has no open pull request that says what was verified; delete the branch to have it built again"
 git checkout -q -B "$BRANCH"
 cp "$TMPD/pin.json" "$PIN"
 git add -- "$PIN"
