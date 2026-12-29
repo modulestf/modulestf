@@ -3143,7 +3143,7 @@ EBQ='{resource_changes: [{address: "module.o.module.i.aws_x.x[\"k\"]", change: {
     values: {statement: [], filter: [{v: 1}], ids: [], names: []}, sensitive_values: {}}]}}},
   configuration: {root_module: {resources: [{address: "data.aws_x.x", mode: "data", expressions: {names: {constant_value: []}, filter: [{}]}}],
     module_calls: {o: {module: {module_calls: {i: {module: {resources: [{address: "aws_x.x", mode: "managed", expressions:
-      ((["a_list", "a_map", "a_null", "a_false", "a_sens", "a_unk", "a_part"] | map({(.): {references: ["x"]}}) | add) + {b_static: [{}], b_static_unk: [{}]})}]}}}}}}}}'
+      ((["a_list", "a_map", "a_null", "a_false", "a_sens", "a_unk", "a_part"] | map({(.): {references: ["x"]}}) | add) + {b_static: [{}], b_static_unk: [{}]})}]}}}}}}}}}'
 o="$(aj "$(jq -n -c "$EBQ")" nosha)"
 check "empty block: arguments set to [], {}, false or unknown count; of blocks and computed values only one the plan holds a value for" \
   "$(eb '.attributes["module.o.module.i.aws_x.x"] == ["a_false","a_list","a_map","a_sens","a_unk","b_gen","b_labels","b_nulls","b_one","b_other","b_static","c_num"]')"
