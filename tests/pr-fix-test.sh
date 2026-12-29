@@ -81,6 +81,10 @@ if [ -e "$TMP/attack" ] && [ "\$1" = validate ]; then
     "$REALGIT" config -f "\$c" --list | LC_ALL=C sort > "\$d/config-keys.txt"
   done
 fi
+# Plant mode: provider code that puts something in place of a run's file.
+if [ -e "$TMP/plant" ] && [ "\$1" = validate ]; then
+  for c in "$TMP"/tmp/pr-fix.*/state.json; do [ ! -f "\$c" ] || sh "$TMP/plant" "\${c%/state.json}"; done
+fi
 for f in "\${AWS_SHARED_CREDENTIALS_FILE:-\$HOME/.aws/credentials}" "\$HOME/.aws/credentials" \
   "\${GH_CONFIG_DIR:-\$HOME/.config/gh}/hosts.yml" "\$HOME/.netrc" "\$HOME/.terraformrc"; do
   cat "\$f" >> "$TMP/tf-read.log" 2> /dev/null
@@ -257,8 +261,9 @@ retrust() {
 CG() { env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$REALGIT" -C "$RUN/clone" "$@"; }
 GATE() { fr gate "$RUN" > "$TMP/gate.last" 2>&1; }
 LIVE() { api repos/o/r/pulls/7 "$(PR_JSON ".head.sha = \"$(CG rev-parse HEAD)\" | ${1:-.}")"; } # GitHub's view after the push
-REPLIES() { # file, items [overrides]: replies confirmed with the target, the new SHA and the file's digest
-  local f="$1" i="$2"; shift 2
+REPLIES() { # file, items [overrides]: replies confirmed with the target, the new SHA and the file's digest; a draft with no endpoint takes the pinned one
+  local f="$TMP/replies.ep" i="$2"
+  JL --slurpfile s "$RUN/state.json" 'include "fix-run"; map(if has("endpoint") then . else .endpoint = (.item as $i | ($s[0] | reply_endpoint($i)) // "none") end)' "$1" > "$f"; shift 2
   fr replies "$RUN" --target o/r#7 --file "$f" --confirm-items "$i" --confirm-head "$(sed -n 's/^new SHA: //p' "$TMP/gate.last")" \
     --confirm-replies "$(shasum -a 256 < "$f" | cut -d' ' -f1)" "$@"
 }
@@ -648,7 +653,7 @@ t_items() { # the frozen set: origins, eligibility, endpoints
   fr apply "$RUN" --item V-501 > /dev/null && fr round "$RUN" > /dev/null || return 1
   grep -q '^Apply: F-001, V-501, T-601$' "$RUN/rounds/1/task.md" && grep -q '^Review loop: caller$' "$RUN/rounds/1/task.md" &&
     grep -q '^Draft only: T-602, C-701$' "$RUN/rounds/1/task.md" && grep -qx 'variables.tf' "$RUN/rounds/1/hint.txt" &&
-    grep -qx "Edit rule: $(dirname "$FR")/write-path.md" "$RUN/rounds/1/task.md" && ! grep -q 'allow' "$RUN/rounds/1/task.md" || { cat "$RUN/rounds/1/task.md"; return 1; }
+    grep -qx "Edit rule: $(dirname "$FR")/write-path.md, section Allowed Paths" "$RUN/rounds/1/task.md" && ! grep -q 'allow' "$RUN/rounds/1/task.md" || { cat "$RUN/rounds/1/task.md"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_items; check "items: frozen once, origins and eligibility, apply only by id, thread replies to the top comment, the round task with the edit rule and the hint" $?
@@ -1195,7 +1200,8 @@ t_replies_merge() { # F-001: every round's reply drafts, the latest per item
   fr round "$RUN" > /dev/null || return 1
   printf '[{"item": "T-601", "body": "v2"}]\n' > "$RUN/rounds/2/replies.json"
   fr compare "$RUN" --round 2 --findings "$TMP/empty.json" > /dev/null && fr gate "$RUN" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
-  [ "$(jq -c 'sort_by(.item)' "$OUT/replies.json")" = '[{"item":"C-701","body":"c"},{"item":"T-601","body":"v2"}]' ] || { cat "$OUT/replies.json"; return 1; }
+  [ "$(jq -c 'sort_by(.item)' "$OUT/replies.json")" = '[{"item":"C-701","body":"c","endpoint":"repos/o/r/issues/7/comments"},{"item":"T-601","body":"v2","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] &&
+    grep -qx 'reply: T-601 to repos/o/r/pulls/7/comments/601/replies' "$TMP/t.out" || { cat "$OUT/replies.json"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_replies_merge; check "gate: the reply drafts of every round, the latest per item" $?
@@ -1348,6 +1354,222 @@ t_replies_confirm() { # SN-003: replies post only the drafts the gate showed, an
 }
 t_replies_confirm; check "replies: the drafts' digest and the live head must match the confirmation; a faked pushed.json or rewritten drafts post nothing" $?
 
+# --- 14b. No head code after a host write; the reply threads and posted replies; bot notices; bumped examples ---
+
+HW="round verify apply commit generate"
+hw_all() { # expected text: each of the five commands refuses with it, keeps the run and starts no terraform
+  local c a; : > "$TMP/tf-cwd.log"
+  for c in $HW; do
+    case "$c" in verify | commit) a="--round 1" ;; apply) a="--item C-701" ;; *) a="" ;; esac
+    # shellcheck disable=SC2086 # the arguments are split on purpose
+    fr "$c" "$RUN" $a > "$TMP/t.out" 2>&1 && { echo "$c ran"; return 1; }
+    grep -q "$1" "$TMP/t.out" && [ -d "$RUN" ] || { echo "$c:"; cat "$TMP/t.out"; return 1; }
+  done
+  [ ! -s "$TMP/tf-cwd.log" ]
+}
+drafted_run() { # a gated run with one conversation reply and one thread reply drafted, in $OUT/replies.json
+  fx_default; reviewed_run || return 1
+  printf '[{"item": "C-701", "body": "Not changed."}, {"item": "T-602", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
+  GATE || { cat "$TMP/gate.last"; return 1; }
+  : > "$FX/posted.log"; : > "$FX/gh-argv.log"
+}
+t_hw_push() { # after the push each command refuses; so it does with the new record gone and the digests rewritten
+  fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1
+  hw_all 'this run wrote to the host already (host-write.txt)' || return 1
+  rm -f "$RUN/host-write.txt"; retrust
+  hw_all 'this run wrote to the host already (pushed.json)' && fr cleanup "$RUN" > /dev/null
+}
+t_hw_push; check "host write: after the push, round, verify, apply, commit and generate refuse and no terraform runs" $?
+t_hw_deleted() { # the records deleted: the trust record still names them, and the next command aborts
+  fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1
+  rm -f "$RUN/host-write.txt" "$RUN/pushed.json"; : > "$TMP/tf-cwd.log"
+  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'a trust file differs from its recorded digest' "$TMP/t.out" && [ ! -e "$RUN" ] && [ ! -s "$TMP/tf-cwd.log" ] || { cat "$TMP/t.out"; return 1; }
+}
+t_hw_deleted; check "host write: deleted records do not reopen the run, the trust record aborts it" $?
+t_hw_live() { # every record gone and the digests rewritten: the live head shows the push; an unread head refuses; an author's head does not
+  fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1; LIVE
+  rm -f "$RUN/host-write.txt" "$RUN/pushed.json"; retrust
+  # A shallow file head code can write turns an ancestry question around; the clone is not asked.
+  CG rev-parse HEAD > "$RUN/clone/.git/shallow"
+  hw_all "the pull request's head is no longer the pinned head" || return 1
+  fr cleanup "$RUN" > /dev/null
+  fx_default; reviewed_run || return 1
+  mv "$FX/api/repos/o/r/pulls/7.json" "$TMP/pr7.json"
+  hw_all "the pull request's head cannot be read" || return 1
+  api repos/o/r/pulls/7 "$(PR_JSON '.head.sha = "1111111111111111111111111111111111111111"')"
+  hw_all "the pull request's head is no longer the pinned head" && fr cleanup "$RUN" > /dev/null
+}
+t_hw_live; check "host write: with every local record gone any live head but the pinned one refuses, a planted shallow file included, and so does an unreadable head" $?
+plant() { # kind, path: put it there
+  case "$1" in link) ln -s /dev/null "$2" ;; dangling) ln -s /nonexistent/x "$2" ;; fifo) mkfifo "$2" ;; dir) mkdir "$2" ;;
+    hard) printf x > "$TMP/hard-src"; ln "$TMP/hard-src" "$2" ;; empty) : > "$2" ;; esac
+}
+t_hw_plant() { # a host-write.txt planted by provider code during verify, or by a process it left, is never read as absent
+  local k
+  fx_default; reviewed_run || return 1
+  echo 'ln -s /dev/null "$1/host-write.txt"' > "$TMP/plant"; fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1; k=$?; rm -f "${TMP:?}/plant"
+  [ "$k" = 1 ] && grep -q 'a trust file changed during verification' "$TMP/t.out" && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
+  for k in link fifo hard dir; do
+    reviewed_run || return 1
+    plant "$k" "$RUN/host-write.txt"
+    # The record rewritten to match does not help: the file is refused for what it is.
+    sed 's/^absent host-write.txt$/irregular host-write.txt/' "$OUT/trust.sha256" > "$TMP/tr" && cat "$TMP/tr" > "$OUT/trust.sha256"
+    fr gate "$RUN" > "$TMP/t.out" 2>&1 && { echo "$k passed"; return 1; }
+    grep -q 'a trust file is not a regular file with one name' "$TMP/t.out" && [ ! -e "$RUN" ] || { echo "$k"; cat "$TMP/t.out"; return 1; }
+  done
+}
+t_hw_plant; check "host write: a planted link, fifo, hard link or directory aborts, during verify and at the next command" $?
+t_hw_race() { # planted between the trust check and the append, through a date shim: refused before the push, no hang
+  local k d; d="$(command -v date)"
+  fx_default; reviewed_run && GATE || return 1
+  mkdir -p "$TMP/dateshim"; printf '#!/bin/bash\n[ ! -f "%s/race" ] || . "%s/race"\nexec "%s" "$@"\n' "$TMP" "$TMP" "$d" > "$TMP/dateshim/date"; chmod +x "$TMP/dateshim/date"
+  : > "$TMP/git-argv.log"
+  for k in link hard fifo; do
+    { declare -f plant; printf 'TMP=%q; plant %s %q\n' "$TMP" "$k" "$RUN/host-write.txt"; } > "$TMP/race"
+    PATH="$TMP/dateshim:$PATH" PUSH > "$TMP/t.out" 2>&1 && { echo "$k pushed"; return 1; }
+    rm -f "${TMP:?}/race" "${RUN:?}/host-write.txt"
+    grep -q 'the host write record cannot be written; nothing written to the host' "$TMP/t.out" && ! grep -q ' push ' "$TMP/git-argv.log" || { echo "$k"; cat "$TMP/t.out"; return 1; }
+  done
+  PUSH > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
+}
+t_hw_race; check "host write: a link, hard link or fifo planted right before the append refuses with nothing pushed" $?
+t_hw_forms() { # each record in any form closes the run; a posted list that is no regular file posts nothing
+  local f k
+  drafted_run || return 1
+  for f in pushed.json:dangling pushed.json:empty unlock.txt:fifo posted.txt:link posted.txt:empty; do
+    k="${f#*:}"; f="${f%:*}"; plant "$k" "$RUN/$f"
+    fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "$f $k passed"; return 1; }
+    rm -f "${RUN:?}/${f:?}"
+    grep -qF "this run wrote to the host already ($f)" "$TMP/t.out" || { echo "$f $k"; cat "$TMP/t.out"; return 1; }
+  done
+  plant link "$RUN/posted.txt"
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'the posted list is not a regular file' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  rm -f "${RUN:?}/posted.txt"; fr cleanup "$RUN" > /dev/null
+}
+t_hw_forms; check "host write: each record closes the run in any form, and a planted posted list posts nothing" $?
+t_left_out() { # a draft for a finding and one for an item decided no-request are left out at the gate and named; the others post; with none left there is no file
+  fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
+    fr round "$RUN" > /dev/null && fix_edit || return 1
+  printf '[{"item": "F-001", "decision": "apply"}, {"item": "T-601", "decision": "apply"}, {"item": "C-701", "decision": "no-request"}]\n' > "$RUN/rounds/1/dispositions.json"
+  fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && echo '[]' > "$TMP/empty.json" && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > /dev/null || return 1
+  printf '[{"item": "F-001", "body": "Fixed."}, {"item": "C-701", "body": "Noted."}, {"item": "T-602", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
+  GATE && grep -qxF 'reply drafts left out: F-001 (no comment to answer), C-701 (no-request)' "$TMP/gate.last" && [ "$(jq -c . "$OUT/replies.json")" = '[{"item":"T-602","body":"Fixed.","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] || { cat "$TMP/gate.last"; return 1; }
+  : > "$FX/posted.log"
+  fr replies "$RUN" --target o/r#7 --file "$OUT/replies.json" --confirm-items T-602 --confirm-head "$H" --confirm-replies "$(sed -n 's/^replies sha256: //p' "$TMP/gate.last")" > "$TMP/t.out" 2>&1 &&
+    [ -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  printf '[{"item": "F-001", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
+  GATE && [ ! -e "$OUT/replies.json" ] && ! grep -q '^replies sha256' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  fr cleanup "$RUN" > /dev/null
+}
+t_left_out; check "gate: a reply draft for a finding or a no-request item is left out and named, and the others post" $?
+t_hw_replies() { # replies with nothing pushed by this run, then each record alone
+  drafted_run || return 1
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && [ "$(wc -l < "$FX/posted.log" | tr -d ' ')" = 2 ] || { cat "$TMP/t.out"; return 1; }
+  hw_all 'this run wrote to the host already (host-write.txt)' || return 1
+  rm -f "$RUN/host-write.txt"; retrust
+  hw_all 'this run wrote to the host already (posted.txt)' && fr cleanup "$RUN" > /dev/null
+}
+t_hw_replies; check "host write: posted replies close the run as a push does" $?
+t_hw_postfail() { # a post that failed may have landed: the record was written before it
+  drafted_run || return 1
+  touch "$FX/post-fail"; REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1; rm -f "$FX/post-fail"
+  grep -q 'may have landed' "$TMP/t.out" && hw_all 'this run wrote to the host already (host-write.txt)' && fr cleanup "$RUN" > /dev/null
+}
+t_hw_postfail; check "host write: a reply that failed and may have landed closes the run" $?
+t_hw_unlock() { # an attempted unlock with no reply posted
+  locked_run && LIVE "$LK" || return 1
+  touch "$FX/delete-fail"; UL && return 1; rm -f "$FX/delete-fail"
+  hw_all 'this run wrote to the host already (host-write.txt)' || return 1
+  rm -f "$RUN/host-write.txt"; retrust
+  hw_all 'this run wrote to the host already (unlock.txt)' && fr cleanup "$RUN" > /dev/null
+}
+t_hw_unlock; check "host write: an attempted unlock closes the run" $?
+t_reply_thread() { # a thread id rewritten after the gate, digests included, moves no confirmed reply; a draft without an endpoint is refused
+  drafted_run || return 1
+  chmod u+w "$RUN/state.json"; jq '.comments |= map(if .id == 602 then .reply_to = 999 else . end)' "$RUN/state.json" > "$TMP/s.json" && cat "$TMP/s.json" > "$RUN/state.json"; retrust
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'the reply to T-602 goes to another thread than the gate showed; nothing posted' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  jq 'map(del(.endpoint))' "$OUT/replies.json" > "$TMP/noep.json"
+  fr replies "$RUN" --target o/r#7 --file "$TMP/noep.json" --confirm-items C-701,T-602 --confirm-head "$H" \
+    --confirm-replies "$(shasum -a 256 < "$TMP/noep.json" | cut -d' ' -f1)" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'not a list of {item, body, endpoint}' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] && fr cleanup "$RUN" > /dev/null
+}
+t_reply_thread; check "replies: the confirmed digest binds each reply's thread; a rewritten thread id posts nothing" $?
+own() { jq -n -c --argjson id "$1" --arg b "$2" --argjson u "$3" '{id: $id, user: {id: $u, login: "x", type: "User"}, body: $b}'; }
+t_reply_twice() { # posted.txt deleted: the host's comments say the reply is there; another user, thread or text does not
+  drafted_run || return 1
+  local ic=repos/o/r/issues/7/comments rc=repos/o/r/pulls/7/comments f="$FX/api/repos/o/r/pulls/7/comments.json" rc0; rc0="$(cat "$f")"
+  # On the second page, with the line end and the trailing newline the host may add.
+  pages "$ic" "[[$(own 1 other 42)], [$(own 2 $'Not changed.\r\n' 42)]]"
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'on the pull request already, posted by this user: C-701; nothing posted' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  pages "$ic" '[[]]'; pages "$rc" "$(jq -c --argjson c "$(own 603 Fixed. 42 | jq -c '.in_reply_to_id = 601')" '. + [[$c]]' <<< "$rc0")"
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'posted by this user: T-602; nothing posted' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  rm "$FX/api/$ic.json"
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'the comments cannot be read; nothing posted' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  # The same text by another user, by this user in another thread, or by this user before prepare, is no double post.
+  pages "$ic" "[[$(own 1 'Not changed.' 5), $(own 701 'Not changed.' 42)]]"; pages "$rc" "$(jq -c --argjson c "$(own 603 Fixed. 42 | jq -c '.in_reply_to_id = 600')" '. + [[$c]]' <<< "$rc0")"
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && [ "$(wc -l < "$FX/posted.log" | tr -d ' ')" = 2 ] || { cat "$TMP/t.out"; return 1; }
+  fr cleanup "$RUN" > /dev/null
+}
+t_reply_twice; check "replies: the host's comments, not posted.txt alone, stop a second post; a failed read posts nothing" $?
+t_reply_long() { # 40000 characters of 4 bytes: over the 128 KiB Linux allows one argument, which the shim enforces everywhere
+  drafted_run || return 1
+  jq -n '[{item: "C-701", body: ("\ud83d\ude00" * 40000)}]' > "$TMP/long.json"
+  mkdir -p "$TMP/argshim"
+  printf '#!/bin/bash\nLC_ALL=C\nfor a in "$@"; do [ "${#a}" -lt 131072 ] || exit 126; done\nunset LC_ALL\nexec "%s" "$@"\n' "$(command -v jq)" > "$TMP/argshim/jq"; chmod +x "$TMP/argshim/jq"
+  PATH="$TMP/argshim:$PATH" REPLIES "$TMP/long.json" C-701 --confirm-head "$H" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
+  [ "$(sed 's/^[^ ]* //' "$FX/posted.log" | jq '.body | length')" = 40000 ] && fr cleanup "$RUN" > /dev/null
+}
+t_reply_long; check "replies: a body over the size limit of one argument is posted" $?
+t_no_request() { # a bot's notice takes no-request and closes; a finding, a person's comment and an unknown item do not
+  local it='[{"id": "F-001", "source": "finding", "origin": "bot"}, {"id": "C-701", "source": "conversation", "origin": "bot"}, {"id": "V-501", "source": "conversation", "origin": "maintainer"}]'
+  dok() { JL -n -e --argjson i "$it" --argjson d "[{\"item\": \"$1\", \"decision\": \"$2\"}]" 'include "fix-run"; $d | dispositions_ok($i)' > /dev/null; }
+  dok C-701 no-request && dok V-501 reject && dok F-001 apply && ! dok F-001 no-request && ! dok V-501 no-request && ! dok C-999 no-request && ! dok C-701 ignored &&
+    JL -n -e 'include "fix-run"; "no-request" | closing' > /dev/null || return 1
+  fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
+    fr round "$RUN" > /dev/null || return 1
+  printf '[{"item": "V-501", "decision": "no-request"}]\n' > "$RUN/rounds/1/dispositions.json"
+  fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'no-request on an item that is no bot comment' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
+  printf '[{"item": "C-701", "decision": "no-request"}]\n' > "$RUN/rounds/1/dispositions.json"
+  fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
+}
+t_no_request; check "dispositions: no-request stands on a bot's comment only and closes it" $?
+bump_repo() { # two examples whose versions.tf the author bumps within the major
+  M="$WORK/bump"; local e
+  if [ ! -d "$M" ]; then
+    cp -R "$MD" "$M"; RG -C "$M" checkout -q -B main "$BD"
+    for e in fixed author; do
+      mkdir -p "$M/examples/$e"; printf 'module "this" {\n  source = "../.."\n  name   = "x"\n}\n' > "$M/examples/$e/main.tf"
+      printf 'terraform {\n  required_version = ">= 1.5"\n}\n' > "$M/examples/$e/versions.tf"
+    done
+    RG -C "$M" add -A; RG -C "$M" commit -qm examples; RG -C "$M" checkout -q -B feat
+    printf 'variable "name" {\n  type = string\n}\n\nvariable "size" {\n  type = number\n}\n' > "$M/variables.tf"
+    for e in fixed author; do printf 'terraform {\n  required_version = ">= 1.6"\n}\n' > "$M/examples/$e/versions.tf"; done
+    RG -C "$M" commit -qam bump
+  fi
+  B="$(RG -C "$M" rev-parse main)"; H="$(RG -C "$M" rev-parse feat)"
+}
+t_bump_() { # a fix of one example alone leaves the author's bump of the other skipped; a fix of the module validates both
+  local want
+  for want in skipped-version-bump verified; do
+    bump_repo; fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
+      fr round "$RUN" > /dev/null || return 1
+    if [ "$want" = verified ]; then fix_edit; else printf 'fix: raise the floor\n' > "$RUN/rounds/1/commit-message.txt"; fi
+    printf 'terraform {\n  required_version = ">= 1.7"\n}\n' > "$RUN/clone/examples/fixed/versions.tf"
+    fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
+    jq -e --arg w "$want" '[.dirs[] | select(.dir == "examples/fixed") | .reason, .head.validate] == ["verified", 0]
+      and [.dirs[] | select(.dir == "examples/author") | .reason] == [$w]' "$RUN/rounds/1/verify.json" > /dev/null || { cat "$RUN/rounds/1/verify.json"; return 1; }
+    fr cleanup "$RUN" > /dev/null
+  done
+}
+t_bump() { pilot t_bump_; }
+
 # --- 15. Allowed Paths end to end: the docs step, the commit, the gate and the push ---------------
 
 B1='<!-- BEGIN_TF_DOCS -->'; E1='<!-- END_TF_DOCS -->'
@@ -1355,6 +1577,7 @@ B2='<!-- BEGINNING OF PRE-COMMIT-TERRAFORM DOCS HOOK -->'; E2='<!-- END OF PRE-C
 MD="$M"; BD="$B"; HD="$H" # the default module, back after each pilot case
 use() { M="$1"; B="$2"; H="$3"; }
 pilot() { "$@"; local rc=$?; use "$MD" "$BD" "$HD"; return "$rc"; }
+t_bump; check "verify: an example whose versions.tf the fix bumped is validated, one only the author bumped is skipped unless the fix changes the module" $?
 # The pilot module: generated regions in the root and a submodule, an older pair in NOTES.md.
 PM="$WORK/pilot"
 RG init -q "$PM"
@@ -2223,12 +2446,12 @@ mutate "a diff without --no-textconv" 's/G diff --no-ext-diff --no-textconv --ca
 mutate "gh auth status dropped" 's/"\$\{GHENV\[\@\]\}" gh auth status --hostname github\.com > \/dev\/null 2>&1 &&\n    //' t_auth
 mutate "the locked check dropped" 's/true\) \[ -n "\$cu" \] \|\| fail "the pull request is locked/true) true || fail "the pull request is locked/' t_locked
 mutate "a failed unlock not stopping the replies" 's/\|\|\n        fail "the unlock failed: [^\n]*/|| true/' t_locked
-mutate "the one-unlock record not checked" 's/\[ ! -e "\$RUN\/unlock\.txt" \] \|\|/true ||/' t_locked_422
+mutate "the one-unlock record not checked" 's/! there "\$RUN\/unlock\.txt" \|\|/true ||/' t_locked_422
 mutate "--confirm-unlock not bound to the target" 's/\[ "\$cu" = "\$tg" \] \|\|/true ||/' t_locked
 mutate "the lock not read again before the DELETE" 's/lk="\$\(gh api "repos\/\$TREPO\/pulls\/\$TNUM" --jq .\.locked. 2> \/dev\/null\)"/lk=true/' t_locked_reread
 mutate "the second lock read without the flag check" 's/\[ -n "\$cu" \] && lk=/lk=/' t_locked_late
 mutate "the 422 not matched" 's/\*"Issue is locked"\*\)/*"no such text"*)/' t_locked_422
-mutate "the endpoints checked after the unlock" 's/(  while IFS= read -r id; do\n    ep="[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n    ids_a\+=\("\$id"\); eps_a\+=\("\$ep"\)\n  done < <\(printf [^\n]*\n)(.*?\n  esac\n)/$2$1/s' t_locked_endpoint
+mutate "the endpoints checked after the unlock" 's/(  while IFS= read -r id; do\n    ep="[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n    ids_a\+=\("\$id"\); eps_a\+=\("\$ep"\)\n  done < <\(printf [^\n]*\n)(.*?\n  esac\n)/$2$1/s' t_locked_endpoint
 mutate "non-actionable never stops" 's/elif \.nonactionable then/elif false then/' t_nonact
 mutate "only the last round of reply drafts" 's/\|\| rs\+=\(/|| rs=(/' t_replies_merge
 mutate "the <sha> placeholder kept" 's/gsub\("<sha>"; \$sha\)/./' t_e2e
@@ -2322,6 +2545,45 @@ mutate "head code run by generate" 's/(  : > "\$r\/report\.txt"\n)/$1  [ ! -f "\
 mutate "a NUL byte in the pin read" 's/  \[ "\$\(tr -d \x27\\000\x27 < "\$RUN\/generate\/pin" \| wc -c \| tr -d \x27 \x27\)" = "\$n" \] \|\| \{ echo "pin unreadable"; return; \}\n//' t_gen_pin
 mutate "two pin lines accepted" 's/elif \[ "\$n" = 1 \] && grep -E/elif grep -E/' t_gen_pin
 mutate "a pin that is a link or a tree read" 's/re=\$\x27\^100644 blob (\(\[0-9a-f\]\{40,64\}\)\\t\(\.\*\)\$\x27 path=)/re=\$\x27^[0-9]{6} [a-z]+ $1/' t_gen_pin
+mutate "the local host write records not checked" 's/! there "\$RUN\/\$f" \|\| fail/true || fail/' t_hw_push
+mutate "pushed.json left out of the host write records" 's/for f in host-write\.txt pushed\.json/for f in host-write.txt/' t_hw_push
+mutate "posted.txt left out of the host write records" 's/unlock\.txt posted\.txt; do/unlock.txt; do/' t_hw_replies
+mutate "unlock.txt left out of the host write records" 's/pushed\.json unlock\.txt posted\.txt; do/pushed.json posted.txt; do/' t_hw_unlock
+mutate "the host write record left out of the trust record" 's/prose\.txt host-write\.txt generate/prose.txt generate/' t_hw_deleted
+mutate "the live head not read before head code" 's/\[ "\$live" = "\$PINNED" \] \|\| fail/true || fail/' t_hw_live
+mutate "an unread live head accepted" 's/\[\[ "\$live" =~ \$sha_re \]\] \|\| fail/true || fail/' t_hw_live
+mutate "the clone asked whose commit the live head is" 's/\[ "\$live" = "\$PINNED" \] \|\| fail/[ "\$live" = "\$PINNED" ] || ! G merge-base --is-ancestor "\$PINNED" "\$live" 2> \/dev\/null || fail/' t_hw_live
+mutate "a planted trust file read as absent" 's/  irr="\$\(cd "\$RUN" && find [^\n]*/  irr=""/' t_hw_plant
+mutate "a hard link taken as a regular trust file" 's/! \\\( -type f -links 1 \\\)/! -type f/' t_hw_plant
+mutate "an irregular trust file that matches its record accepted" 's/  ! grep -q \x27\^irregular \x27 <<< "\$now" \|\| [^\n]*\n//' t_hw_plant
+mutate "the host write record appended by the shell" 's/perl -e "\$RECORD_PL" "\$RUN\/host-write\.txt" ("[^\n]*?\)") \|\| fail/echo $1 >> "\$RUN\/host-write.txt" || fail/' t_hw_race
+mutate "a hard link taken as the host write record" 's/ && \$s\[3\] == 1;/;/' t_hw_race
+mutate "an empty or dangling record taken as none" 's/! there "\$RUN\/\$f" \|\| fail/[ ! -s "\$RUN\/\$f" ] || fail/' t_hw_forms
+mutate "a planted posted list read" 's/ \|\| fail "the posted list is not a regular file; nothing posted"/ || true/' t_hw_forms
+mutate "a draft for a finding kept" 's/if \.endpoint == null then "no comment to answer" elif/if false then "" elif/' t_left_out
+mutate "a draft for a no-request item kept" 's/elif \$dec\[\$i\] == "no-request" then/elif false then/' t_left_out
+mutate "a comment from before the run taken as its post" 's/\(\$conv\[\] \| select\(\.id \| IN\(\$oc\[\]\) \| not\)\)/\$conv[]/' t_reply_twice
+mutate "no record before the replies" 's/false\) host_write replies ;;/false) ;;/' t_hw_postfail
+mutate "no record before the unlock" 's/      host_write "unlock and replies"\n//' t_hw_unlock
+mutate "no record before the push" 's/  host_write push\n//' t_hw_push
+mutate "round allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/verify | apply | commit | generate) no_host/' t_hw_push
+mutate "verify allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | apply | commit | generate) no_host/' t_hw_push
+mutate "apply allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | verify | commit | generate) no_host/' t_hw_push
+mutate "commit allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | verify | apply | generate) no_host/' t_hw_push
+mutate "generate allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | verify | apply | commit) no_host/' t_hw_push
+mutate "the reply thread not compared with the confirmed drafts" 's/\|\| fail "the reply to \$id goes to another thread/|| true "/' t_reply_thread
+mutate "a draft without an endpoint accepted" 's/\(\.endpoint \| type == "string"\) and //' t_reply_thread
+mutate "the posted comments not read" 's/\[ -z "\$bad" \] \|\| fail "on the pull request already/true || fail "on the pull request already/' t_reply_twice
+mutate "a failed comments read accepted" 's/ \|\|\n    fail "the comments cannot be read; nothing posted"/ || true/' t_reply_twice
+mutate "a comment of another user taken as posted" 's/same_id\(\.user\.id; \$me\) and \(\(\.body/((.body/' t_reply_twice
+mutate "a comment of another thread taken as posted" 's/endswith\("\/comments\/\\\(\$top\)\/replies"\)/true/' t_reply_twice
+mutate "the reply body as an argument" 's/err="\$\(printf .%s. "\$final" \| jq -c --arg i "\$id" [^\n]*? \| gh api/err="\$(jq -n --arg body "\$(printf "%s" "\$final" | jq -r --arg i "\$id" ".[] | select(.item == \\\$i) | .body")" "{body: \\\$body}" | gh api/' t_reply_long
+mutate "no-request accepted on any item" 's/ and \(\.decision != "no-request" or [^\n]*\)\);/);/' t_no_request
+mutate "no-request accepted on a finding" 's/ and \$it\.source != "finding"//' t_no_request
+mutate "no-request leaving its item open" 's/"out-of-scope", "no-request"\);\ndef decisions/"out-of-scope");\ndef decisions/' t_no_request
+mutate "the fix's paths not handed to the verification" 's/ --fix-paths "\$v\/fix-paths"//' t_bump
+mutate "every path since the merge base taken as the fix's" 's/--no-renames "\$PINNED" "\$c" > "\$v\/fix-paths"/--no-renames "\$mb" "\$c" > "\$v\/fix-paths"/' t_bump
+mutate "the edit rule naming the whole file" 's/write-path\.md, section Allowed Paths"/write-path.md"/' t_items
 
 echo
 if [ "$fails" -eq 0 ]; then echo "pr-fix: all checks hold${MS:+ (mutation shard $MS)}"; else echo "pr-fix: $fails failed"; exit 1; fi

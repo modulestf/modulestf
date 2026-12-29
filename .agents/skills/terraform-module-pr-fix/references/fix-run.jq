@@ -135,8 +135,14 @@ def msub($a; $b): ($b | counts) as $c |
 
 # --- The loop --------------------------------------------------------------------------------
 
-def closing: IN("apply", "already-addressed", "duplicate", "reject", "out-of-scope");
-def decisions: IN("apply", "reject", "unverified", "already-addressed", "duplicate", "out-of-scope", "needs-decision", "unclear");
+def closing: IN("apply", "already-addressed", "duplicate", "reject", "out-of-scope", "no-request");
+def decisions: IN("apply", "reject", "unverified", "already-addressed", "duplicate", "out-of-scope", "needs-decision", "unclear", "no-request");
+# Input: a disposition table; $items the round's items. Every row names an item of the round and a
+# decision, and no-request stands only on a bot's comment: a finding or a person's comment always
+# gets a decision that answers it.
+def dispositions_ok($items): type == "array" and all(.[]; .item as $i
+  | ([$items[] | select(.id == $i)] | first) as $it
+  | $it != null and (.decision | decisions) and (.decision != "no-request" or ($it.origin == "bot" and $it.source != "finding")));
 
 # Input {history, round, limit, verdict, nonactionable}: history is the open set of each reviewed
 # round, round 0 first, each a list of strings (a fingerprint as JSON text, or "item:<id>").
@@ -333,6 +339,17 @@ def reply_endpoint($id):
     elif $kind == "thread" then ($c[0].reply_to | if canon then "repos/\($s.repo)/pulls/\($s.number)/comments/\(.)/replies" else null end)
     else "repos/\($s.repo)/issues/\($s.number)/comments" end
   end;
+
+# Input: the reply drafts, each with its endpoint. The items whose body the token user already posted to
+# that thread or conversation: $threads and $conv are the pull request's review and issue comments, read now.
+# $old is the state's comments: one that was there at prepare is no post of this run.
+def posted_already($me; $threads; $conv; $old):
+  def norm: gsub("\\r"; "") | sub("\\s+$"; "");
+  [$old[] | select(.kind == "thread") | .id] as $ot | [$old[] | select(.kind == "conversation") | .id] as $oc |
+  [.[] | .endpoint as $e | (.body | norm) as $b
+   | select(any((if ($e | endswith("/replies")) then ($threads[] | select(.id | IN($ot[]) | not) | select(.id as $id | (.in_reply_to_id // $id) as $top | $e | endswith("/comments/\($top)/replies"))) else ($conv[] | select(.id | IN($oc[]) | not)) end);
+       same_id(.user.id; $me) and ((.body // "") | norm) == $b))
+   | .item];
 
 # The verification record in the line form of pr-review's verify-pass.md, Records, as review-run.sh
 # writes it into the handover (its VERIFY_LINES_JQ); tests/pr-fix-test.sh holds the two equal.

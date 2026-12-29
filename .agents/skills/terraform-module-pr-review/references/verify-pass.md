@@ -12,6 +12,7 @@ The script runs the same under bash and zsh. It is invoked by an absolute path t
 ```
 <bash|zsh> /abs/path/verify-pass.sh run <run-dir> --files <files.json> --base <sha> \
     --out <out.json> [--prefix <module-root>] [--budget <seconds>] [--dir <example-dir>]...
+    [--fix-paths <file>]
 <bash|zsh> /abs/path/verify-pass.sh select <run-dir> --files <files.json> [--prefix <module-root>]
 <bash|zsh> /abs/path/verify-pass.sh check <run-dir> --files <files.json> --base <sha> \
     --head <sha> --results <results.json> [--prefix <module-root>]
@@ -77,6 +78,8 @@ A selected example directory is still skipped when the change only bumps a provi
 - `README.md`, if changed, has a `patch`, and every added and removed line in it, trimmed, starts and ends with `|`: a table row.
 
 One file added, removed or renamed there, any other file changed, a missing `patch`, or any other line changed, and the directory is verified as usual. A bump that moves a lower bound across a major is verified too, because a new major is where the provider removes arguments and `validate` catches them. A version bump only directory is not run, and its reason is `skipped-version-bump`. That is a decision, not a check that could not run: it never feeds rule 4 of [verdict.md](verdict.md), and it is not listed as a check that could not run. The plan pass plans it all the same ([plan-pass.md](plan-pass.md#runner-or-laptop)).
+
+The skip is for a bump the pull request's author made. A caller that changed the head itself, as `terraform-module-pr-fix` does, names the paths its fix changed with `run --fix-paths <file>`, repository-relative and NUL-separated: a bumped example directory is then skipped only when none of them lies in it and each one is markdown or lies under another example. A fixed path anywhere else, such as the module itself, a submodule or a wrapper, can break an example that calls it, so every bumped directory is verified. No other command takes the option.
 
 ## Environment
 

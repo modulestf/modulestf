@@ -76,7 +76,7 @@ Start a round, then hand it to the maintainer:
 fix-run.sh round "$RUN"
 ```
 
-Start one subagent with the `terraform-module-maintainer` skill, in its Resolve feedback mode. Its prompt is the text of `$RUN/rounds/<n>/task.md`, whole and unchanged, and one reply line asking for the paths the task names and a short summary only. The task carries `Review loop: caller`, `Commit: one commit per round`, `Verification: caller`, `Edit rule:` with the path of [write-path.md](write-path.md), a hint file with the change set and the files of the items to apply, the items to apply and the items to draft only. The maintainer edits only paths the [Allowed Paths](write-path.md#allowed-paths) rule allows, leaves every generated region to the caller, writes the commit message, the disposition table and the reply drafts to the paths the task names, and runs no git or terraform command. Then the wrappers step, the docs step and the commit:
+Start one subagent with the `terraform-module-maintainer` skill, in its Resolve feedback mode. Its prompt is the text of `$RUN/rounds/<n>/task.md`, whole and unchanged, and one reply line asking for the paths the task names and a short summary only. The task carries `Review loop: caller`, `Commit: one commit per round`, `Verification: caller`, `Edit rule:` with the path of [write-path.md](write-path.md) and the one section to read, Allowed Paths, a hint file with the change set and the files of the items to apply, the items to apply and the items to draft only. The maintainer edits only paths the [Allowed Paths](write-path.md#allowed-paths) rule allows, leaves every generated region to the caller, writes the commit message, the disposition table and the reply drafts to the paths the task names, and runs no git or terraform command. A bot's status notice that asks for nothing is `no-request`, with no reply draft. Then the wrappers step, the docs step and the commit:
 
 ```
 fix-run.sh wrappers "$RUN" --round <n>
@@ -86,7 +86,7 @@ fix-run.sh commit "$RUN" --round <n>
 
 `wrappers` checks the work tree, then rewrites each wrapper `versions.tf` from its module's `versions.tf` as [Wrapper Versions](write-path.md#wrapper-versions) says, and prints each pair `updated`, `unchanged`, `skipped`, `not-convention` or `stale` with its reason. `docs` checks the work tree, then runs the maintainer's terraform-docs pass from this skill's checkout on the READMEs the selection rule names, as [Staging and the Docs Step](write-path.md#staging-and-the-docs-step) says, and prints each README regenerated or stale. `commit` checks the work tree again, builds the commit and judges it by the rule and the wrappers' out-of-date check before it moves the ref. A refusal of any of them restores the work tree to the last commit and the round counts as failed.
 
-Every attempt counts as a round, a failed one included. When the user names another item with "apply" in a new message while the loop runs, run `fix-run.sh apply "$RUN" --item <id>` before the next round. Once the loop stopped, `apply` refuses: no round reopens.
+Every attempt counts as a round, a failed one included. When the user names another item with "apply" in a new message while the loop runs, run `fix-run.sh apply "$RUN" --item <id>` before the next round. Once the loop stopped, `apply` refuses: no round reopens. After a push, a reply or an unlock, `round`, `verify`, `apply`, `commit` and `generate` refuse for the rest of the run ([Host Writes](write-path.md#host-writes)).
 
 ## Step 8
 
@@ -112,7 +112,7 @@ It runs the content gate and the [Push Precondition](write-path.md#push-precondi
 
 ## Step 11
 
-Show the gate: the diff (`$OUT/fix.patch`), the disposition table, the verdict, the author identity, the destination URL and branch, the expected remote SHA, the new SHA and the patch digest (`new SHA:` and `patch sha256:`), the reply drafts' digest (`replies sha256:`), and the flags, each `outside findings:`, `not-convention:`, `unattributed:` and `surfaced late:` line among them as information only. Ask once whether to push, and wait. Only a new user message after the gate that names the push, the branch and the new SHA confirms it. Take each argument from its source, as [Push](write-path.md#push) lists them: `--target` from the user's original request; `--confirm-branch` and `--confirm-head` from that confirmation, a short SHA in it expanded only when it is a prefix of the gate's `new SHA:` line; `--expect-sha` and `--confirm-patch` from the gate's lines the user saw. Then:
+Show the gate: the diff (`$OUT/fix.patch`), the disposition table, the verdict, the author identity, the destination URL and branch, the expected remote SHA, the new SHA and the patch digest (`new SHA:` and `patch sha256:`), the endpoint of each reply (`reply: <item> to <endpoint>`), the reply drafts' digest (`replies sha256:`), and the flags, each `outside findings:`, `not-convention:`, `unattributed:` and `surfaced late:` line among them as information only. Ask once whether to push, and wait. Only a new user message after the gate that names the push, the branch and the new SHA confirms it. Take each argument from its source, as [Push](write-path.md#push) lists them: `--target` from the user's original request; `--confirm-branch` and `--confirm-head` from that confirmation, a short SHA in it expanded only when it is a prefix of the gate's `new SHA:` line; `--expect-sha` and `--confirm-patch` from the gate's lines the user saw. Then:
 
 ```
 fix-run.sh push "$RUN" --target <owner>/<repo>#<number> --confirm-branch <ref> --expect-sha <pinned head> \
@@ -140,7 +140,7 @@ fix-run.sh replies "$RUN" --target <owner>/<repo>#<number> --file "$OUT/replies.
   [--confirm-unlock <owner>/<repo>#<number>]
 ```
 
-It refuses drafts whose digest differs, a pull request whose live head is not the confirmed SHA, and a locked one without `--confirm-unlock`. A failed unlock posts nothing and is not retried. A 422 `Issue is locked` on a reply means nothing landed: report it and retry nothing. After an unlock this run attempted, a further unlock needs a new run; otherwise offer the unlock, one `--confirm-unlock` in this run.
+It refuses drafts whose digest differs, a draft whose thread is not the one the gate showed, a text this user posted there since `prepare`, a pull request whose live head is not the confirmed SHA, and a locked one without `--confirm-unlock`. A failed unlock posts nothing and is not retried. A 422 `Issue is locked` on a reply means nothing landed: report it and retry nothing. After an unlock this run attempted, a further unlock needs a new run; otherwise offer the unlock, one `--confirm-unlock` in this run.
 
 It runs pr-review's leak scan and at-mention step on each body and posts each to the endpoint it rebuilds from the pinned state ([Replies](write-path.md#replies)).
 

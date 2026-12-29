@@ -324,6 +324,30 @@ for sh in bash zsh; do
   }
   check "$sh: each example side has its own data directory in the run, shared by its init and validate" \
     "$(dirs_per_side "$R"; echo $?)"
+  # A path the caller's own fix changed ends the skip for its example alone; a sibling name, or the
+  # copy without the test, does not. After the checks above, which read the logs of the first run.
+  printf 'examples/bump/versions.tf\0README.md\0' > "$TMP/fix-paths"; printf 'examples/bump2/versions.tf\0' > "$TMP/fix-paths2"
+  fixrun() { # script, paths file: the reason of examples/bump
+    Rf="$(newrun)"; PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rf" --files "$TMP/files.json" --base "$BASE" --out "$Rf/v.json" --dir examples/bump --fix-paths "$2" > /dev/null 2>&1
+    jq -r '.dirs[] | select(.dir == "examples/bump") | .reason + " " + (.head.record // "none")' "$Rf/v.json"
+  }
+  check "$sh: a bumped example the fix changed is verified" "$([ "$(fixrun "$VP" "$TMP/fix-paths")" = "verified code-result" ]; echo $?)"
+  : > "$TMP/tf.log"
+  check "$sh: a fix under another example keeps the skip, and nothing runs there" \
+    "$([ "$(fixrun "$VP" "$TMP/fix-paths2")" = "skipped-version-bump none" ] && ! grep -q '^bump ' "$TMP/tf.log"; echo $?)"
+  # Markdown and another example cannot break it; the module, a submodule, a wrapper or a file directly in examples/ can.
+  fixall() { # script: each fixed path alone gives its reason
+    for x in README.md docs/x.md examples/codeok/main.tf; do printf '%s\0' "$x" > "$TMP/fp1"; [ "$(fixrun "$1" "$TMP/fp1")" = "skipped-version-bump none" ] || return 1; done
+    for x in main.tf modules/m/main.tf wrappers/main.tf examples/shared.tf; do printf 'README.md\0%s\0' "$x" > "$TMP/fp1"; [ "$(fixrun "$1" "$TMP/fp1")" = "verified code-result" ] || return 1; done
+  }
+  check "$sh: a fix of the module, a submodule or a wrapper verifies a bumped example, markdown and another example do not" "$(fixall "$VP"; echo $?)"
+  perl -0pe 's/ \|\| !\(\/\\\.md\\z\/ \|\| m\{[^\n]*?\}\) \} \@fix;/ } \@fix;/' "$VP" > "$TMP/vp-fixout.sh"
+  check "$sh: the mutation that reads only the fixed paths in the example is caught" "$( ! cmp -s "$VP" "$TMP/vp-fixout.sh" && "$sh" -n "$TMP/vp-fixout.sh" && ! fixall "$TMP/vp-fixout.sh"; echo $?)"
+  perl -0pe 's/  return 0 if grep \{ index\(\$_, "\$dir\/"\) == 0[^\n]*\@fix;\n//' "$VP" > "$TMP/vp-fix.sh"
+  check "$sh: the mutation without the fix paths test is caught" "$( ! cmp -s "$VP" "$TMP/vp-fix.sh" && [ "$(fixrun "$TMP/vp-fix.sh" "$TMP/fix-paths")" != "verified code-result" ]; echo $?)"
+  check "$sh: --fix-paths with no readable file, or outside run, is a usage error" "$(Rf="$(newrun)"
+    run run "$Rf" --files "$TMP/files.json" --base "$BASE" --out "$Rf/v.json" --fix-paths "$TMP/none" > /dev/null; [ $? = 2 ] && [ ! -e "$Rf/v.json" ] &&
+      { run select "$Rf" --files "$TMP/files.json" --fix-paths "$TMP/fix-paths" > /dev/null; [ $? = 2 ]; }; echo $?)"
   # A git that cannot answer: the lock file is kept, a committed one included.
   REALGIT="$(command -v git)"; mkdir -p "$TMP/badgit"
   printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = ls-files ] && exit 128; done\nexec "%s" "$@"\n' "$REALGIT" > "$TMP/badgit/git"

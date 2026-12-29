@@ -7,12 +7,15 @@
 #
 #   <bash|zsh> /abs/path/verify-pass.sh run <run-dir> --files <files.json> --base <sha> \
 #       --out <out.json> [--prefix <module-root>] [--budget <seconds>] [--dir <example-dir>]...
+#       [--fix-paths <file>]
 #       terraform init -backend=false and terraform validate in each selected example
 #       directory, the version bump skip, the records, the merge base re-run, each command
 #       under its own time and output limit and the whole pass under one budget (1800
 #       seconds unless --budget says otherwise). Writes the results as one JSON object to
 #       <out.json>. --dir limits the pass to the named example directories, for a re-run
-#       outside the sandbox (verify-pass.md, Commands).
+#       outside the sandbox (verify-pass.md, Commands). --fix-paths names a file of NUL-separated
+#       repository-relative paths the caller's own fix changed: the version bump skip then stands
+#       only when none lies in the example and each is markdown or lies under another example.
 #   <bash|zsh> /abs/path/verify-pass.sh select <run-dir> --files <files.json> [--prefix <module-root>]
 #       Prints the example selection as one JSON object: how it was made, and the example
 #       directories in order with their reasons (verify-pass.md, Example selection).
@@ -46,7 +49,7 @@ DIR="$RUN/clone"
 CROOT="$(cd "$DIR" && pwd -P)"
 shift 2
 
-FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; BUDGET=1800
+FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800
 PLANREC=; ADDRS=; HOSTED=; NOPLAN=
 NL='
 '
@@ -65,6 +68,7 @@ while [ $# -gt 0 ]; do
     --results) RESULTS=${2:-} ;;
     --dir) ONLY="$ONLY${2:-}$NL" ;;
     --outside) OUTSIDE=${2:-} ;;
+    --fix-paths) [ "$CMD" = run ] && [ -f "${2:-}" ] || die "--fix-paths is for run and must name a readable file"; FIXPATHS=$2 ;;
     *) die "unknown argument: $1" ;;
   esac
   [ $# -ge 2 ] || die "$1 needs a value"
@@ -156,7 +160,8 @@ run_capped() { # seconds, output file, directory, then the command
 # array of file objects. Exit 4: a path holds a control character.
 DIRS_PL='
 use strict; use warnings; use JSON::PP; use Cwd qw(realpath);
-my ($files, $root, $pre, $sel) = @ARGV; $pre //= "";
+my ($files, $root, $pre, $sel, $fixf) = @ARGV; $pre //= "";
+my @fix = (defined $fixf && $fixf ne "") ? do { local $/; open my $fh, "<", $fixf or exit 5; split /\0/, <$fh> // "" } : ();
 my $d = do { local $/; open my $fh, "<", $files or exit 3; eval { decode_json(<$fh>) } };
 exit 3 unless ref $d eq "ARRAY";
 for my $f (@$d) {
@@ -218,6 +223,8 @@ sub rpatch {
 }
 sub bump {
   my $dir = shift; my $n = 0;
+  # A path of the caller fix can break the example unless it is markdown or lies under another one.
+  return 0 if grep { index($_, "$dir/") == 0 || !(/\.md\z/ || m{\A(?:\Q$pre\E)?examples/[^/]+/}) } @fix;
   for my $f (@$d) {
     next unless grep { defined && index($_, "$dir/") == 0 } $f->{filename}, $f->{previous_filename};
     $n++;
@@ -595,10 +602,11 @@ select_examples() {
 }
 dirs_list() { # the selected example directories, their reasons and affected reasons, into the named file
   select_examples
-  perl -e "$DIRS_PL" "$FILES" "$CROOT" "$PREFIX" "$W/sel.tsv" > "$1"
+  perl -e "$DIRS_PL" "$FILES" "$CROOT" "$PREFIX" "$W/sel.tsv" "$FIXPATHS" > "$1"
   case $? in
     0) ;;
     4) die "a changed path holds a control character" ;;
+    5) die "the --fix-paths file cannot be read" ;;
     *) die "--files is not a JSON array of file objects" ;;
   esac
 }
