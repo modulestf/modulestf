@@ -81,6 +81,10 @@ if [ -e "$TMP/attack" ] && [ "\$1" = validate ]; then
     "$REALGIT" config -f "\$c" --list | LC_ALL=C sort > "\$d/config-keys.txt"
   done
 fi
+# Plant mode: provider code that puts something in place of a run's file.
+if [ -e "$TMP/plant" ] && [ "\$1" = validate ]; then
+  for c in "$TMP"/tmp/pr-fix.*/state.json; do [ ! -f "\$c" ] || sh "$TMP/plant" "\${c%/state.json}"; done
+fi
 for f in "\${AWS_SHARED_CREDENTIALS_FILE:-\$HOME/.aws/credentials}" "\$HOME/.aws/credentials" \
   "\${GH_CONFIG_DIR:-\$HOME/.config/gh}/hosts.yml" "\$HOME/.netrc" "\$HOME/.terraformrc"; do
   cat "\$f" >> "$TMP/tf-read.log" 2> /dev/null
@@ -1386,15 +1390,80 @@ t_hw_deleted; check "host write: deleted records do not reopen the run, the trus
 t_hw_live() { # every record gone and the digests rewritten: the live head shows the push; an unread head refuses; an author's head does not
   fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1; LIVE
   rm -f "$RUN/host-write.txt" "$RUN/pushed.json"; retrust
-  hw_all "the pull request's head is a commit of this run" || return 1
+  # A shallow file head code can write turns an ancestry question around; the clone is not asked.
+  CG rev-parse HEAD > "$RUN/clone/.git/shallow"
+  hw_all "the pull request's head is no longer the pinned head" || return 1
   fr cleanup "$RUN" > /dev/null
   fx_default; reviewed_run || return 1
   mv "$FX/api/repos/o/r/pulls/7.json" "$TMP/pr7.json"
   hw_all "the pull request's head cannot be read" || return 1
   api repos/o/r/pulls/7 "$(PR_JSON '.head.sha = "1111111111111111111111111111111111111111"')"
-  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
+  hw_all "the pull request's head is no longer the pinned head" && fr cleanup "$RUN" > /dev/null
 }
-t_hw_live; check "host write: with every local record gone the live head shows the push, an unreadable head refuses, a head the author moved does not" $?
+t_hw_live; check "host write: with every local record gone any live head but the pinned one refuses, a planted shallow file included, and so does an unreadable head" $?
+plant() { # kind, path: put it there
+  case "$1" in link) ln -s /dev/null "$2" ;; dangling) ln -s /nonexistent/x "$2" ;; fifo) mkfifo "$2" ;; dir) mkdir "$2" ;;
+    hard) printf x > "$TMP/hard-src"; ln "$TMP/hard-src" "$2" ;; empty) : > "$2" ;; esac
+}
+t_hw_plant() { # a host-write.txt planted by provider code during verify, or by a process it left, is never read as absent
+  local k
+  fx_default; reviewed_run || return 1
+  echo 'ln -s /dev/null "$1/host-write.txt"' > "$TMP/plant"; fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1; k=$?; rm -f "${TMP:?}/plant"
+  [ "$k" = 1 ] && grep -q 'a trust file changed during verification' "$TMP/t.out" && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
+  for k in link fifo hard dir; do
+    reviewed_run || return 1
+    plant "$k" "$RUN/host-write.txt"
+    # The record rewritten to match does not help: the file is refused for what it is.
+    sed 's/^absent host-write.txt$/irregular host-write.txt/' "$OUT/trust.sha256" > "$TMP/tr" && cat "$TMP/tr" > "$OUT/trust.sha256"
+    fr gate "$RUN" > "$TMP/t.out" 2>&1 && { echo "$k passed"; return 1; }
+    grep -q 'a trust file is not a regular file with one name' "$TMP/t.out" && [ ! -e "$RUN" ] || { echo "$k"; cat "$TMP/t.out"; return 1; }
+  done
+}
+t_hw_plant; check "host write: a planted link, fifo, hard link or directory aborts, during verify and at the next command" $?
+t_hw_race() { # planted between the trust check and the append, through a date shim: refused before the push, no hang
+  local k d; d="$(command -v date)"
+  fx_default; reviewed_run && GATE || return 1
+  mkdir -p "$TMP/dateshim"; printf '#!/bin/bash\n[ ! -f "%s/race" ] || . "%s/race"\nexec "%s" "$@"\n' "$TMP" "$TMP" "$d" > "$TMP/dateshim/date"; chmod +x "$TMP/dateshim/date"
+  : > "$TMP/git-argv.log"
+  for k in link hard fifo; do
+    { declare -f plant; printf 'TMP=%q; plant %s %q\n' "$TMP" "$k" "$RUN/host-write.txt"; } > "$TMP/race"
+    PATH="$TMP/dateshim:$PATH" PUSH > "$TMP/t.out" 2>&1 && { echo "$k pushed"; return 1; }
+    rm -f "${TMP:?}/race" "${RUN:?}/host-write.txt"
+    grep -q 'the host write record cannot be written; nothing written to the host' "$TMP/t.out" && ! grep -q ' push ' "$TMP/git-argv.log" || { echo "$k"; cat "$TMP/t.out"; return 1; }
+  done
+  PUSH > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
+}
+t_hw_race; check "host write: a link, hard link or fifo planted right before the append refuses with nothing pushed" $?
+t_hw_forms() { # each record in any form closes the run; a posted list that is no regular file posts nothing
+  local f k
+  drafted_run || return 1
+  for f in pushed.json:dangling pushed.json:empty unlock.txt:fifo posted.txt:link posted.txt:empty; do
+    k="${f#*:}"; f="${f%:*}"; plant "$k" "$RUN/$f"
+    fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "$f $k passed"; return 1; }
+    rm -f "${RUN:?}/${f:?}"
+    grep -qF "this run wrote to the host already ($f)" "$TMP/t.out" || { echo "$f $k"; cat "$TMP/t.out"; return 1; }
+  done
+  plant link "$RUN/posted.txt"
+  REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
+  grep -q 'the posted list is not a regular file' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  rm -f "${RUN:?}/posted.txt"; fr cleanup "$RUN" > /dev/null
+}
+t_hw_forms; check "host write: each record closes the run in any form, and a planted posted list posts nothing" $?
+t_left_out() { # a draft for a finding and one for an item decided no-request are left out at the gate and named; the others post; with none left there is no file
+  fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
+    fr round "$RUN" > /dev/null && fix_edit || return 1
+  printf '[{"item": "F-001", "decision": "apply"}, {"item": "T-601", "decision": "apply"}, {"item": "C-701", "decision": "no-request"}]\n' > "$RUN/rounds/1/dispositions.json"
+  fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && echo '[]' > "$TMP/empty.json" && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > /dev/null || return 1
+  printf '[{"item": "F-001", "body": "Fixed."}, {"item": "C-701", "body": "Noted."}, {"item": "T-602", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
+  GATE && grep -qxF 'reply drafts left out: F-001 (no comment to answer), C-701 (no-request)' "$TMP/gate.last" && [ "$(jq -c . "$OUT/replies.json")" = '[{"item":"T-602","body":"Fixed.","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] || { cat "$TMP/gate.last"; return 1; }
+  : > "$FX/posted.log"
+  fr replies "$RUN" --target o/r#7 --file "$OUT/replies.json" --confirm-items T-602 --confirm-head "$H" --confirm-replies "$(sed -n 's/^replies sha256: //p' "$TMP/gate.last")" > "$TMP/t.out" 2>&1 &&
+    [ -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
+  printf '[{"item": "F-001", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
+  GATE && [ ! -e "$OUT/replies.json" ] && ! grep -q '^replies sha256' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  fr cleanup "$RUN" > /dev/null
+}
+t_left_out; check "gate: a reply draft for a finding or a no-request item is left out and named, and the others post" $?
 t_hw_replies() { # replies with nothing pushed by this run, then each record alone
   drafted_run || return 1
   REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && [ "$(wc -l < "$FX/posted.log" | tr -d ' ')" = 2 ] || { cat "$TMP/t.out"; return 1; }
@@ -1442,8 +1511,8 @@ t_reply_twice() { # posted.txt deleted: the host's comments say the reply is the
   rm "$FX/api/$ic.json"
   REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && return 1
   grep -q 'the comments cannot be read; nothing posted' "$TMP/t.out" && [ ! -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
-  # The same text by another user, or by this user in another thread, is no double post.
-  pages "$ic" "[[$(own 1 'Not changed.' 5)]]"; pages "$rc" "$(jq -c --argjson c "$(own 603 Fixed. 42 | jq -c '.in_reply_to_id = 600')" '. + [[$c]]' <<< "$rc0")"
+  # The same text by another user, by this user in another thread, or by this user before prepare, is no double post.
+  pages "$ic" "[[$(own 1 'Not changed.' 5), $(own 701 'Not changed.' 42)]]"; pages "$rc" "$(jq -c --argjson c "$(own 603 Fixed. 42 | jq -c '.in_reply_to_id = 600')" '. + [[$c]]' <<< "$rc0")"
   REPLIES "$OUT/replies.json" C-701,T-602 --confirm-head "$H" > "$TMP/t.out" 2>&1 && [ "$(wc -l < "$FX/posted.log" | tr -d ' ')" = 2 ] || { cat "$TMP/t.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
@@ -1486,15 +1555,18 @@ bump_repo() { # two examples whose versions.tf the author bumps within the major
   fi
   B="$(RG -C "$M" rev-parse main)"; H="$(RG -C "$M" rev-parse feat)"
 }
-t_bump_() { # the fix raises one example's floor again: that one is validated, the author's own bump stays skipped
-  bump_repo; fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
-    fr round "$RUN" > /dev/null || return 1
-  fix_edit; printf 'terraform {\n  required_version = ">= 1.7"\n}\n' > "$RUN/clone/examples/fixed/versions.tf"
-  fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
-  jq -e '[.dirs[] | select(.dir == "examples/fixed") | .reason, .head.validate] == ["verified", 0]
-    and [.dirs[] | select(.dir == "examples/author") | .reason] == ["skipped-version-bump"]' "$RUN/rounds/1/verify.json" > /dev/null ||
-    { cat "$RUN/rounds/1/verify.json"; return 1; }
-  fr cleanup "$RUN" > /dev/null
+t_bump_() { # a fix of one example alone leaves the author's bump of the other skipped; a fix of the module validates both
+  local want
+  for want in skipped-version-bump verified; do
+    bump_repo; fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
+      fr round "$RUN" > /dev/null || return 1
+    if [ "$want" = verified ]; then fix_edit; else printf 'fix: raise the floor\n' > "$RUN/rounds/1/commit-message.txt"; fi
+    printf 'terraform {\n  required_version = ">= 1.7"\n}\n' > "$RUN/clone/examples/fixed/versions.tf"
+    fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
+    jq -e --arg w "$want" '[.dirs[] | select(.dir == "examples/fixed") | .reason, .head.validate] == ["verified", 0]
+      and [.dirs[] | select(.dir == "examples/author") | .reason] == [$w]' "$RUN/rounds/1/verify.json" > /dev/null || { cat "$RUN/rounds/1/verify.json"; return 1; }
+    fr cleanup "$RUN" > /dev/null
+  done
 }
 t_bump() { pilot t_bump_; }
 
@@ -1505,7 +1577,7 @@ B2='<!-- BEGINNING OF PRE-COMMIT-TERRAFORM DOCS HOOK -->'; E2='<!-- END OF PRE-C
 MD="$M"; BD="$B"; HD="$H" # the default module, back after each pilot case
 use() { M="$1"; B="$2"; H="$3"; }
 pilot() { "$@"; local rc=$?; use "$MD" "$BD" "$HD"; return "$rc"; }
-t_bump; check "verify: an example whose versions.tf the fix bumped is validated, one only the author bumped is skipped" $?
+t_bump; check "verify: an example whose versions.tf the fix bumped is validated, one only the author bumped is skipped unless the fix changes the module" $?
 # The pilot module: generated regions in the root and a submodule, an older pair in NOTES.md.
 PM="$WORK/pilot"
 RG init -q "$PM"
@@ -2374,7 +2446,7 @@ mutate "a diff without --no-textconv" 's/G diff --no-ext-diff --no-textconv --ca
 mutate "gh auth status dropped" 's/"\$\{GHENV\[\@\]\}" gh auth status --hostname github\.com > \/dev\/null 2>&1 &&\n    //' t_auth
 mutate "the locked check dropped" 's/true\) \[ -n "\$cu" \] \|\| fail "the pull request is locked/true) true || fail "the pull request is locked/' t_locked
 mutate "a failed unlock not stopping the replies" 's/\|\|\n        fail "the unlock failed: [^\n]*/|| true/' t_locked
-mutate "the one-unlock record not checked" 's/\[ ! -e "\$RUN\/unlock\.txt" \] \|\|/true ||/' t_locked_422
+mutate "the one-unlock record not checked" 's/! there "\$RUN\/unlock\.txt" \|\|/true ||/' t_locked_422
 mutate "--confirm-unlock not bound to the target" 's/\[ "\$cu" = "\$tg" \] \|\|/true ||/' t_locked
 mutate "the lock not read again before the DELETE" 's/lk="\$\(gh api "repos\/\$TREPO\/pulls\/\$TNUM" --jq .\.locked. 2> \/dev\/null\)"/lk=true/' t_locked_reread
 mutate "the second lock read without the flag check" 's/\[ -n "\$cu" \] && lk=/lk=/' t_locked_late
@@ -2473,14 +2545,24 @@ mutate "head code run by generate" 's/(  : > "\$r\/report\.txt"\n)/$1  [ ! -f "\
 mutate "a NUL byte in the pin read" 's/  \[ "\$\(tr -d \x27\\000\x27 < "\$RUN\/generate\/pin" \| wc -c \| tr -d \x27 \x27\)" = "\$n" \] \|\| \{ echo "pin unreadable"; return; \}\n//' t_gen_pin
 mutate "two pin lines accepted" 's/elif \[ "\$n" = 1 \] && grep -E/elif grep -E/' t_gen_pin
 mutate "a pin that is a link or a tree read" 's/re=\$\x27\^100644 blob (\(\[0-9a-f\]\{40,64\}\)\\t\(\.\*\)\$\x27 path=)/re=\$\x27^[0-9]{6} [a-z]+ $1/' t_gen_pin
-mutate "the local host write records not checked" 's/\[ ! -s "\$RUN\/\$f" \] \|\| fail "this run wrote/true || fail "this run wrote/' t_hw_push
+mutate "the local host write records not checked" 's/! there "\$RUN\/\$f" \|\| fail/true || fail/' t_hw_push
 mutate "pushed.json left out of the host write records" 's/for f in host-write\.txt pushed\.json/for f in host-write.txt/' t_hw_push
 mutate "posted.txt left out of the host write records" 's/unlock\.txt posted\.txt; do/unlock.txt; do/' t_hw_replies
 mutate "unlock.txt left out of the host write records" 's/pushed\.json unlock\.txt posted\.txt; do/pushed.json posted.txt; do/' t_hw_unlock
 mutate "the host write record left out of the trust record" 's/prose\.txt host-write\.txt generate/prose.txt generate/' t_hw_deleted
-mutate "the live head not read before head code" 's/\[ "\$live" = "\$PINNED" \] \|\| ! G merge-base/true || ! G merge-base/' t_hw_live
+mutate "the live head not read before head code" 's/\[ "\$live" = "\$PINNED" \] \|\| fail/true || fail/' t_hw_live
 mutate "an unread live head accepted" 's/\[\[ "\$live" =~ \$sha_re \]\] \|\| fail/true || fail/' t_hw_live
-mutate "any moved head taken as a push" 's/ \|\| ! G merge-base --is-ancestor "\$PINNED" "\$live" 2> \/dev\/null \|\|/ ||/' t_hw_live
+mutate "the clone asked whose commit the live head is" 's/\[ "\$live" = "\$PINNED" \] \|\| fail/[ "\$live" = "\$PINNED" ] || ! G merge-base --is-ancestor "\$PINNED" "\$live" 2> \/dev\/null || fail/' t_hw_live
+mutate "a planted trust file read as absent" 's/  irr="\$\(cd "\$RUN" && find [^\n]*/  irr=""/' t_hw_plant
+mutate "a hard link taken as a regular trust file" 's/! \\\( -type f -links 1 \\\)/! -type f/' t_hw_plant
+mutate "an irregular trust file that matches its record accepted" 's/  ! grep -q \x27\^irregular \x27 <<< "\$now" \|\| [^\n]*\n//' t_hw_plant
+mutate "the host write record appended by the shell" 's/perl -e "\$RECORD_PL" "\$RUN\/host-write\.txt" ("[^\n]*?\)") \|\| fail/echo $1 >> "\$RUN\/host-write.txt" || fail/' t_hw_race
+mutate "a hard link taken as the host write record" 's/ && \$s\[3\] == 1;/;/' t_hw_race
+mutate "an empty or dangling record taken as none" 's/! there "\$RUN\/\$f" \|\| fail/[ ! -s "\$RUN\/\$f" ] || fail/' t_hw_forms
+mutate "a planted posted list read" 's/ \|\| fail "the posted list is not a regular file; nothing posted"/ || true/' t_hw_forms
+mutate "a draft for a finding kept" 's/if \.endpoint == null then "no comment to answer" elif/if false then "" elif/' t_left_out
+mutate "a draft for a no-request item kept" 's/elif \$dec\[\$i\] == "no-request" then/elif false then/' t_left_out
+mutate "a comment from before the run taken as its post" 's/\(\$conv\[\] \| select\(\.id \| IN\(\$oc\[\]\) \| not\)\)/\$conv[]/' t_reply_twice
 mutate "no record before the replies" 's/false\) host_write replies ;;/false) ;;/' t_hw_postfail
 mutate "no record before the unlock" 's/      host_write "unlock and replies"\n//' t_hw_unlock
 mutate "no record before the push" 's/  host_write push\n//' t_hw_push

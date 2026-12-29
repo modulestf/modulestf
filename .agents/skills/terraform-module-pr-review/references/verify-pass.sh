@@ -14,8 +14,8 @@
 #       seconds unless --budget says otherwise). Writes the results as one JSON object to
 #       <out.json>. --dir limits the pass to the named example directories, for a re-run
 #       outside the sandbox (verify-pass.md, Commands). --fix-paths names a file of NUL-separated
-#       repository-relative paths the caller's own fix changed: an example directory that holds
-#       one is never skipped as a version bump.
+#       repository-relative paths the caller's own fix changed: the version bump skip then stands
+#       only when none lies in the example and each is markdown or lies under another example.
 #   <bash|zsh> /abs/path/verify-pass.sh select <run-dir> --files <files.json> [--prefix <module-root>]
 #       Prints the example selection as one JSON object: how it was made, and the example
 #       directories in order with their reasons (verify-pass.md, Example selection).
@@ -223,7 +223,8 @@ sub rpatch {
 }
 sub bump {
   my $dir = shift; my $n = 0;
-  return 0 if grep { index($_, "$dir/") == 0 } @fix; # a path of the caller fix: validated, never skipped
+  # A path of the caller fix can break the example unless it is markdown or lies under another one.
+  return 0 if grep { index($_, "$dir/") == 0 || !(/\.md\z/ || m{\A(?:\Q$pre\E)?examples/[^/]+/}) } @fix;
   for my $f (@$d) {
     next unless grep { defined && index($_, "$dir/") == 0 } $f->{filename}, $f->{previous_filename};
     $n++;

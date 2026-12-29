@@ -342,10 +342,12 @@ def reply_endpoint($id):
 
 # Input: the reply drafts, each with its endpoint. The items whose body the token user already posted to
 # that thread or conversation: $threads and $conv are the pull request's review and issue comments, read now.
-def posted_already($me; $threads; $conv):
+# $old is the state's comments: one that was there at prepare is no post of this run.
+def posted_already($me; $threads; $conv; $old):
   def norm: gsub("\\r"; "") | sub("\\s+$"; "");
+  [$old[] | select(.kind == "thread") | .id] as $ot | [$old[] | select(.kind == "conversation") | .id] as $oc |
   [.[] | .endpoint as $e | (.body | norm) as $b
-   | select(any((if ($e | endswith("/replies")) then ($threads[] | select(.id as $id | (.in_reply_to_id // $id) as $top | $e | endswith("/comments/\($top)/replies"))) else $conv[] end);
+   | select(any((if ($e | endswith("/replies")) then ($threads[] | select(.id | IN($ot[]) | not) | select(.id as $id | (.in_reply_to_id // $id) as $top | $e | endswith("/comments/\($top)/replies"))) else ($conv[] | select(.id | IN($oc[]) | not)) end);
        same_id(.user.id; $me) and ((.body // "") | norm) == $b))
    | .item];
 

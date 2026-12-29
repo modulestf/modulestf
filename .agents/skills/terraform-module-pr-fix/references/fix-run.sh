@@ -79,24 +79,31 @@ open_run() {
   case "$CMD" in round | verify | apply | commit | generate) no_host_write ;; esac
 }
 
-# No head code after a host write (write-path.md, Host Writes). host_write records the push, the
+# No round, verification or commit of this script after a host write (write-path.md, Host Writes). host_write records the push, the
 # unlock or the replies before the write is made, as a trust file, so a deleted record aborts.
+# RECORD_PL appends one line to a regular file with one name, never through a link and never waiting
+# on a fifo, then checks that the path still names the file it wrote.
+RECORD_PL='use strict; use warnings; use Fcntl qw(:DEFAULT :mode); my ($f, $l) = @ARGV;
+sysopen(my $h, $f, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
+my @s = stat $h; exit 1 unless S_ISREG($s[2]) && $s[3] == 1;
+(syswrite($h, "$l\n") // 0) == length($l) + 1 && close $h or exit 1;
+my @p = lstat $f; exit(@p && $p[0] == $s[0] && $p[1] == $s[1] && $p[7] > 0 ? 0 : 1);'
 host_write() { # what
   trust_check
-  printf '%s %s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$RUN/host-write.txt" || fail "the host write record cannot be written; nothing written to the host"
+  perl -e "$RECORD_PL" "$RUN/host-write.txt" "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ)" || fail "the host write record cannot be written; nothing written to the host"
   trust_record
 }
+there() { [ -e "$1" ] || [ -L "$1" ]; } # a path that exists in any form, a dangling link included
 no_host_write() {
   local f live
   for f in host-write.txt pushed.json unlock.txt posted.txt; do
-    [ ! -s "$RUN/$f" ] || fail "this run wrote to the host already ($f): no $CMD after a host write; a further fix needs a new run"
+    ! there "$RUN/$f" || fail "this run wrote to the host already ($f): no $CMD after a host write; a further fix needs a new run"
   done
-  # The host's own evidence of a push, for a run whose records are gone: a live head that descends
-  # from the pinned head in the fix clone. A head the author moved is no commit of the clone.
+  # The host's own evidence of a push, for a run whose records are gone: any live head but the pinned
+  # one. The fix clone is not asked whose commit it is, since head code can rewrite its history.
   live="$(gh api "repos/$(jq -r '.repo' "$RUN/state.json")/pulls/$(jq -r '.number' "$RUN/state.json")" --jq '.head.sha' 2> /dev/null)"
   [[ "$live" =~ $sha_re ]] || fail "the pull request's head cannot be read, so an earlier push cannot be ruled out: no $CMD; run it again"
-  [ "$live" = "$PINNED" ] || ! G merge-base --is-ancestor "$PINNED" "$live" 2> /dev/null ||
-    fail "the pull request's head is a commit of this run: no $CMD after a host write; a further fix needs a new run"
+  [ "$live" = "$PINNED" ] || fail "the pull request's head is no longer the pinned head, by this run's push or another one: no $CMD; a further fix needs a new run"
 }
 
 # Every git call goes through G (write-path.md, Fix clone): no inherited environment, no global
@@ -122,20 +129,30 @@ ginit() { # dir [--bare]: a new repository with no template and no inherited con
 # record lives in the output directory, outside the run; every command but cleanup checks it.
 TRUST_FILES="state.json commit-identity.json out.txt run.json merge-base.json config-keys.txt clone/.git/config items.json round0-findings.json apply.txt prose.txt host-write.txt generate/commit.txt generate/report.txt"
 trust_lines() {
-  local f k list="$TRUST_FILES"
+  local f k irr list="$TRUST_FILES"
   # A compared round adds the files the loop and the gate decide from; its review.json marks it.
   [ ! -f "$RUN/reviewed.json" ] || list="$list reviewed.json"
   for k in 1 2 3; do
     [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/dispositions.json"
   done
+  # What exists but is no regular file with one name, such as a link, a fifo or a hard link, is
+  # neither read nor taken as absent.
+  # shellcheck disable=SC2086 # the names are split on purpose
+  irr="$(cd "$RUN" && find $list -maxdepth 0 ! \( -type f -links 1 \) 2> /dev/null)"
   for f in $list; do
-    if [ -f "$RUN/$f" ]; then printf '%s %s\n' "$(sha256 < "$RUN/$f" | cut -d' ' -f1)" "$f"
+    if grep -qxF -- "$f" <<< "$irr"; then printf 'irregular %s\n' "$f"
+    elif [ -f "$RUN/$f" ]; then printf '%s %s\n' "$(sha256 < "$RUN/$f" | cut -d' ' -f1)" "$f"
     else printf 'absent %s\n' "$f"; fi
   done
 }
-trust_record() { trust_lines > "$OUT/trust.sha256" || abort "the trust record cannot be written"; }
+trust_record() {
+  trust_lines > "$OUT/trust.sha256" || abort "the trust record cannot be written"
+  ! grep -q '^irregular ' "$OUT/trust.sha256" || abort "a trust file is not a regular file with one name"
+}
 trust_check() {
-  [ -f "$OUT/trust.sha256" ] && [ "$(trust_lines)" = "$(cat "$OUT/trust.sha256")" ] ||
+  local now; now="$(trust_lines)"
+  ! grep -q '^irregular ' <<< "$now" || abort "a trust file is not a regular file with one name"
+  [ -f "$OUT/trust.sha256" ] && [ "$now" = "$(cat "$OUT/trust.sha256")" ] ||
     abort "a trust file differs from its recorded digest"
 }
 
@@ -1104,7 +1121,7 @@ cmd_verify() {
   VTREE="$v"
   vr="$(mktemp -d "$v/pr-review.XXXXXX")" && ginit "$vr/clone" || { delete_vtree; fail "no verification repository"; }
   files_json "$mb" "$c" > "$v/files.json"
-  # What the fix itself changed: an example that holds one of these is validated, never skipped as a version bump.
+  # What the fix itself changed: the version bump skip stands only where none of it can matter (verify-pass.md).
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$c" > "$v/fix-paths" 2> /dev/null || { delete_vtree; fail "the fix's changed paths cannot be read"; }
   export_tree "$mb" "$vr/clone" "$v/index" && lb="$(vcommit "$vr/clone" base)" &&
     find "$vr/clone" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + &&
@@ -1411,10 +1428,19 @@ cmd_gate() {
   local rs=()
   for k in 1 2 3; do [ ! -f "$RUN/rounds/$k/replies.json" ] || rs+=("$RUN/rounds/$k/replies.json"); done
   if [ "${#rs[@]}" -gt 0 ]; then
-    # Each draft takes its endpoint, so the digest the user confirms binds the thread too.
-    J -s --slurpfile s "$RUN/state.json" 'include "fix-run"; [.[][]?] | reduce .[] as $r ({}; .[$r.item | tostring] = $r)
-      | [.[] | .endpoint = (.item as $i | $s[0] | reply_endpoint($i | tostring))]' "${rs[@]}" > "$OUT/replies.json" ||
+    # Each draft takes its endpoint, so the digest the user confirms binds the thread too. A draft
+    # with no comment to answer, or whose item's latest decision is no-request, is left out and named.
+    local dd='[]'
+    for k in 1 2 3; do [ ! -f "$RUN/rounds/$k/dispositions.json" ] || dd="$(jq -c --argjson d "$dd" '$d + .' "$RUN/rounds/$k/dispositions.json")"; done
+    J -s --slurpfile s "$RUN/state.json" --argjson d "$dd" 'include "fix-run"; ([$d[] | {(.item | tostring): .decision}] | add // {}) as $dec
+      | [.[][]?] | reduce .[] as $r ({}; .[$r.item | tostring] = $r)
+      | [.[] | (.item | tostring) as $i | .endpoint = ($s[0] | reply_endpoint($i))
+         | .out = (if .endpoint == null then "no comment to answer" elif $dec[$i] == "no-request" then "no-request" else null end)]' "${rs[@]}" > "$RUN/drafts.tmp" ||
       fail "the reply drafts are not JSON lists"
+    jq -r '[.[] | select(.out) | (.item | tostring | if test("^[A-Za-z0-9._-]{1,32}$") then . else "an unnamed item" end) + " (\(.out))"]
+      | select(length > 0) | "reply drafts left out: \(.[0:10] | join(", "))" + (if length > 10 then " and \(length - 10) more" else "" end)' "$RUN/drafts.tmp"
+    jq 'map(select(.out == null) | del(.out))' "$RUN/drafts.tmp" > "$OUT/replies.json" || fail "the reply drafts cannot be written"
+    jq -e 'length > 0' "$OUT/replies.json" > /dev/null || rm -f -- "${OUT:?}/replies.json"
   fi
   [ "$last" = 0 ] || cp -- "$RUN/rounds/$last/findings-repo.json" "$OUT/findings-round-$last.json"
   if [ -n "$why" ]; then
@@ -1460,7 +1486,7 @@ cmd_gate() {
   echo "new SHA: $head"
   echo "patch sha256: $(shasum -a 256 < "$OUT/fix.patch" | cut -d' ' -f1)"
   [ ! -f "$OUT/replies.json" ] || echo "replies sha256: $(shasum -a 256 < "$OUT/replies.json" | cut -d' ' -f1)"
-  [ ! -f "$OUT/replies.json" ] || jq -r --arg f "$OUT/replies.json" '[.[] | select(.endpoint)] | (.[0:10][] | "reply: \(.item) to \(.endpoint)"), (select(length > 10) | "reply: \(length - 10) more in \($f)")' "$OUT/replies.json"
+  [ ! -f "$OUT/replies.json" ] || jq -r --arg f "$OUT/replies.json" '(.[0:10][] | "reply: \(.item) to \(.endpoint)"), (select(length > 10) | "reply: \(length - 10) more in \($f)")' "$OUT/replies.json"
   [ ! -f "$OUT/replies.json" ] || jq -r 'select(.pr.locked == true) | "locked: yes (\(.pr.active_lock_reason // "none")); unlock first, a separate action before the replies: gh api -X DELETE repos/\(.repo)/issues/\(.number)/lock; without it each reply fails with 422 Issue is locked; the unlock needs write access and is a visible change on the repository"' "$RUN/state.json"
   echo "patch: $OUT/fix.patch"
 }
@@ -1505,7 +1531,7 @@ cmd_push() {
     esac
   done
   target_check "$tg"
-  [ ! -e "$RUN/pushed.json" ] || fail "this run pushed already"
+  ! there "$RUN/pushed.json" || fail "this run pushed already"
   path_now > "$RUN/path.json"
   [ "$(jq -r '.path' "$RUN/path.json")" = A ] || fail "the write path is $(jq -r '.path' "$RUN/path.json"), not A: no push"
   local ref url
@@ -1604,7 +1630,7 @@ cmd_replies() {
   target_check "$tg"
   [ -z "$cu" ] || [ "$cu" = "$tg" ] || fail "--confirm-unlock must name the target the user confirmed the unlock for"
   # One unlock per run: the record is written before the DELETE, so a failed or repeated unlock is never retried.
-  [ -z "$cu" ] || [ ! -e "$RUN/unlock.txt" ] || fail "this run attempted its one unlock already; a further unlock needs a new run; nothing posted"
+  [ -z "$cu" ] || ! there "$RUN/unlock.txt" || fail "this run attempted its one unlock already; a further unlock needs a new run; nothing posted"
   [[ "$ch" =~ $sha_re ]] || fail "--confirm-head must be the new SHA the user confirmed"
   # The drafts as the gate showed them, read once into memory and hashed there. Every later step
   # reads only that copy, so no file rewritten after the hash changes what is posted.
@@ -1620,9 +1646,11 @@ cmd_replies() {
     fail "the confirmation does not name exactly the items of the replies file"
   jq -e '.base_repo.archived == false' "$RUN/state.json" > /dev/null || fail "the token user cannot comment here"
   # Only ids of the frozen set, each with its pinned endpoint, each once.
-  touch "$RUN/posted.txt"
-  local bad
-  bad="$(printf '%s' "$data" | jq -r --slurpfile it "$RUN/items.json" --rawfile posted "$RUN/posted.txt" '.[] | .item as $i
+  local bad posted=/dev/null
+  if there "$RUN/posted.txt"; then
+    posted="$RUN/posted.txt"; [ -n "$(find "$posted" -maxdepth 0 -type f -links 1)" ] || fail "the posted list is not a regular file; nothing posted"
+  fi
+  bad="$(printf '%s' "$data" | jq -r --slurpfile it "$RUN/items.json" --rawfile posted "$posted" '.[] | .item as $i
     | select(([$it[0][] | select(.id == $i and .reply != null)] | length) == 0 or ($i | IN($posted | split("\n")[])))
     | .item[0:40]')"
   [ -z "$bad" ] || fail "not an open reply target of the frozen set: $(printf '%s' "$bad" | head -n 3 | paste -sd ' ' -)"
@@ -1665,12 +1693,12 @@ cmd_replies() {
     [ "$ep" = "$(printf '%s' "$final" | jq -r --arg i "$id" '.[] | select(.item == $i) | .endpoint')" ] || fail "the reply to $id goes to another thread than the gate showed; nothing posted"
     ids_a+=("$id"); eps_a+=("$ep")
   done < <(printf '%s' "$final" | jq -r '.[].item')
-  # The host's own comments, not posted.txt alone, say what this user posted already.
+  # The host's own comments since prepare, not posted.txt alone, say what this run posted already.
   RAW="$RUN/reread"; rm -rf "$RAW"; mkdir "$RAW"; : > "$RAW/failed.txt"
   get rcomments "repos/$TREPO/pulls/$TNUM/comments?per_page=100" pages && get icomments "repos/$TREPO/issues/$TNUM/comments?per_page=100" pages ||
     fail "the comments cannot be read; nothing posted"
   bad="$(printf '%s' "$final" | J -r --slurpfile s "$RUN/state.json" --slurpfile r "$RAW/rcomments.json" --slurpfile i "$RAW/icomments.json" \
-    'include "fix-run"; posted_already($s[0].token.id; $r[0]; $i[0]) | join(" ")')" || fail "the comments cannot be compared; nothing posted"
+    'include "fix-run"; posted_already($s[0].token.id; $r[0]; $i[0]; $s[0].comments) | join(" ")')" || fail "the comments cannot be compared; nothing posted"
   [ -z "$bad" ] || fail "on the pull request already, posted by this user: $bad; nothing posted"
   # The confirmed unlock: the lock re-read now, the record written, then one DELETE to the target,
   # never retried or re-locked. A read that fails or holds no lock is no answer: nothing is posted.

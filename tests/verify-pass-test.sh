@@ -335,7 +335,15 @@ for sh in bash zsh; do
   : > "$TMP/tf.log"
   check "$sh: a fix under another example keeps the skip, and nothing runs there" \
     "$([ "$(fixrun "$VP" "$TMP/fix-paths2")" = "skipped-version-bump none" ] && ! grep -q '^bump ' "$TMP/tf.log"; echo $?)"
-  perl -0pe 's/  return 0 if grep \{ index\(\$_, "\$dir\/"\) == 0 \} \@fix;[^\n]*\n//' "$VP" > "$TMP/vp-fix.sh"
+  # Markdown and another example cannot break it; the module, a submodule, a wrapper or a file directly in examples/ can.
+  fixall() { # script: each fixed path alone gives its reason
+    for x in README.md docs/x.md examples/codeok/main.tf; do printf '%s\0' "$x" > "$TMP/fp1"; [ "$(fixrun "$1" "$TMP/fp1")" = "skipped-version-bump none" ] || return 1; done
+    for x in main.tf modules/m/main.tf wrappers/main.tf examples/shared.tf; do printf 'README.md\0%s\0' "$x" > "$TMP/fp1"; [ "$(fixrun "$1" "$TMP/fp1")" = "verified code-result" ] || return 1; done
+  }
+  check "$sh: a fix of the module, a submodule or a wrapper verifies a bumped example, markdown and another example do not" "$(fixall "$VP"; echo $?)"
+  perl -0pe 's/ \|\| !\(\/\\\.md\\z\/ \|\| m\{[^\n]*?\}\) \} \@fix;/ } \@fix;/' "$VP" > "$TMP/vp-fixout.sh"
+  check "$sh: the mutation that reads only the fixed paths in the example is caught" "$( ! cmp -s "$VP" "$TMP/vp-fixout.sh" && "$sh" -n "$TMP/vp-fixout.sh" && ! fixall "$TMP/vp-fixout.sh"; echo $?)"
+  perl -0pe 's/  return 0 if grep \{ index\(\$_, "\$dir\/"\) == 0[^\n]*\@fix;\n//' "$VP" > "$TMP/vp-fix.sh"
   check "$sh: the mutation without the fix paths test is caught" "$( ! cmp -s "$VP" "$TMP/vp-fix.sh" && [ "$(fixrun "$TMP/vp-fix.sh" "$TMP/fix-paths")" != "verified code-result" ]; echo $?)"
   check "$sh: --fix-paths with no readable file, or outside run, is a usage error" "$(Rf="$(newrun)"
     run run "$Rf" --files "$TMP/files.json" --base "$BASE" --out "$Rf/v.json" --fix-paths "$TMP/none" > /dev/null; [ $? = 2 ] && [ ! -e "$Rf/v.json" ] &&

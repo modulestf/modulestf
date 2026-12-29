@@ -79,7 +79,7 @@ A selected example directory is still skipped when the change only bumps a provi
 
 One file added, removed or renamed there, any other file changed, a missing `patch`, or any other line changed, and the directory is verified as usual. A bump that moves a lower bound across a major is verified too, because a new major is where the provider removes arguments and `validate` catches them. A version bump only directory is not run, and its reason is `skipped-version-bump`. That is a decision, not a check that could not run: it never feeds rule 4 of [verdict.md](verdict.md), and it is not listed as a check that could not run. The plan pass plans it all the same ([plan-pass.md](plan-pass.md#runner-or-laptop)).
 
-The skip is for a bump the pull request's author made. A caller that changed the head itself, as `terraform-module-pr-fix` does, names the paths its fix changed with `run --fix-paths <file>`, repository-relative and NUL-separated: an example directory that holds one of them is verified, whatever its change looks like. Other bumped directories stay skipped. No other command takes the option.
+The skip is for a bump the pull request's author made. A caller that changed the head itself, as `terraform-module-pr-fix` does, names the paths its fix changed with `run --fix-paths <file>`, repository-relative and NUL-separated: a bumped example directory is then skipped only when none of them lies in it and each one is markdown or lies under another example. A fixed path anywhere else, such as the module itself, a submodule or a wrapper, can break an example that calls it, so every bumped directory is verified. No other command takes the option.
 
 ## Environment
 
