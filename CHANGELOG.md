@@ -1,3 +1,12 @@
+## [0.22.3](https://github.com/modulestf/modulestf/compare/v0.22.2...v0.22.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **review:** Report a corrected output value, accept a disabled call by any name ([#340](https://github.com/modulestf/modulestf/issues/340)) ([579ed14](https://github.com/modulestf/modulestf/commit/579ed1466606389ca51b91b85eb32842e1b89843)), closes [terraform-aws-modules/terraform-aws-sqs#88](https://github.com/terraform-aws-modules/terraform-aws-sqs/issues/88)
+
+
+
 ## [0.22.2](https://github.com/modulestf/modulestf/compare/v0.22.1...v0.22.2) (2026-12-08)
 
 
