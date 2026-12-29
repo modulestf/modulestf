@@ -295,6 +295,9 @@ references/judgment/prefix.md|a conflicting pair in any wording stays HIGH
 references/judgment/prefix.md|LOW for `structure.validation-missing` only as
 references/judgment/prefix.md|counts as one the base had and stays HIGH
 references/judgment/prefix.md|LOW under `examples/` outside a `*.tftest.hcl` file, in an example no such file sources, HIGH elsewhere.
+references/check-g-behaviour.md|the base value is wrong: it differs from the attribute of the resource the output stands for
+references/check-g-behaviour.md|No argument of a resource, data source or module call changes its value.
+references/check-g-behaviour.md|An output that was right at the base and changes takes no part of this band.
 references/check-g-behaviour.md|one is the other followed by `_` and more
 references/check-g-behaviour.md|a task or container definition, an image, user data, a secret or parameter value, a policy or a configuration document
 references/check-g-behaviour.md|No version attribute (`version`, or a name ending `_version`), `name` or `name_prefix` takes this band, whatever stem it shares.

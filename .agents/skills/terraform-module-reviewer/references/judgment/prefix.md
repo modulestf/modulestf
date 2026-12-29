@@ -559,7 +559,7 @@ The Confirm when part of each `candidate` rule's section in `references/engine/`
 ### Confirm when: `examples.disabled-call-missing`
 
 - The example is the complete example.
-- None of its `module` blocks is named `disabled` and sets `create = false`.
+- None of its `module` blocks calls the module with `create = false`.
 - Severity: MEDIUM; LOW when the base's complete example lacked the call too and the change adds neither that example nor the module's `create` input.
 
 ### Confirm when: `profile.template-drift`

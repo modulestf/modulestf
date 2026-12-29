@@ -59,7 +59,7 @@ Engine: `candidate`
 ### Rule text: `examples.disabled-call-missing`
 
 **Fails when:**
-- The complete example has no `module "disabled"` call with `create = false`.
+- The complete example has no call of the module with `create = false`, whatever its name.
 
 **Severity:**
 - MEDIUM when the disabled call is missing.
@@ -68,12 +68,12 @@ Engine: `candidate`
 ### Confirm when: `examples.disabled-call-missing`
 
 - The example is the complete example.
-- None of its `module` blocks is named `disabled` and sets `create = false`.
+- None of its `module` blocks calls the module with `create = false`.
 - Severity: MEDIUM; LOW when the base's complete example lacked the call too and the change adds neither that example nor the module's `create` input.
 
 ### Host templates: `examples.disabled-call-missing`
 
-- `summary`: `The complete example {subject} has no module "disabled" call with create = false.`
+- `summary`: `The complete example {subject} has no call of the module with create = false.`
 - `suggested_fix`: `Add module "disabled" to the main.tf of {subject}, with the same source and create = false.`
 
 ## `examples.versions-missing`
