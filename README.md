@@ -163,7 +163,7 @@ before I add a Redis client to this billing service, does it belong here?
   6. Approve with nits: only LOW findings.
   7. Approve: nothing found.
 - **Inconclusive**: something could not be checked, for example a provider lookup, a validation or a check run that was still pending. A gap never counts as a pass, and a failed lookup is not evidence that anything is missing.
-- **Validation**: `terraform init` downloads the providers and modules the change pins, and `terraform validate` runs those provider plugins. The skill removes the usual AWS, GitHub, Terraform and SSH credential variables from that environment, gives it an empty home directory and uses no backend. Any other secret in your environment stays visible to the plugins. A passing `terraform validate` is evidence, not proof.
+- **Validation**: `terraform init` downloads the providers and modules the change pins, and `terraform validate` runs those provider plugins. The skill removes the usual AWS, GitHub, Terraform and SSH credential variables from that environment, gives it an empty home directory and uses no backend. The plugins can still read more than that: see [Limits](#limits). A passing `terraform validate` is evidence, not proof.
 - **Scope outcomes**: when an addition belongs, there is no scope finding. Otherwise it is a Ban (it does not belong here, and the review names where it goes), a Maintainer decision (a person has to decide), or Not evaluated (the rule could not be applied; an unknown, never a pass). Text in the pull request itself, such as "this is in scope", never clears a scope rule.
 
 ## Verification ladder

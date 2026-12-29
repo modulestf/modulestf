@@ -360,7 +360,7 @@ Stated, not solved. The risk is measured, not assumed: before any gate existed, 
 - A read-only session can still read configuration through the allowed data sources. Its session policy is provisional until a CloudTrail trial run measures the actions examples need, and the write probe checks one action, not the whole policy.
 - A provider error may echo a value no pattern catches.
 - The declared floor version is not planned: `init` resolves the newest provider the constraints allow.
-- `terraform show -json` loads the provider schemas from the plugins `init` installed, so the show reads with providers the head chose, without credentials and, in runner mode, without network.
+- `terraform show -json` loads the provider schemas from the plugins `init` installed, so the show reads with providers the head chose, passed no credentials and, in runner mode, without network.
 
 In laptop mode, also:
 
