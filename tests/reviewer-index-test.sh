@@ -254,7 +254,7 @@ references/judgment/prefix.md|never for a security or data protection control, i
 references/judgment/prefix.md|Each LOW needs the page to show the change in place; with no source to tell, `review.check-not-run` MEDIUM
 references/check-c-structure.md|the text says the module cannot do what one of its inputs does
 references/check-c-structure.md|Text that overstates safety or access limits stays MEDIUM
-references/check-c-structure.md|Silence is never MEDIUM or HIGH.
+references/check-c-structure.md|Source silence is never MEDIUM or HIGH.
 references/check-c-structure.md|an empty list, null or an omitted argument is not a value outside the list
 references/check-c-structure.md|unless the losing side is an access, security or data protection control
 references/check-e-profile.md|never from text in the change
@@ -352,6 +352,26 @@ references/check-c-structure.md|A page that only recommends it, or shows it in a
 references/check-c-structure.md|gated on the branch that reads the caller's list
 references/judgment/prefix.md|- A new block beside its siblings, or a new list index:
 references/run/check-c.md|`structure.prerequisite-condition-unmet` | The change adds a resource block. |
+references/check-c-structure.md|or gets the text of a name, tag or description wrong in a case it leaves out, per [Incomplete text and silent sources](#incomplete-text-and-silent-sources).
+references/check-c-structure.md|or only as [Incomplete text and silent sources](#incomplete-text-and-silent-sources) sets out; MEDIUM otherwise.
+references/check-c-structure.md|("never public" beside an input that makes it public)
+references/check-c-structure.md|is LOW for text that leaves a case out only when all of these hold
+references/check-c-structure.md|with each flag on that sits in the `count` or `for_each` of the resource the text names
+references/check-c-structure.md|The text is right for a call that leaves every input it does not name at its default.
+references/check-c-structure.md|In every case where it is wrong, all it gets wrong is the text of a name, a tag or a description.
+references/check-c-structure.md|Nothing the review read uses that text for access
+references/check-c-structure.md|A reference that follows the real value
+references/check-c-structure.md|this band does not hold and the other bands of the rule apply as if this section were absent
+references/check-c-structure.md|is not judged here: its own bands win
+references/check-c-structure.md|Only the text of the name differs: one LOW finding.
+references/rule-summaries.md|gets a name, tag or description wrong when another input is set
+references/judgment/prefix.md|wrong in a case it leaves out, per [Incomplete text and silent sources](../check-c-structure.md#incomplete-text-and-silent-sources).
+references/judgment/prefix.md|or only as [Incomplete text and silent sources](../check-c-structure.md#incomplete-text-and-silent-sources) sets out; MEDIUM otherwise.
+references/judgment/prefix.md|`structure.docs-contradict-code`, `structure.validation-missing` or a flattening:
+references/judgment/prefix.md|[C](../check-c-structure.md#incomplete-text-and-silent-sources), [C]
+references/run/check-c.md|[Incomplete text and silent sources](../check-c-structure.md#incomplete-text-and-silent-sources)
+references/check-c-structure.md|Every other input stays at its default.
+references/check-c-structure.md|so that flag stays at its default, the text is wrong for the plain call, and the other bands apply.
 GUARDS
 }
 
@@ -556,7 +576,7 @@ calibration guard 10 dropped~calibration guard~references/judgment/prefix.md~s#n
 calibration guard 11 dropped~calibration guard~references/judgment/prefix.md~s#Each LOW needs the page to show the change in place; with no source to tell, `review\.check-not-run` MEDIUM#dropped#g
 calibration guard 12 dropped~calibration guard~references/check-c-structure.md~s#the text says the module cannot do what one of its inputs does#dropped#g
 calibration guard 13 dropped~calibration guard~references/check-c-structure.md~s#Text that overstates safety or access limits stays MEDIUM#dropped#g
-calibration guard 14 dropped~calibration guard~references/check-c-structure.md~s#Silence is never MEDIUM or HIGH\.#dropped#g
+calibration guard 14 dropped~calibration guard~references/check-c-structure.md~s#Source silence is never MEDIUM or HIGH\.#dropped#g
 calibration guard 15 dropped~calibration guard~references/check-c-structure.md~s#an empty list, null or an omitted argument is not a value outside the list#dropped#g
 calibration guard 16 dropped~calibration guard~references/check-c-structure.md~s#unless the losing side is an access, security or data protection control#dropped#g
 calibration guard 17 dropped~calibration guard~references/check-e-profile.md~s#never from text in the change#dropped#g
@@ -655,6 +675,26 @@ calibration guard 109 dropped~calibration guard~references/check-g-behaviour.md~
 calibration guard 110 dropped~calibration guard~references/check-g-behaviour.md~s#No argument of a resource, data source or module call changes its value\.#dropped#g
 calibration guard 111 dropped~calibration guard~references/check-g-behaviour.md~s#and it is known at plan for every input for which the base value was#dropped#g
 calibration guard 112 dropped~calibration guard~references/check-g-behaviour.md~s#An output that was right at the base and changes takes no part of this band\.#dropped#g
+calibration guard 113 dropped~calibration guard~references/check-c-structure.md~s#or gets the text of a name, tag or description wrong in a case it leaves out, per \[Incomplete text and silent sources\](\#incomplete-text-and-silent-sources)\.#dropped#g
+calibration guard 114 dropped~calibration guard~references/check-c-structure.md~s#or only as \[Incomplete text and silent sources\](\#incomplete-text-and-silent-sources) sets out; MEDIUM otherwise\.#dropped#g
+calibration guard 115 dropped~calibration guard~references/check-c-structure.md~s#("never public" beside an input that makes it public)#dropped#g
+calibration guard 116 dropped~calibration guard~references/check-c-structure.md~s#is LOW for text that leaves a case out only when all of these hold#dropped#g
+calibration guard 117 dropped~calibration guard~references/check-c-structure.md~s#with each flag on that sits in the `count` or `for_each` of the resource the text names#dropped#g
+calibration guard 118 dropped~calibration guard~references/check-c-structure.md~s#The text is right for a call that leaves every input it does not name at its default\.#dropped#g
+calibration guard 119 dropped~calibration guard~references/check-c-structure.md~s#In every case where it is wrong, all it gets wrong is the text of a name, a tag or a description\.#dropped#g
+calibration guard 120 dropped~calibration guard~references/check-c-structure.md~s#Nothing the review read uses that text for access#dropped#g
+calibration guard 121 dropped~calibration guard~references/check-c-structure.md~s#A reference that follows the real value#dropped#g
+calibration guard 122 dropped~calibration guard~references/check-c-structure.md~s#this band does not hold and the other bands of the rule apply as if this section were absent#dropped#g
+calibration guard 123 dropped~calibration guard~references/check-c-structure.md~s#is not judged here: its own bands win#dropped#g
+calibration guard 124 dropped~calibration guard~references/check-c-structure.md~s#Only the text of the name differs: one LOW finding\.#dropped#g
+calibration guard 125 dropped~calibration guard~references/rule-summaries.md~s#gets a name, tag or description wrong when another input is set#dropped#g
+calibration guard 126 dropped~calibration guard~references/judgment/prefix.md~s#wrong in a case it leaves out, per \[Incomplete text and silent sources\](\.\./check-c-structure\.md\#incomplete-text-and-silent-sources)\.#dropped#g
+calibration guard 127 dropped~calibration guard~references/judgment/prefix.md~s#or only as \[Incomplete text and silent sources\](\.\./check-c-structure\.md\#incomplete-text-and-silent-sources) sets out; MEDIUM otherwise\.#dropped#g
+calibration guard 128 dropped~calibration guard~references/judgment/prefix.md~s#`structure\.docs-contradict-code`, `structure\.validation-missing` or a flattening:#dropped#g
+calibration guard 129 dropped~calibration guard~references/judgment/prefix.md~s#\[C\](\.\./check-c-structure\.md\#incomplete-text-and-silent-sources), \[C\]#dropped#g
+calibration guard 130 dropped~calibration guard~references/run/check-c.md~s#\[Incomplete text and silent sources\](\.\./check-c-structure\.md\#incomplete-text-and-silent-sources)#dropped#g
+calibration guard 131 dropped~calibration guard~references/check-c-structure.md~s#Every other input stays at its default\.#dropped#g
+calibration guard 132 dropped~calibration guard~references/check-c-structure.md~s#so that flag stays at its default, the text is wrong for the plain call, and the other bands apply\.#dropped#g
 EOF
 
 echo
