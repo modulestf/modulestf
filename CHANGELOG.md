@@ -1,3 +1,12 @@
+## [0.22.5](https://github.com/modulestf/modulestf/compare/v0.22.4...v0.22.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **review:** Ask to re-run a failed check the change did not cause ([#351](https://github.com/modulestf/modulestf/issues/351)) ([ac1dde9](https://github.com/modulestf/modulestf/commit/ac1dde992864f75552e5863cb17e79ef2b9fe737))
+
+
+
 ## [0.22.4](https://github.com/modulestf/modulestf/compare/v0.22.3...v0.22.4) (2026-12-29)
 
 
