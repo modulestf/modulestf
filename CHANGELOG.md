@@ -1,3 +1,12 @@
+## [0.22.7](https://github.com/modulestf/modulestf/compare/v0.22.6...v0.22.7) (2026-12-29)
+
+
+### Bug Fixes
+
+* **pr-fix:** Refuse head code after a host write, validate bumped examples ([#347](https://github.com/modulestf/modulestf/issues/347)) ([9071e9b](https://github.com/modulestf/modulestf/commit/9071e9b133efb66883815faa00f9cceacb972e5f))
+
+
+
 ## [0.22.6](https://github.com/modulestf/modulestf/compare/v0.22.5...v0.22.6) (2026-12-29)
 
 
