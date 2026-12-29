@@ -803,3 +803,37 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/engine/check-c-structure.md	- No comment names the partitions the literal suits, with a source and a date.
 +	references/engine/check-c-structure.md	- The change adds the ARN in the root or a submodule, outside a comment.
 +	references/engine/check-c-structure.md	Only the root and directories under `modules/` are read: an ARN in `examples/`, `tests/` or `wrappers/` is a caller's configuration and no finding.
+-	references/engine/check-d-examples.md	- None of its `module` blocks is named `disabled` and sets `create = false`.
++	references/engine/check-d-examples.md	- None of its `module` blocks calls the module with `create = false`.
+-	references/engine/check-d-examples.md	- The complete example has no `module "disabled"` call with `create = false`.
++	references/engine/check-d-examples.md	- The complete example has no call of the module with `create = false`, whatever its name.
+-	references/engine/check-d-examples.md	- `summary`: `The complete example {subject} has no module "disabled" call with create = false.`
++	references/engine/check-d-examples.md	- `summary`: `The complete example {subject} has no call of the module with create = false.`
+-	references/check-g-behaviour.md	- `compat.expression-behaviour-changed`, on the compatibility scale of [Check A](): CRITICAL when a value the variable's type accepts and its description allows, such as a legitimate empty list or a legitimate string value, now plans differently, none of the ignored-input, documented-intent and ignore-list bands below holds, and the change does not declare a break; HIGH when it declares the break and gives no migration path; LOW when the only inputs affected are ones the provider rejects or the variable's description rules out, so the change turns a value the module silently dropped into an error at plan or apply.
++	references/check-g-behaviour.md	- `compat.expression-behaviour-changed`, on the compatibility scale of [Check A](): CRITICAL when a value the variable's type accepts and its description allows, such as a legitimate empty list or a legitimate string value, now plans differently, none of the ignored-input, documented-intent, ignore-list and output-correction bands below holds, and the change does not declare a break; HIGH when it declares the break and gives no migration path; LOW when the only inputs affected are ones the provider rejects or the variable's description rules out, so the change turns a value the module silently dropped into an error at plan or apply.
++	references/check-g-behaviour.md	- `compat.expression-behaviour-changed`, the output-correction band: LOW too, decided before the CRITICAL band above, when all four conditions below hold for one output the module builds from its inputs.
++	references/check-g-behaviour.md	1.
++	references/check-g-behaviour.md	2.
++	references/check-g-behaviour.md	3.
++	references/check-g-behaviour.md	4.
++	references/check-g-behaviour.md	A changed output value that an existing caller can read is judged by this rule too, with the output's name and type unchanged: a value that was right at the base takes the CRITICAL and HIGH bands, and one that was wrong the output-correction band below.
++	references/check-g-behaviour.md	A queue module names a FIFO queue `<name>.fifo` and adds the suffix when the caller leaves it out.
++	references/check-g-behaviour.md	All four conditions of the output-correction band hold.
++	references/check-g-behaviour.md	An output that was known at plan and now reads an attribute known only after apply fails this condition: a caller that uses it in `count` or `for_each` can no longer plan.
++	references/check-g-behaviour.md	An output that was right at the base and changes takes no part of this band.
++	references/check-g-behaviour.md	Each is read from the code of the base and the head, never from the pull request text ([worked example]()).
++	references/check-g-behaviour.md	For the inputs whose output value changes, the base value is wrong: it differs from the attribute of the resource the output stands for.
++	references/check-g-behaviour.md	For those inputs the head value equals that attribute, since both read one expression or two expressions with one result.
++	references/check-g-behaviour.md	In the output-correction band the form is `no code change:`, as in `no code change: add a release note: <output> is corrected for <inputs>; remove any correction made on the caller's side.` |
++	references/check-g-behaviour.md	Its fix asks for a release note that says so.
++	references/check-g-behaviour.md	Its output `queue_arn_static` builds the queue's ARN from `var.name`, so `name = "orders"` gives an ARN that ends in `:orders` for a queue named `orders.fifo`.
++	references/check-g-behaviour.md	Its summary names the output, the inputs and the value it now has, and says that a caller who corrected the value on their own side must remove that correction; its fix asks for a line in the release notes.
++	references/check-g-behaviour.md	Its summary says that `queue_arn_static` now ends in `.fifo` for a FIFO name given without the suffix, and that a caller who appends `.fifo` to the output now gets it twice.
++	references/check-g-behaviour.md	No argument of a resource, data source or module call changes its value.
++	references/check-g-behaviour.md	The change needs no major release.
++	references/check-g-behaviour.md	The finding is `compat.expression-behaviour-changed` at LOW, at the line of the local.
++	references/check-g-behaviour.md	The finding sits at the line of the changed expression.
++	references/check-g-behaviour.md	The head builds both from one local, and the queue's `name` keeps its value.
++	references/check-g-behaviour.md	The output keeps its name and type, and its value for every other input, and it is known at plan for every input for which the base value was.
++	references/check-g-behaviour.md	With `complete` and a digest on the trigger line, its `explains` lists the cases where the value differs.
+-	references/check-g-behaviour.md	|

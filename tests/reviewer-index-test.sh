@@ -271,7 +271,7 @@ references/check-g-behaviour.md|the change edits nothing else in the block
 references/check-g-behaviour.md|list that exists at the base, in a block with the same address, `count` and `for_each` at both revisions
 references/check-g-behaviour.md|Each added name shares its stem with a name the list already ignores at the base
 references/check-g-behaviour.md|A payload the resource deploys never takes this band
-references/check-g-behaviour.md|none of the ignored-input, documented-intent and ignore-list bands below holds
+references/check-g-behaviour.md|none of the ignored-input, documented-intent, ignore-list and output-correction bands below holds
 references/check-g-behaviour.md|except the ignore-list band below, which reads the type's page
 references/check-g-behaviour.md|Neither is a changed file with no `trigger` line when the `behaviour:` line counts one or more changes over the cap
 references/check-g-behaviour.md|For the maintainers, not the author
@@ -295,6 +295,10 @@ references/judgment/prefix.md|a conflicting pair in any wording stays HIGH
 references/judgment/prefix.md|LOW for `structure.validation-missing` only as
 references/judgment/prefix.md|counts as one the base had and stays HIGH
 references/judgment/prefix.md|LOW under `examples/` outside a `*.tftest.hcl` file, in an example no such file sources, HIGH elsewhere.
+references/check-g-behaviour.md|the base value is wrong: it differs from the attribute of the resource the output stands for
+references/check-g-behaviour.md|No argument of a resource, data source or module call changes its value.
+references/check-g-behaviour.md|and it is known at plan for every input for which the base value was
+references/check-g-behaviour.md|An output that was right at the base and changes takes no part of this band.
 references/check-g-behaviour.md|one is the other followed by `_` and more
 references/check-g-behaviour.md|a task or container definition, an image, user data, a secret or parameter value, a policy or a configuration document
 references/check-g-behaviour.md|No version attribute (`version`, or a name ending `_version`), `name` or `name_prefix` takes this band, whatever stem it shares.
@@ -561,7 +565,7 @@ calibration guard 27 dropped~calibration guard~references/check-g-behaviour.md~s
 calibration guard 28 dropped~calibration guard~references/check-g-behaviour.md~s#list that exists at the base, in a block with the same address, `count` and `for_each` at both revisions#dropped#g
 calibration guard 29 dropped~calibration guard~references/check-g-behaviour.md~s#Each added name shares its stem with a name the list already ignores at the base#dropped#g
 calibration guard 30 dropped~calibration guard~references/check-g-behaviour.md~s#A payload the resource deploys never takes this band#dropped#g
-calibration guard 31 dropped~calibration guard~references/check-g-behaviour.md~s#none of the ignored-input, documented-intent and ignore-list bands below holds#dropped#g
+calibration guard 31 dropped~calibration guard~references/check-g-behaviour.md~s#none of the ignored-input, documented-intent, ignore-list and output-correction bands below holds#dropped#g
 calibration guard 32 dropped~calibration guard~references/check-g-behaviour.md~s#except the ignore-list band below, which reads the type's page#dropped#g
 calibration guard 33 dropped~calibration guard~references/check-b-coverage.md~s#takes the caller's value unchanged, with no default but null and no fallback#dropped#g
 calibration guard 34 dropped~calibration guard~references/check-b-coverage.md~s#and none grants or restricts access or is a security control#dropped#g
@@ -639,6 +643,10 @@ calibration guard 105 dropped~calibration guard~references/check-c-structure.md~
 calibration guard 106 dropped~calibration guard~references/check-c-structure.md~s#a fallback the comment states is taken#dropped#g
 calibration guard 107 dropped~calibration guard~references/check-c-structure.md~s#and so is a new gateway there when neither its code nor a page read shows it uses that range#dropped#g
 calibration guard 108 dropped~calibration guard~references/run/check-c.md~s#`structure\.prerequisite-condition-unmet` | The change adds a resource block\. |#`structure.prerequisite-condition-unmet` | The change adds a resource block with a `count` or `for_each`. |#g
+calibration guard 109 dropped~calibration guard~references/check-g-behaviour.md~s#the base value is wrong: it differs from the attribute of the resource the output stands for#dropped#g
+calibration guard 110 dropped~calibration guard~references/check-g-behaviour.md~s#No argument of a resource, data source or module call changes its value\.#dropped#g
+calibration guard 111 dropped~calibration guard~references/check-g-behaviour.md~s#and it is known at plan for every input for which the base value was#dropped#g
+calibration guard 112 dropped~calibration guard~references/check-g-behaviour.md~s#An output that was right at the base and changes takes no part of this band\.#dropped#g
 EOF
 
 echo
