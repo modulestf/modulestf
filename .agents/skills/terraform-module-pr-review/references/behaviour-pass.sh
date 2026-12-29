@@ -161,19 +161,22 @@ def covers($files):
      - [$o.entries[] | .path, (.previous_path // empty)]) == [];
 # The closed list of the plan diff (behaviour-pass.md, The Run Object): an added change whose claim is
 # that existing callers are unaffected. An added variable with no level, so no validation block;
-# an argument or block the change adds to a managed resource, at L4 alone, whose value has the
+# an argument or block the change adds to a managed resource, at L4 alone or with a value sweep, whose value has the
 # shape the unexercised mark reads:
 # exactly var.<name>, or a dynamic block null-guarded on it, where the change adds that variable
 # with a null default in the same directory ($nv). Never a module call argument, which the plan
 # shows only through the child, an output, which the engine takes to L1, nor a changed default or
 # type of an existing variable. Also a dynamic block whose for_each is exactly a variable the change
 # adds in the same directory with an empty default, beside no edited block of its type: the next branch.
+# A trigger that is an argument or block at L4. A value sweep only adds L3 for its claims, so the
+# marks below read it as the L4 trigger it was.
+def l4_arg: .levels == ["L4"] or (.levels == ["L3", "L4"] and (.value_sweep | type == "object"));
 def tdir: if test("/") then sub("/[^/]*$"; "") else "." end;
 def meta_args: ["provider", "count", "for_each", "depends_on", "lifecycle", "provisioner", "connection"];
 def diff_kind($t; $b; $nv): if $t.change_kind != "added" or ($t.address | type != "string") then null
   elif ($t.address | test("^var\\.[A-Za-z_][A-Za-z0-9_-]*$")) and $t.category == "unclassified-change"
     and (($t.also_categories // []) == []) and $t.levels == [] then "variable"
-  elif ($t.address | test("^[a-z][a-z0-9]*_[a-z0-9_]+\\.[A-Za-z_][A-Za-z0-9_-]*$")) and $t.levels == ["L4"]
+  elif ($t.address | test("^[a-z][a-z0-9]*_[a-z0-9_]+\\.[A-Za-z_][A-Za-z0-9_-]*$")) and ($t | l4_arg)
     and ([$t.category, ($t.also_categories // [])[]] - ["unclassified-change", "dynamic-block-change"] == [])
     and ($t.attribute | type == "string" and (sub("^dynamic\\."; "") | split(".")[0] | IN(meta_args[]) == false))
     and $t.contextual_refs == [] and ($t.head_expr | type == "string")
@@ -569,7 +572,7 @@ evaluate() {
             and (.module_calls | type == "object" and length > 0));
     def unexercised($t; $et): ($t.address | if type == "string" then bare else "" end) as $a
       | ($t.address | type == "string" and managed) and $et.state == "unverifiable" and ($et | has("complete") or has("outstanding") or has("evidence_digest") | not)
-      and $t.levels == ["L4"] and $t.change_kind == "added"
+      and ($t | l4_arg) and $t.change_kind == "added"
       and ([$t.category, ($t.also_categories // [])[]] - unex_cats == [])
       and null_pass($t) and not_required($t)
       and ($t.attribute | type == "string" and (sub("^dynamic\\."; "") | split(".")[0] | IN(meta_args[]) | not))

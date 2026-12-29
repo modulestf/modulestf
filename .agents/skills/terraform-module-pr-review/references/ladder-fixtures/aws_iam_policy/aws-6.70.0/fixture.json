@@ -1,0 +1,12 @@
+{
+  "resource": "aws_iam_policy",
+  "provider": {"source": "registry.terraform.io/hashicorp/aws", "version": "6.70.0"},
+  "resource_schema_version": 0,
+  "arguments": {
+    "name": "string",
+    "policy": "string",
+    "tags": ["map", "string"]
+  },
+  "targets": ["tags"],
+  "value_sweep": {"tags": ["tags_all"]}
+}

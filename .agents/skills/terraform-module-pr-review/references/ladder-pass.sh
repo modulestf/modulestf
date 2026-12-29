@@ -1046,7 +1046,10 @@ def subj: if $wrap == "l3" then (first(.resource_changes[]? | select(.address ==
     | if . == null then null else {after: .after[$attr], after_unknown: (.after_unknown[$attr] // false),
         after_sensitive: (.after_sensitive[$attr] // false), before: .before[$attr], action: (.actions | act),
         control: (((.after // {}) | del(.[$attr])) == $baseline.after and ((.after_unknown // {}) | del(.[$attr]) | anytrue | not)
-          and ((.actions | act) as $a | $baseline.actions | index([$a]) != null))} end)
+          and ((.actions | act) as $a | $baseline.actions | index([$a]) != null)),
+        # A value sweep: nothing but the target and the attributes that move with it may differ.
+        rest: ([[$attr], ($cs.moves // [])[] | if type == "string" then [.] else . end] as $m
+          | ((.after // {}) | delpaths($m)) == ($baseline.after | delpaths($m)) and ((.after_unknown // {}) | delpaths($m) | anytrue | not))} end)
   elif $wrap == "l2-for_each" or $wrap == "l2-count" then
     # L2: the instances of terraform_data.subject, as instance key -> planned input, or their number.
     [.resource_changes[]? | select(.mode == "managed" and (.address | startswith("terraform_data.subject")))] as $r
@@ -1076,7 +1079,7 @@ def subj: if $wrap == "l3" then (first(.resource_changes[]? | select(.address ==
          unchanged_vs_prior: (if $wrap == "l3" and $known and ($sens | not) then (($s.after | norm) == ($s.before | norm)) else null end)}
       # A value whenever one is known, with null at the unknown parts of a partly unknown one.
       + (if ($whole | not) and ($sens | not) and ($big | not) then {value: $s.after} else {} end) end),
-    control: ($s != null and $s.control == true) }'
+    control: ($s != null and $s.control == true), rest: ($s != null and $s.rest == true) }'
 
 subject_error() { # plan error output: 0 when every error it holds is located in subject.tf
   perl -e 'my ($n, $s, $cur) = (0, 0, 0); while (<>) { if (/\A\s*Error:/) { $n++; $cur = 1; next }
@@ -1304,6 +1307,7 @@ l2() { # trigger file, id
 
 # --- L3 ------------------------------------------------------------------------------------------
 L3_MAX_CASES=4     # cases of one trigger at L3
+L3_MAX_SWEEP=8     # cases of one value sweep
 FIXLIB="$HERE/ladder-fixtures"
 L3_MEM_KB=6291456  # 6 GiB resident for terraform and the provider
 # The fixture's arguments against the acquired schema: each one an attribute of the
@@ -1331,7 +1335,7 @@ l3sbx() { # dir timeout cap out cmd...: an L3 command, only on the provider tree
 # baseline. Reasons are fixed words, as at L1.
 l3() { # trigger file, id
   local tf=$1 id=$2 F="$L/fixtures/$2-L3" nob='{"base":[],"head":[]}' typ attr lib d src ver meta side t rc o why
-  local base="" head="" obsb="[]" obsh="[]" fx="" fixj fob n ci c out ctl
+  local base="" head="" obsb="[]" obsh="[]" fx="" fixj fob n ci c out ctl vs=0 moves="[]" memo ctlo
   LV=L3
   r3() { record "$id" unverifiable "$([ "$L3_OK" = 1 ] && echo "$1" || echo "$L3_WHY")" "${2:-}" "${3:-}" "${4:-$nob}"; }
   # A data source is read during plan, which needs its API: L3 plans none, whatever else holds.
@@ -1351,6 +1355,23 @@ l3() { # trigger file, id
   jq -e --arg a "$attr" '.targets | index([$a]) != null' "$lib/fixture.json" > /dev/null || { r3 "the attribute is not a target of the fixture"; return; }
   fixture_schema_ok "$lib" || { r3 "the fixture does not match the provider schema"; return; }
   [ -n "$(jq -r '.base_expr // ""' "$tf")" ] || { r3 "an added attribute has no control"; return; }
+  # A value sweep (an argument the change adds to a curated target): every value of the argument's
+  # type against the null base, in place of the expression, so the plans are those of any trigger
+  # with the same target and sweep and one run serves them all.
+  if jq -e 'has("value_sweep")' "$tf" > /dev/null; then
+    vs=1; memo="$L/etc/sweep-$typ-$attr.json"
+    moves="$(jq -ce --arg a "$attr" '.value_sweep[$a] | select(type == "array" and all(.[]; type == "string"))' "$lib/fixture.json")" \
+      || { r3 "the fixture has no value sweep of the attribute"; return; }
+    jq -e '.base_absent == true and .base_expr == "null" and (.value_sweep | type == "object" and (.type | type == "string")
+      and (.cases | type == "array" and length > 0 and length <= '"$L3_MAX_SWEEP"' and all(.[]; .id != "control" and (.inputs | keys) == ["value"])))' \
+      "$tf" > /dev/null 2>&1 || { r3 "the value sweep has another shape"; return; }
+    if [ -f "$memo" ] && jq -e --slurpfile t "$tf" '.sweep == $t[0].value_sweep' "$memo" > /dev/null; then
+      jq -c --arg id "$id" '.run + {trigger_id: $id}' "$memo" >> "$L/runs.jsonl"; return
+    fi
+    jq -c '.value_sweep as $v | {id, address, attribute, category: "unclassified-change", base_expr: "null", head_expr: "var.value",
+      referenced_inputs: [{name: "value", type: $v.type}], contextual_refs: [], contextual_ref_details: [],
+      cases: ($v.cases + [{id: "control", inputs: $v.cases[0].inputs}])}' "$tf" > "$L/etc/trigger-l3.json" || { r3 "no cases"; return; }
+  else
   # The cases: those with an unknown input, in the classifier's order, at most L3_MAX_CASES
   # (claims-eval caps each level on its own); the control: the first case whose inputs are all
   # known, no null. Plan claims take no scope, so a case a claim does not describe is not planned.
@@ -1364,6 +1385,7 @@ l3() { # trigger file, id
   [ "$(jq '.cases | length > 0' "$L/etc/l3sel.json")" = true ] || { r3 "no case with an unknown input"; return; }
   [ "$(jq '.control != null' "$L/etc/l3sel.json")" = true ] || { r3 "no all-known case for the control"; return; }
   jq -c --slurpfile s "$L/etc/l3sel.json" '.cases = ($s[0].cases + [$s[0].control])' "$tf" > "$L/etc/trigger-l3.json"
+  fi
   mkdir -m 700 "$F" || { r3 "fixture directory"; return; }
   meta="$(fixbuild "$L/etc/trigger-l3.json" "$TPL/l1.tf.tmpl" "$F" "$lib/template.tf.tmpl" "$attr" "$typ" 2> /dev/null)" \
     || meta='{"ok":false,"reason":"fixture builder failed"}'
@@ -1390,7 +1412,8 @@ l3() { # trigger file, id
     '. + {vars_sha256: $v}')"
   fx="$(printf 'base:%s\nhead:%s\n' "$base" "$head" | perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)')"
   fob="{\"base\":[],\"head\":[],\"fixture\":$fixj}"
-  cp -- "$lib/prior.tfstate" "$S/prior.tfstate" && chmod 444 "$S/prior.tfstate" || { r3 "prior state" "$fx" "" "$fob"; return; }
+  # -f: an earlier L3 trigger of the run left its own read-only copy there.
+  cp -f -- "$lib/prior.tfstate" "$S/prior.tfstate" && chmod 444 "$S/prior.tfstate" || { r3 "prior state" "$fx" "" "$fob"; return; }
   mode_provider
   for side in base head; do
     t="$(left 60)" || { r3 budget "$fx" "" "$fob"; return; }
@@ -1415,7 +1438,7 @@ l3() { # trigger file, id
     mv -- "$out" "$L/plans/$id-L3-$side-$ci.tfplan" 2> /dev/null
     [ "$rc" -eq 0 ] || { why="show $side $c exited $rc"; return 1; }
     o="$(jq -c --arg wrap l3 --arg attr "$attr" --argjson baseline "$(jq -c . "$lib/baseline.json")" --argjson canaries "$(printf '%s' "$meta" | jq -c .canaries)" \
-      --argjson cs "$(printf '%s' "$meta" | jq -c --argjson i "$ci" --arg a "$typ.this" '.cases[$i] + {addr: $a}')" \
+      --argjson cs "$(printf '%s' "$meta" | jq -c --argjson i "$ci" --arg a "$typ.this" --argjson m "$moves" '.cases[$i] + {addr: $a, moves: $m}')" \
       "$PROJ_JQ" "$L/out/show.json" 2> /dev/null)"
     if [ -z "$o" ] || [ "$(printf '%s' "$o" | jq -r '.canaries and .known')" != true ]; then why="canary $side $c"; ctl=invalid; return 1; fi
     [ "$(printf '%s' "$o" | jq -r '.obs == null')" = true ] && { why="no subject $side $c"; ctl=invalid; return 1; }
@@ -1430,13 +1453,23 @@ l3() { # trigger file, id
   if [ "$(printf '%s' "$o" | jq -r '(.error // false) == false and .control and .obs.known')" != true ]; then
     r3 "control does not match the baseline" "$fx" invalid "$fob"; return
   fi
+  ctlo=$o
   fixj="$(printf '%s' "$fixj" | jq -c --arg c "$(printf '%s' "$meta" | jq -r '.cases[-1].id')" --arg a "$(printf '%s' "$o" | jq -r .obs.action)" \
     '. + {control: {case: $c, action: $a, baseline: true}}')"
   fob="{\"base\":[],\"head\":[],\"fixture\":$fixj}"
   for ((ci = 0; ci < n - 1; ci++)); do
     for side in base head; do
       ctl=
-      plan_show "$side" "$ci" || { r3 "$why" "$fx" "$ctl" "$fob"; return; }
+      # The base of a value sweep is the literal null, which reads no input: the control plan is
+      # the base plan of every case.
+      if [ "$vs" = 1 ] && [ "$side" = base ]; then
+        o="$(printf '%s' "$ctlo" | jq -c --argjson c "$(printf '%s' "$meta" | jq -c --argjson i "$ci" '.cases[$i]')" \
+          '.obs += {case: $c.id, inputs: $c.inputs, unknown_inputs: $c.unknown_inputs}')"
+      else plan_show "$side" "$ci" || { r3 "$why" "$fx" "$ctl" "$fob"; return; }; fi
+      # A replacement makes other attributes unknown and is an observation of its own.
+      if [ "$vs" = 1 ] && [ "$(printf '%s' "$o" | jq -r '(.error // false) or .obs.action == "replace" or .rest')" != true ]; then
+        r3 "another attribute changes $side $(printf '%s' "$meta" | jq -r --argjson i "$ci" '.cases[$i].id')" "$fx" "" "$fob"; return
+      fi
       if [ "$side" = base ]; then obsb="$(printf '%s' "$obsb" | jq -c --slurpfile o <(printf '%s' "$o") "$ONE"'. + [($o | one).obs]')"
       else obsh="$(printf '%s' "$obsh" | jq -c --slurpfile o <(printf '%s' "$o") "$ONE"'. + [($o | one).obs]')"; fi
     done
@@ -1444,9 +1477,10 @@ l3() { # trigger file, id
   done
   record "$id" ran "" "$fx" valid "$(jq -cn --slurpfile b <(printf '%s' "$obsb") --slurpfile h <(printf '%s' "$obsh") --slurpfile f <(printf '%s' "$fixj") --argjson s "$L3SBXJ" \
     "$ONE"'($b | one) as $b | ($h | one) as $h | ($f | one) as $f | {base:$b, head:$h, fixture:$f, sandbox:($s | {kind, profile, proven, profile_sha256})}')"
+  [ "$vs" = 0 ] || { tail -n 1 "$L/runs.jsonl" | jq -c --slurpfile t "$tf" '{sweep: $t[0].value_sweep, run: .}' > "$memo.tmp" && mv -- "$memo.tmp" "$memo"; }
 }
 
-: > "$L/runs.jsonl"
+: > "$L/runs.jsonl"; rm -f -- "$L/etc"/sweep-*.json
 jq -r '.l1[]' "$TPL/l1-categories.json" > "$L/etc/l1-categories.txt"
 jq -c '.triggers[] | select((.levels | index("L1")) or (.levels | index("L2")) or (.levels | index("L3")))' "$BEH" | head -n "$MAX_TRIGGERS" > "$L/etc/l1-triggers.jsonl"
 while IFS= read -r t; do

@@ -108,6 +108,26 @@ show)
          after:(\$b.after + \$a + (if \$bad then {engine:"mysql"} else {} end)), after_unknown:\$u, after_sensitive:{}}}]}'
     exit 0
   fi
+  if grep -q '^resource "aws_iam_policy" "this"' "\$dir/subject.tf"; then
+    # The value sweep: what hashicorp/aws 6.70.0 plans for each value of tags. sweep.replace and
+    # sweep.other make the unknown case replace the policy or also change its description.
+    b="\$(cat "$REF/ladder-fixtures/aws_iam_policy/aws-6.70.0/baseline.json")"; act='["update"]'; u='{}'
+    case "\$c" in typical) a='{"tags":{"k":"a"},"tags_all":{"k":"a"}}' ;;
+      unknown) a='{"tags":null,"tags_all":null}'; u='{"tags":true,"tags_all":true}'
+        [ -f "\$S/sweep.replace" ] && { act='["delete","create"]'; u='{"tags":true,"tags_all":true,"arn":true,"id":true}'; }
+        [ -f "\$S/sweep.other" ] && a='{"tags":null,"tags_all":null,"description":"x"}'
+        [ -f "\$S/sweep.otherunknown" ] && u='{"tags":true,"tags_all":true,"arn":true}' ;;
+      *) a='{"tags":null}'; act='["no-op"]' ;; esac
+    grep -qx '  tags = null' "\$dir/subject.tf" && { a='{"tags":null}'; act='["no-op"]'; u='{}'; }
+    [ -f "\$S/control.bad" ] && a='{"tags":null,"description":"x"}'
+    jq -n --argjson b "\$b" --argjson a "\$a" --argjson u "\$u" --argjson act "\$act" --argjson cu "\$cu" \
+      --arg names "\$(grep -Eo 'output "canary_ladder_ue?_[0-9]+"' "\$m" | cut -d'"' -f2)" '
+      {errored:false, output_changes:({canary_known:{after:"known", after_unknown:false}}
+        + ([\$names | split("\n")[] | select(. != "") | {(.): {after_unknown: \$cu}}] | add // {})),
+       resource_changes:[{address:"aws_iam_policy.this", mode:"managed", change:{actions:\$act,
+         before:(\$b.after + {tags:null}), after:(\$b.after + \$a), after_unknown:\$u, after_sensitive:{}}}]}'
+    exit 0
+  fi
   sens=false; [ -f "\$S/sensitive" ] && sens=true
   if grep -q 'compact(' "\$m"; then subj='{"after_unknown":true}'
   elif grep -q 'count.index' "\$m"; then subj='{"after":0,"after_unknown":false}'
@@ -167,7 +187,7 @@ shift 2; lvl=; res=; pins=; exp=; js=
 while [ \$# -gt 0 ]; do case "\$1" in --level) lvl=\$2; shift 2 ;; --resource) res=\$2; shift 2 ;; --pins) pins=\$2; shift 2 ;;
   --expect) exp=\$2; shift 2 ;; --json) js=1; shift ;; *) exit 2 ;; esac; done
 [ -n "\$js" ] && [ -f "\$exp" ] || exit 2
-case "\$lvl" in L1|L2) [ -z "\$res\$pins" ] || exit 2 ;; L3) case "\$res" in aws_rds_cluster|aws_db_instance) ;; *) exit 2 ;; esac; jq -e '.providers | length > 0' "\$pins" > /dev/null || exit 2 ;; *) exit 2 ;; esac
+case "\$lvl" in L1|L2) [ -z "\$res\$pins" ] || exit 2 ;; L3) case "\$res" in aws_rds_cluster|aws_db_instance|aws_iam_policy) ;; *) exit 2 ;; esac; jq -e '.providers | length > 0' "\$pins" > /dev/null || exit 2 ;; *) exit 2 ;; esac
 jq -e '.schema_version == 1 and (.files["main.tf"].blocks | length) > 0 and (.files["main.tf"] | has("single_expressions") | not) and (.files["subject.tf"].single_expressions | length) == 1' "\$exp" > /dev/null || exit 2
 rm -f "$ST/last-expect.json" "$ST/last-expect-\$lvl.json"; cp "\$exp" "$ST/last-expect.json"; cp "\$exp" "$ST/last-expect-\$lvl.json"
 [ -f "$ST/fc.violation" ] && { echo '{"schema_version":1,"ok":false,"tree_sha256":"'\$(printf 'a%.0s' {1..64})'","violations":[{"file":"main.tf","line":3,"rule":"expr.reference-denied"}]}'; exit 1; }
@@ -193,7 +213,7 @@ good_canary() {
     echo "end canary"
   } > "$ST/canary.txt"
 }
-reset() { rm -f "$ST"/{fb.on,fb.refuse,fb.refusel1,fb.refusel1m,fb.error,fb.exit1ok,fb.exit1none,fb.exit2ok,fb.shape,fb.shape1,fb.valid,fb.canlist,fb.canhead,fb.stderr,fb.refuse2,fb.nofeat,fb.featstr,log,leak.log,sbx.log,plan-args.log,test-args.log,plan.fail,plan.subject,validate.fail,canary.known,canary.prov,sensitive,fc.violation,fc.error,control.bad,test.badjson,test.othererror,test.noplan,test.unknownvalue}; good_canary; }
+reset() { rm -f "$ST"/{fb.on,fb.refuse,fb.refusel1,fb.refusel1m,fb.error,fb.exit1ok,fb.exit1none,fb.exit2ok,fb.shape,fb.shape1,fb.valid,fb.canlist,fb.canhead,fb.stderr,fb.refuse2,fb.nofeat,fb.featstr,log,leak.log,sbx.log,plan-args.log,test-args.log,plan.fail,plan.subject,validate.fail,canary.known,canary.prov,sensitive,fc.violation,fc.error,control.bad,test.badjson,test.othererror,test.noplan,test.unknownvalue,sweep.replace,sweep.other,sweep.otherunknown}; good_canary; }
 BASE=d72cba285514b5e2e83bea7dd1272c1c206a4f64
 HEAD=3b19adcd09b08528221d3286b30338b1e0cf6f16
 RUND="$TMP/runs/pr-review.abcdef"; mkdir -p "$RUND/clone"
@@ -558,7 +578,8 @@ jq -n --arg p "$PLAT" --arg s "$SUM" '{schema_version:1, artifact_hosts:["releas
   providers:[{source:"registry.terraform.io/hashicorp/aws", version:"6.70.0",
     platforms:{($p):{url:"https://releases.hashicorp.com/terraform-provider-aws/6.70.0/a.zip", sha256:$s}}}]}' > "$TMP/pins.json"
 FXD="$REF/ladder-fixtures/aws_db_instance/aws-6.70.0"
-schema_aws() { jq -n --slurpfile r "$FX/resource-schema.json" --slurpfile d "$FXD/resource-schema.json" '{format_version:"1.0", provider_schemas:{"registry.terraform.io/hashicorp/aws":{resource_schemas:{aws_rds_cluster:$r[0], aws_db_instance:$d[0]}}}}' > "$ST/schema.json"; }
+FXI="$REF/ladder-fixtures/aws_iam_policy/aws-6.70.0"
+schema_aws() { jq -n --slurpfile i "$FXI/resource-schema.json" --slurpfile r "$FX/resource-schema.json" --slurpfile d "$FXD/resource-schema.json" '{format_version:"1.0", provider_schemas:{"registry.terraform.io/hashicorp/aws":{resource_schemas:{aws_rds_cluster:$r[0], aws_db_instance:$d[0], aws_iam_policy:$i[0]}}}}' > "$ST/schema.json"; }
 reset; schema_aws
 check "acquisition of the aws pin succeeds" "$([ "$(acq)" = 0 ]; echo $?)"
 PV="$RUND/ladder/providers"
@@ -624,6 +645,50 @@ reset; trig3; jq '.triggers[0].address = "aws_instance.this"' "$TMP/b.json" > "$
 check "a resource type without a curated fixture is unverifiable" "$([ "$(r3 reason)" = "no curated fixture for aws_instance at the pinned provider" ]; echo $?)"
 reset; trig3; jq '.triggers[0].address = "aws_db_instance.this"' "$TMP/b.json" > "$TMP/b2.json" && mv "$TMP/b2.json" "$TMP/b.json"; run --schema "$TMP/aws-schema.json" > /dev/null
 check "aws_db_instance plans from its own curated fixture, with its control" "$([ "$(q3 '.state == "ran" and .control == "valid" and .observations.fixture.library == "aws_db_instance/aws-6.70.0" and (.observations.base[] | select(.case == "empty") | .action == "no-op" and .unchanged_vs_prior) and (.observations.head[] | select(.case == "empty") | .action == "update" and (.known | not))')" = 0 ] && grep -q 'level L3 --resource aws_db_instance ' "$ST/log"; echo $?)"
+# A value sweep: an argument the change adds to a curated target, planned for each value of its
+# type in place of its expression, against the null base.
+VSW='{"type":"map(string)","cases":[{"id":"typical","inputs":{"value":{"value":{"k":"a"},"unknown":false,"null":false,"omitted":false}}},
+  {"id":"empty","inputs":{"value":{"value":{},"unknown":false,"null":false,"omitted":false}}},
+  {"id":"unknown","inputs":{"value":{"value":null,"unknown":true,"null":false,"omitted":false}}}]}'
+trigv() { # [jq edit of the trigger]: the added tags of an aws_iam_policy whose expression L3 cannot splice
+  jq -n --argjson v "$VSW" '{schema_version:1, triggers:[{id:"T-001", category:"unclassified-change", change_kind:"added", address:"aws_iam_policy.service",
+    attribute:"tags", base_expr:"null", head_expr:"merge({ Name = each.key }, var.tags)", base_absent:true, levels:["L3","L4"],
+    referenced_inputs:[{name:"tags", type:"map(string)"}], contextual_refs:["each.key"],
+    contextual_ref_details:[{text:"each.key", kind:"each", type:null, multi:null}], value_sweep:$v}]}' | jq ".triggers[0] |= (${1:-.})" > "$TMP/b.json"
+}
+runv() { bash "${1:-$LP}" run "$RUND" --behaviour "$TMP/b.json" --base "$BASE" --head "$HEAD" --out "$TMP/l.json" --schema "$TMP/aws-schema.json" > "$TMP/run.out" 2>&1; }
+sv_ran() { reset; trigv; runv "$1"; [ "$(q3 '.state == "ran" and .control == "valid" and [.observations.head[] | [.case, .action, .unchanged_vs_prior]] == [["typical","update",false],["empty","no-op",true],["unknown","update",null]]')" = 0 ]; }
+sv_base() { reset; trigv; runv "$1"; [ "$(q3 '[.observations.base[] | [.case, .action, .value, .unchanged_vs_prior]] == [["typical","no-op",null,true],["empty","no-op",null,true],["unknown","no-op",null,true]] and [.observations.base[].inputs] == [.observations.head[].inputs] and .observations.base[2].unknown_inputs == ["value"]')" = 0 ] && [ "$(grep -c -- '-state=' "$ST/plan-args.log")" = 4 ]; }
+sv_replace() { reset; : > "$ST/sweep.replace"; trigv; runv "$1"; [ "$(q3 '.state == "ran" and (.observations.head[] | select(.case == "unknown") | .action == "replace")')" = 0 ]; }
+sv_other() { reset; : > "$ST/sweep.other"; trigv; runv "$1"; [ "$(r3 reason)" = "another attribute changes head unknown" ] && [ "$(r3 state)" = unverifiable ]; }
+sv_otherunknown() { reset; : > "$ST/sweep.otherunknown"; trigv; runv "$1"; [ "$(r3 reason)" = "another attribute changes head unknown" ]; }
+sv_control() { reset; : > "$ST/control.bad"; trigv; runv "$1"; [ "$(r3 reason)" = "control does not match the baseline" ] && [ "$(r3 control)" = invalid ]; }
+sv_shape() { reset; trigv '.base_absent = false'; runv "$1"; [ "$(r3 reason)" = "the value sweep has another shape" ]; }
+sv_input() { reset; trigv '.value_sweep.cases[0].inputs = {x: .value_sweep.cases[0].inputs.value}'; runv "$1"; [ "$(r3 reason)" = "the value sweep has another shape" ]; }
+sv_nosweep() { reset; trigv '.address = "aws_db_instance.this" | .attribute = "vpc_security_group_ids"'; runv "$1"; [ "$(r3 reason)" = "the fixture has no value sweep of the attribute" ]; }
+sv_path() { reset; trigv '.attribute = "path"'; runv "$1"; [ "$(r3 reason)" = "the attribute is not a target of the fixture" ]; }
+sv_type() { reset; trigv '.address = "aws_ssm_activation.this"'; runv "$1"; [ "$(r3 reason)" = "no curated fixture for aws_ssm_activation at the pinned provider" ]; }
+sv_twice() { reset; trigv; jq '.triggers += [.triggers[0] | .id = "T-002" | .address = "aws_iam_policy.other"]' "$TMP/b.json" > "$TMP/b2.json" && mv "$TMP/b2.json" "$TMP/b.json"; runv "$1"
+  [ "$(q "$TMP/l.json" '[.runs[].trigger_id] == ["T-001","T-002"] and (.runs[0] | del(.trigger_id)) == (.runs[1] | del(.trigger_id)) and .runs[1].state == "ran"')" = 0 ] && [ "$(grep -c -- '-state=' "$ST/plan-args.log")" = 4 ]; }
+sv_twodiffer() { reset; trigv; jq '.triggers += [.triggers[0] | .id = "T-002" | .value_sweep.cases |= .[:1]]' "$TMP/b.json" > "$TMP/b2.json" && mv "$TMP/b2.json" "$TMP/b.json"; runv "$1"
+  [ "$(q "$TMP/l.json" '[.runs[1].observations.head[].case] == ["typical"]')" = 0 ]; }
+for c in ran base replace other otherunknown control shape input nosweep path type twice twodiffer; do check "value sweep: $c" "$("sv_$c" "$LP"; echo $?)"; done
+check "value sweep: the head takes the value, never the expression" "$(reset; trigv; runv; grep -qx '  tags = local.ladder_in_0' "$RUND/ladder/fixtures/T-001-L3/head/subject.tf" && grep -qx '  tags = null' "$RUND/ladder/fixtures/T-001-L3/base/subject.tf"; echo $?)"
+mkdir -p "$TMP/vmut"; cp -R "$REF/." "$TMP/vmut/"
+vmut() { # case, perl edit: a copy with one rule gone must fail the case
+  perl -0pe "$2" "$LP" > "$TMP/vmut/ladder-pass.sh"
+  check "value sweep: the mutation of $1 is caught" "$( ! cmp -s "$LP" "$TMP/vmut/ladder-pass.sh" && bash -n "$TMP/vmut/ladder-pass.sh" && ! "sv_$1" "$TMP/vmut/ladder-pass.sh"; echo $?)"
+}
+vmut other 's/ == \(\$baseline\.after \| delpaths\(\$m\)\)/ != "x"/'
+vmut otherunknown 's/ and \(\(\.after_unknown \/\/ \{\}\) \| delpaths\(\$m\) \| anytrue \| not\)//'
+vmut replace 's/ or \.obs\.action == "replace"//'
+vmut shape 's/\.base_absent == true and //'
+vmut input 's/ and \(\.inputs \| keys\) == \["value"\]//'
+vmut nosweep 's/select\(type == "array" and all\(\.\[\]; type == "string"\)\)/. \/\/ []/'
+vmut twodiffer 's/cp -f -- /cp -- /'
+vmut twodiffer 's/\.sweep == \$t\[0\]\.value_sweep/true/'
+vmut base 's/\{case: \$c\.id, inputs: \$c\.inputs, unknown_inputs: \$c\.unknown_inputs\}/{case: \$c.id}/'
+rm -rf "${TMP:?}/vmut"
 reset; trig3 "$(printf '%s' "$CASES3" | jq -c '[range(28) as $i | {id:"k\($i)", inputs:.[2].inputs}] + .')"; run --schema "$TMP/aws-schema.json" > /dev/null
 check "L3 takes its own cases, whatever the number of L1 cases" "$(q3 '[.observations.base[].case] == ["typical","empty"]')"
 reset; trig3; grep -v 'unix-pt' "$ST/canary.txt" > "$ST/canary.prov"; run --schema "$TMP/aws-schema.json" > /dev/null
@@ -1161,6 +1226,14 @@ output "extra" {
       lp run "$LR" --behaviour "$TMP/b.json" --base "$BASE" --head "$HEAD" --out "$TMP/l.json" --schema "$TMP/live-schema.json" > "$TMP/live3n.out" 2>&1
       check "live: an added attribute with its null base has a valid control at L3" "$(q3 '.state == "ran" and .control == "valid" and .observations.fixture.control.baseline')"
       check "live: the null base keeps the prior value, the head is known after apply" "$(q3 '(.observations.base[] | select(.case == "empty") | .action == "no-op" and .known and .unchanged_vs_prior == true) and (.observations.head[] | select(.case == "empty") | .action == "update" and .known == false)')"
+      # The value sweep needs an mtf-facts whose fixture-check curates aws_iam_policy: one that lists
+      # behaviour.value-sweep. The pinned release may be older, so its absence is a note, no failure.
+      if PATH="$ORIGPATH" mtf-facts version --json 2> /dev/null | jq -e '.features | index("behaviour.value-sweep")' > /dev/null; then
+        trigv
+        lp run "$LR" --behaviour "$TMP/b.json" --base "$BASE" --head "$HEAD" --out "$TMP/l.json" --schema "$TMP/live-schema.json" > "$TMP/live3v.out" 2>&1
+        check "live: added tags of an aws_iam_policy update it in place, unknown ones too, and an empty map changes nothing" \
+          "$(q3 '.state == "ran" and .control == "valid" and [.observations.head[] | [.case, .action]] == [["typical","update"],["empty","no-op"],["unknown","update"]] and ([.observations.base[].action] | unique) == ["no-op"]')"
+      else echo "skip live value sweep: this mtf-facts does not list behaviour.value-sweep"; fi
       check "live: no provider process is left" "$(! ps -A -o comm= | grep -qF "$LR/ladder/providers/"; echo $?)"
     fi
   fi
