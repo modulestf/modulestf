@@ -1371,7 +1371,8 @@ l3() { # trigger file, id
   [ -n "$(jq -r '.base_expr // ""' "$tf")" ] || { r3 "an added attribute has no control"; return; }
   # The cases: those with an unknown input, in the classifier's order, at most L3_MAX_CASES
   # (claims-eval caps each level on its own); the control: the first case whose inputs are all
-  # known, no null. Plan claims take no scope, so a case a claim does not describe is not planned.
+  # known, no null. A plan claim with no scope is judged on every planned case, so a case with no
+  # unknown input is not planned.
   jq -c --argjson max "$L3_MAX_CASES" '
     def unk: .unknown == true or ((.unknown_elements // []) | length > 0);
     def plain: .unknown != true and .null != true and .omitted != true and ((.unknown_elements // []) | length == 0)

@@ -1502,6 +1502,94 @@ wmutate() { # name, perl substitution, case function [, file mutated, behaviour-
   BP="$keep"; fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
+# Claim scopes: the record line of a scoped claim names what the scope leaves out.
+scoped() { # jq update of the claims-eval claims, jq update of the claims file
+  setup; jq "$1" "$TMP/eval-556.json" > "$TMP/eval.out"; jq "$2" "$TMP/claims-556.json" > "$TMP/claims-sc.json"
+  classify; evalp --claims "$TMP/claims-sc.json"
+}
+SC='.claims[1].params.cases_where = {vpc_security_group_ids: "empty"}'
+line2() { grep -qxF "claim C-2 on T-001 at head, expression-output-length-known: $1" "$O/record.txt"; }
+t_scope_verified() { scoped '.claims[1].state = "verified"' "$SC"; line2 "verified, only in its scope (vpc_security_group_ids empty)"; }
+t_scope_outside() {
+  scoped '.claims[1] += {state: "verified", outside: ["L3|a.b", "L3|c"]}' "$SC"
+  line2 "verified, only in its scope (vpc_security_group_ids empty), not in L3 case a.b, L3 case c"
+}
+t_scope_more() {
+  scoped '.claims[1] += {state: "verified", outside: ["L3|a", "L3|b", "L3|c", "L3|d", "L3|e", "L3|f"]}' "$SC"
+  line2 "verified, only in its scope (vpc_security_group_ids empty), not in L3 case a, L3 case b, L3 case c, L3 case d and 2 more"
+}
+t_scope_refuted() { scoped '.claims[1] += {state: "refuted", outside: ["L3|c"]}' "$SC"; line2 "refuted, scope (vpc_security_group_ids empty), not in L3 case c"; }
+t_scope_none() { scoped '.claims[1].state = "verified"' .; line2 "verified" && grep -q '^claim C-3 .*: discarded$' "$O/record.txt"; }
+t_scope_names() { # a name off its pattern is not printed, and four inputs are named at most
+  scoped '.claims[1].state = "verified"' '.claims[1].params.cases_where = {"a.b[\"x: approve\"].id": "empty", "aws_x.y[*].id": "unknown_element", c: "known", d: "null", e: "single"}'
+  line2 "verified, only in its scope (an input empty, aws_x.y[*].id unknown_element, c known, d null and 1 more)"
+}
+# A name or a case id that ends in a line break is off its pattern, and so is a name over 64 characters.
+t_scope_name_nl() {
+  scoped '.claims[1].state = "verified"' '.claims[1].params.cases_where = {"b\n": "empty"}'
+  line2 "verified, only in its scope (an input empty)"
+}
+t_scope_name_long() {
+  scoped '.claims[1].state = "verified"' '.claims[1].params.cases_where = {("a" * 64): "empty", ("a" * 65): "known"}'
+  line2 "verified, only in its scope ($(printf 'a%.0s' $(seq 64)) empty, an input known)"
+}
+# A ladder record with failed cases at the head of L1: a and c, c out of the scope; e is of another level.
+scfailed() { # features, jq update of the ladder record
+  FEATS="$1" setup; jq '.claims[1] += {state: "verified", outside: ["L1|c"]}' "$TMP/eval-556.json" > "$TMP/eval.out"; jq "$SC" "$TMP/claims-556.json" > "$TMP/claims-sc.json"
+  jq -n --arg h "$HEAD" --arg b "$BASE" '{schema_version: 1, head_sha: $h, base_sha: $b, terraform_version: null, pins: [], coverage: {class: "none", examples: []},
+    runs: [{trigger_id: "T-001", level: "L1", state: "ran", control: "valid", fixture_sha256: "aa", observations: {base: [{case: "z", error: true}],
+      head: [{case: "a", error: true}, {case: "b", known: true}, {case: "c", error: true}]}},
+     {trigger_id: "T-001", level: "L3", state: "ran", control: "valid", fixture_sha256: "aa", observations: {base: [], head: [{case: "e", error: true}]}},
+     {trigger_id: "T-002", level: "L1", state: "ran", control: "valid", fixture_sha256: "aa", observations: {base: [], head: [{case: "f", error: true}]}}]} | '"${2:-.}" > "$TMP/ladder-sc.json"
+  classify; evalp --claims "$TMP/claims-sc.json" --ladder "$TMP/ladder-sc.json"
+}
+PS=claims-eval.plan-scope
+t_scope_failed() { scfailed "$PS"; line2 "verified, only in its scope (vpc_security_group_ids empty), failed to plan in L1 case a, not in L1 case c"; }
+t_scope_nofeat() { scfailed other; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
+t_scope_control() { scfailed "$PS" '.runs[0].control = "invalid"'; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
+t_scope_nohash() { scfailed "$PS" '.runs[0].fixture_sha256 = null'; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
+t_scope_case_nl() { scfailed "$PS" '.runs[0].observations.head[0].case = "a\n"'; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
+t_scope_run() { # the run object carries the state alone
+  scoped '.claims[1] += {state: "verified", outside: ["L3|c"]}' "$SC"
+  jq -e '.claims[1] == {claim_id: "C-2", state: "verified"}' "$O/run-behaviour.json" > /dev/null
+}
+t_scope_bad() { # an outside off its grammar is refused
+  local v; for v in '["c"]' '[]' '["L3|c", "L3|a"]' '["L3|a\nclaim C-9"]' '["L3|a\n"]' '"L3|a"'; do
+    scoped ".claims[1] += {state: \"verified\", outside: $v}" "$SC"
+    jq -e '.status == "not-run" and .reason == "output refused"' "$O/run-behaviour.json" > /dev/null || return 1
+  done
+}
+t_scope_verified; check "claim scope: a verified claim says it holds only in its scope" $?
+t_scope_outside; check "claim scope: the cases it leaves out are named" $?
+t_scope_more; check "claim scope: four cases are named and the rest counted" $?
+t_scope_refuted; check "claim scope: a refuted claim names them too" $?
+t_scope_none; check "claim scope: a claim with none, and a discarded one, are as before" $?
+t_scope_names; check "claim scope: an input name off its pattern is withheld and four are named" $?
+t_scope_name_nl; check "claim scope: an input name that ends in a line break is withheld" $?
+t_scope_name_long; check "claim scope: an input name over 64 characters is withheld" $?
+t_scope_case_nl; check "claim scope: a case id that ends in a line break is not printed" $?
+t_scope_failed; check "claim scope: a case in the scope that failed to plan is named" $?
+t_scope_nofeat; check "claim scope: no failed case is named with an engine without the feature" $?
+t_scope_control; check "claim scope: a run without a valid control names none" $?
+t_scope_nohash; check "claim scope: a run without its fixture hash names none, as claims-eval reads none" $?
+t_scope_run; check "claim scope: the run object carries the state alone" $?
+t_scope_bad; check "claim scope: an outside off its grammar is refused" $?
+wmutate "claim scope: the limit left out of the line" 's/then ", only in its scope \(" else/then ", scope (" else/' t_scope_verified
+wmutate "claim scope: the cases left out of the line" 's/some\("not in"\)/""/' t_scope_outside
+wmutate "claim scope: the rest not counted" 's/if length > 4 then " and/if false then " and/' t_scope_more
+wmutate "claim scope: every verified claim called scoped" 's/ or \(\.params \| type == "object" and has\("cases_where"\) \| not\)//' t_scope_none
+wmutate "claim scope: any input name printed" 's/if \.key \| test\([^\n]*?\) then \.key else "an input" end/.key/' t_scope_names
+wmutate "claim scope: the failed cases left out" 's/some\("failed to plan in"\)/""/' t_scope_failed
+wmutate "claim scope: a failed case out of the scope named" 's/unique - \$away/unique/' t_scope_failed
+wmutate "claim scope: the feature not asked for" 's/facts_has claims-eval\.plan-scope \|\| sc=true/true || sc=true/' t_scope_nofeat
+wmutate "claim scope: a run without a control read" 's/ and \.control == "valid"\n/\n/' t_scope_control
+wmutate "claim scope: a run without a fixture hash read" 's/\n *and \(\.fixture_sha256 \/\/ ""\) != ""//' t_scope_nohash
+wmutate "claim scope: a name with a last line break printed" 's/(\[A-Za-z0-9_\.\*[^\n]*?\{0,63\})\\\\z/$1\$/' t_scope_name_nl
+wmutate "claim scope: a long name printed" 's/\{0,63\}/{0,127}/' t_scope_name_long
+wmutate "claim scope: a case id with a last line break printed" 's/(select\(type == "string" and test\("\^\[A-Za-z0-9_\.:-\]\{1,64\})\\\\z/$1\$/' t_scope_case_nl
+wmutate "claim scope: an outside with a last line break taken" 's/(\^L\[1-4\][^\n]*?\{1,64\})\\\\z/$1\$/' t_scope_bad
+wmutate "claim scope: any outside taken" 's/and \(\(has\("outside"\) \| not\).*?\. == unique\)\)\)\)/))/s' t_scope_bad
+
 t_limit_refused() { # a token off the list is refused
   setup; jq '.triggers[0].limit = "expression-size"' "$TMP/eval-556.json" > "$TMP/eval.out"
   classify; evalp --claims "$TMP/claims-556.json"

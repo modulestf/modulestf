@@ -24,7 +24,8 @@
 # The features the scripts read, each with the first release that reports it. A step whose
 # feature is missing takes its older path, so a binary without one still gives a review.
 FACTS_NEEDS='flag:affected:module-root v0.12.0
-flag:profile-check:profile-dir v0.9.0'
+flag:profile-check:profile-dir v0.9.0
+claims-eval.plan-scope v0.24.0'
 
 # shellcheck disable=SC2016 # a perl program
 FACTS_RUN_PL='

@@ -1457,7 +1457,7 @@ check "defect: several module roots resolve to the one holding every changed pat
 # report, prepare runs affected once on the clone root for the depth, and verify-pass select
 # once; a binary with no version report keeps the module root run and the second run for the
 # depth. The line reaches the summary and the reviewer's task.
-jq -n '{schema_version: 1, name: "mtf-facts", version: "v0.13.0", reports: {}, features: ["flag:affected:module-root", "flag:profile-check:profile-dir"]}' > "$TMP/fv.json"
+jq -n '{schema_version: 1, name: "mtf-facts", version: "v0.13.0", reports: {}, features: ["flag:affected:module-root", "flag:profile-check:profile-dir", "claims-eval.plan-scope"]}' > "$TMP/fv.json"
 mrprep() { # review-run.sh copy, version file or "" -> prepare output in mr.out, the affected calls in mr.log
   : > "$TMP/mr.log"
   FACTS_LOG="$TMP/mr.log" FACTS_VERSION_JSON="$2" PATH="$TMP/bin:$PATH" bash "$1" prepare --repo example-org/widget --pr 7 > "$TMP/mr.out" 2>&1
@@ -1479,7 +1479,7 @@ check "prepare: a binary with no version report runs affected on the module root
   "$([ "$(grep -c '^affected ' "$TMP/mr.log")" = 3 ] && grep -q "^affected $RUN/clone/modules/a --diff " "$TMP/mr.log" &&
      grep -qx "affected $RUN/clone --base $RUN/base --json" "$TMP/mr.log" && ! grep -q -- '--module-root' "$TMP/mr.log"; echo $?)"
 check "prepare: a binary with no version report names its version and the release it needs" \
-  "$(grep -qx 'mtf-facts: v0.8.0, no feature report (v0.12.0 or later reports every feature this skill reads); every step uses its older path' "$TMP/mr.out" && [ ! -e "$RUN/state/facts-version.json" ]; echo $?)"
+  "$(grep -qx 'mtf-facts: v0.8.0, no feature report (v0.24.0 or later reports every feature this skill reads); every step uses its older path' "$TMP/mr.out" && [ ! -e "$RUN/state/facts-version.json" ]; echo $?)"
 run_rr cleanup "$RUN" > /dev/null 2>&1
 # A binary with the feature whose module root run is refused or does not validate: the older path,
 # a module root run and a second run on the clone root for the depth, and the depth gets its report.
