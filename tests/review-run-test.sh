@@ -957,6 +957,18 @@ check "self-check: without SCHEMA_ROOT the module root check fails" "$(root_ok; 
 rm -f "$SK/review-run-noroot.sh"
 run_rr cleanup "$RUN" > /dev/null
 
+# fetch_git, taken from the script: a core.autocrlf of the user's configuration does not reach a checkout.
+crlf() { # script -> 0 when the checked out file keeps its line ending
+  local d="$TMP/crlf"; rm -rf "$d"; git init -q "$d/up" && git init -q "$d/c" || return 1
+  printf 'a\n' > "$d/up/f"; git -C "$d/up" add f; git -C "$d/up" -c user.name=t -c user.email=t@t commit -qm f
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true bash -c "$(sed -n '/^fetch_git() {/,/^}/p' "$1")"'
+    fetch_git "$2" fetch -q "$1" HEAD && fetch_git "$2" checkout -q FETCH_HEAD' _ "$d/up" "$d/c" || return 1
+  [ "$(wc -c < "$d/c/f" | tr -d ' ')" = 2 ]
+}
+crlf "$RR"; check "fetch_git: a checkout keeps LF under a global core.autocrlf" $?
+sed 's/ -c core.autocrlf=false//' "$RR" > "$TMP/crlf.sh"
+crlf "$TMP/crlf.sh"
+check "self-check: a checkout that follows core.autocrlf is caught" "$([ $? != 0 ] && ! cmp -s "$RR" "$TMP/crlf.sh"; echo $?)"
 # schema_inputs, taken from the script, on a tree with each case of the handoff's file set.
 SI="$TMP/si"; mkdir -p "$SI/state" "$SI/clone/a"
 (cd "$SI/clone" && git init -q && printf 'x\n' > a/main.tf && printf 'y\n' > run.tf && chmod 755 run.tf &&
@@ -964,7 +976,7 @@ SI="$TMP/si"; mkdir -p "$SI/state" "$SI/clone/a"
   head -c 1572864 /dev/zero | tr '\0' ' ' > mid.tf &&
   printf 'z\n' > notes.md && git add . && git -c user.name=t -c user.email=t@t commit -qm i)
 SIC="$(git -C "$SI/clone" rev-parse HEAD)"
-si_fn() { sed -n '/^if command -v sha256sum /p; /^clone_git() {/,/^}/p; /^schema_inputs() {/,/^}/p' "${1:-$RR}"; }
+si_fn() { sed -n '/^if command -v sha256sum /p; /^git_in() {/,/^}/p; /^clone_git() /p; /^schema_inputs() {/,/^}/p' "${1:-$RR}"; }
 si() { # [script] commit...: the tokens, then "status <n>"
   local f="$RR"; [ -f "${1-}" ] && { f="$1"; shift; }
   bash -c "set -uo pipefail; set -f; $(si_fn "$f")"'; RUN="$1"; shift; schema_inputs "$@"; echo "status $?"' _ "$SI" "$@"
@@ -1133,6 +1145,7 @@ pd_rr() { # review-run.sh copy -> 0 when the plan pass got exactly the two good 
   (cd "$TMP/cwd" && "$SH" "$1" ladder "$RUN") > /dev/null 2>&1
   local l; l="$(tail -n +"$((n + 1))" "$STUB_LOG")"; run_rr cleanup "$RUN" > /dev/null
   printf '%s\n' "$l" | grep '^plan-pass plan ' | grep -qF -- '--diff-dir . --diff-dir modules/x ' || return 1
+  printf '%s\n' "$l" | grep '^plan-pass plan ' | grep -qE -- '--mode laptop --head [0-9a-f]{40} ' || return 1
   printf '%s\n' "$l" | grep '^plan-pass plan ' | grep -qF -- 'a+b' && return 1
   printf '%s\n' "$l" | grep '^behaviour eval ' | grep -qE -- '--plan-diff [^ ]*/coverage\.json( |$)'
 }
@@ -1351,6 +1364,29 @@ PATH="$TMP/dockerok:$PATH" run_rr evidence "$RUN" > "$TMP/e.out"
 check "tests: evidence at deep runs the test pass beside the others" \
   "$([ $? = 0 ] && [ "$(jq -r .result "$RUN/tests.json")" = "passed 3" ] && grep -q '^tests: passed 3' "$TMP/e.out"; echo $?)"
 run_rr cleanup "$RUN" > /dev/null
+# Provider code may have written the .git of the clone and of the merge base tree during verify: no
+# later step runs a program planted there (hostile-git/plant.sh).
+planted() { # review-run.sh -> 0 when tests, handover and render ran and no planted program did
+  local keep="$RR" t c rc=0
+  RR="$1"; prep_fn; full
+  rm -rf "$TMP/planted"; mkdir "$TMP/planted"
+  for c in "$RUN/clone" "$RUN/base"; do sh "$SRC/tests/hostile-git/plant.sh" "$c" "$TMP/planted" || rc=1; done
+  t="$TMP/render-planted"; rm -rf "$t"
+  PATH="$TMP/dockerok:$PATH" run_rr tests "$RUN" > "$TMP/t.out" 2>&1 || rc=1
+  grep -q '^tests: passed 3 in functions ' "$TMP/t.out" || rc=1
+  run_rr handover "$RUN" > /dev/null 2>&1 || rc=1
+  render_to "$t" > /dev/null 2>&1; [ -f "$RUN/render/run-file.json" ] || rc=1
+  [ -z "$(ls "$TMP/planted")" ] || rc=1
+  run_rr cleanup "$RUN" > /dev/null
+  RR="$keep"; return "$rc"
+}
+planted "$RR"
+check "planted config: tests, handover and render run no program the clone's .git names" $?
+sed 's/git_in "$view" archive/git_in "$RUN\/clone" archive/' "$RR" > "$SK/review-run-planted.sh"
+planted "$SK/review-run-planted.sh"
+check "self-check: a test archive made in the clone runs the planted smudge filter" \
+  "$([ $? != 0 ] && ! cmp -s "$RR" "$SK/review-run-planted.sh" && [ -e "$TMP/planted/smudge" ]; echo $?)"
+rm -f "$SK/review-run-planted.sh"
 # A Pipfile only the head has is never read: the widget base holds none.
 mkrepo widget; ghfiles open false APPROVED
 prep; pytrigger functions/app.py; mkdir -p "$RUN/clone/functions"; cp "$FB/functions/Pipfile" "$RUN/clone/functions/"
@@ -2074,7 +2110,7 @@ ghfiles open false APPROVED
 # mutation of a copy of the script that must make its case fail.
 ER_SRC() { # [script]: the post record functions and what they use
   local f="${1:-$RR}"
-  sed -n '/^repo_re=/p; /^die() /p; /^fail() /p' "$f"
+  sed -n '/^repo_re=/p; /^die() /p; /^fail() /p; /^git_in() {/,/^}/p; /^clone_git() /p' "$f"
   awk '/^# --- the post record/ { on = 1 } /^# --- prepare/ { on = 0 } on' "$f"
   awk '/^earlier_of\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "$f"
   awk '/^# --- record ---/ { on = 1 } /^# --- cleanup/ { on = 0 } on' "$f"
@@ -2709,6 +2745,7 @@ mkrepo widget; ghfiles open false APPROVED
 # Updated for Step 12 keeping the post record with review-run.sh record (github-io.md, The Post Record).
 # Updated for the binary rule 4 (verdict.md, Binary Resolution): the rule 4 sentences of SKILL.md
 # and Step 5.5 say not approved in place of inconclusive.
+# Updated for Step 5.5's merge base re-run running in a tree of its own, not a worktree of the clone.
 sentences() {
   cat "$@" | awk '/^```/{f=!f; next} f{next} /^#/{next} /^\|/{next} /^>/{next} {print}' |
     perl -pe 's/\]\([^)]*\)/]/g; s/^\s*-\s+//; s/\*\*//g; s/\. (?=[A-Z`\[*(])/.\n/g' |
@@ -2717,7 +2754,7 @@ sentences() {
 sentences "$SKILL/SKILL.md" "$SKILL/references/workflow.md" "$SKILL/references/inputs.md" > "$TMP/sentences"
 [ -z "${REVIEW_RUN_SENTENCES:-}" ] || cp "$TMP/sentences" "$REVIEW_RUN_SENTENCES"
 got="$(git hash-object "$TMP/sentences" | cut -c1-12)"
-want=e17e62c73666
+want=4d873a1931f9
 check "SKILL.md is at most 16384 bytes, the run guide review-run.md at most 10240" \
   "$([ "$(wc -c < "$SKILL/SKILL.md")" -le 16384 ] && [ "$(wc -c < "$SKILL/references/review-run.md")" -le 10240 ]; echo $?)"
 check "the workflow move keeps the sentence multiset ($got)" "$([ "$got" = "$want" ]; echo $?)"
@@ -2815,7 +2852,7 @@ t_all "$RR"; check "facts-stats: examples_all counts the examples selected with 
 rmut "examples_all read from the reason" 's/select\(\.affected == "all"\)/select(.reason == "all")/' t_all
 
 # The Base tree: line and the module root guard, as functions taken from review-run.sh.
-BT_SRC() { awk '/^(base_root_ok|base_tree_line)\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "${1:-$RR}"; }
+BT_SRC() { awk '/^(git_in|base_root_ok|base_tree_line)\(\) \{/ { on = 1 } on { print } on && /^}$/ { on = 0 }' "${1:-$RR}"; }
 BTW="$TMP/btl"
 bt_base() { # a run directory whose base is a checkout of one commit holding modules/a; sets BTC
   rm -rf "$BTW"; mkdir -p "$BTW/run"; git init -q "$BTW/run/base" && mkdir -p "$BTW/run/base/modules/a" &&
@@ -2839,7 +2876,7 @@ t_bt_head "$RR"; check "base tree line: none when the checkout is not the merge 
 t_bt_link "$RR"; check "base tree line: none when the base directory is a link" $?
 t_bt_missing "$RR"; check "base tree line: none when the merge base has no module root" $?
 t_bt_rootlink "$RR"; check "base tree line: none when the module root is a link" $?
-rmut "the base tree line with no merge base check" 's/ \|\| \[ "\$\(git -C "\$RUN\/base" rev-parse HEAD 2> \/dev\/null\)" != "\$2" \]//' t_bt_head
+rmut "the base tree line with no merge base check" 's/ \|\| \[ "\$\(git_in "\$RUN\/base" rev-parse HEAD 2> \/dev\/null\)" != "\$2" \]//' t_bt_head
 rmut "the base tree line through a linked base" 's/ \|\| \[ -L "\$RUN\/base" \] \|\|\n    ! base_root_ok/ ||\n    ! base_root_ok/' t_bt_link
 rmut "the base tree line with no module root check" 's/\n    ! base_root_ok "\$PREFIX" \|\| \[/\n    [/' t_bt_missing
 t_bt_uplink() { bt_base; mv "$BTW/run/base/modules" "$BTW/up" && ln -s "$BTW/up" "$BTW/run/base/modules"; [ -z "$(btl "$1" false "$BTC" modules/a)" ]; }

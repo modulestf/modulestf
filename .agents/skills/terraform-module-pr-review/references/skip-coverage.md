@@ -42,7 +42,7 @@ Exit 0 means the evaluation ran: every directory uncovered is a valid result. `g
 
 ### The base tree
 
-The base gate record needs a tree at the merge base. The run already has one when the merge base re-run added it: the worktree at `<run-dir>/base`. Otherwise the caller first fetches the merge base into the clone, as [Workspace](github-io.md#workspace) does for that re-run with `clone_git fetch --depth=1 origin "$BASE"`, since in an interactive run nothing else may have fetched it, and then adds the worktree the same way, through `clone_git` of [Workspace](github-io.md#workspace), which carries the hook and filter options: `GIT_LFS_SKIP_SMUDGE=1 git -C <run-dir>/clone -c core.hooksPath=/dev/null -c filter.lfs.smudge=cat -c filter.lfs.process= -c filter.lfs.required=false worktree add --detach -- <run-dir>/base <base>`. Then `gates --tree <run-dir>/base --base <base>` writes the record; the worktree may go after that. A worktree added only for this needs no clone-wide G0 run, `plan-pass.sh g0 <run-dir> base`: only `gates` reads the worktree and runs no terraform there, the per-file G0 still enters the record through `gates`, and only a directory skipped for G1, G2 or G3 alone can be covered, with its G0 state judged at head (condition 9).
+The base gate record needs a tree at the merge base, `<run-dir>/base`. `review-run.sh prepare` makes it before any provider code runs, and [plan-pass.sh](plan-pass.sh) makes it when it re-runs an example or plans a diff at the merge base, in a git directory that borrows the clone's objects. Then `gates --tree <run-dir>/base --base <base>` writes the record. Never fetch in the clone or add a worktree of it for this: by now provider code may have written the clone's `.git` ([Workspace](github-io.md#workspace)). `gates` runs no terraform in the tree, and the per-file G0 enters the record through it, so only a directory skipped for G1, G2 or G3 alone can be covered, with its G0 state judged at head (condition 9).
 
 With no base tree, or no record, every candidate directory is `base-record-missing`: the skips stay unknowns. When the clone does not hold the base commit, `gates` writes nothing and exits 3 with `the base commit is not in the clone; fetch it first`, and `check` reads such a `--base` as `unresolved`: every candidate directory is `merge-base-unresolved`.
 
@@ -197,7 +197,7 @@ Each fails closed, the skips stay unknowns:
 
 | Failure | Result |
 |---------|--------|
-| No base worktree, or `gates` refused or failed | no record, `base-record-missing` |
+| No base tree, or `gates` refused or failed | no record, `base-record-missing` |
 | The record names another SHA, lacks `end`, or a directory lacks `done` | `base-record-missing` |
 | `plan-pass.sh scope` or `gates` failed at head | `hit-set-differs` |
 | The clone moved off `--head` | `head-mismatch` |

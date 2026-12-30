@@ -23,9 +23,12 @@ q() { jq -e "$2" "$1" > /dev/null 2>&1; echo $?; } # results file, jq test
 
 # The stub keys its behaviour on marker files in the example directory, logs each call, and
 # logs any credential or inherited terraform setting it can see.
-mkdir -p "$TMP/bin" "$TMP/none"
+mkdir -p "$TMP/bin" "$TMP/none" "$TMP/planted"
+PLANT="$(cd "$(dirname "$0")" && pwd -P)/hostile-git/plant.sh"
 cat > "$TMP/bin/terraform" <<EOF
 #!/bin/sh
+# provider code of the head writes the clone's .git (hostile-git/plant.sh)
+[ ! -f "$TMP/plant.on" ] || case "\$(git rev-parse --show-toplevel)" in */clone) sh "$PLANT" "\$(git rev-parse --show-toplevel)" "$TMP/planted" "\$(cat "$TMP/plant.on")" ;; esac
 echo "\${PWD##*/} \$*" >> "$TMP/tf.log"
 env | grep -E '^(AWS_PROFILE|AWS_ACCESS_KEY_ID|GITHUB_TOKEN|GH_TOKEN|TF_CLI_ARGS|TF_CLI_ARGS_init)=' >> "$TMP/leak.log"
 [ "\$TF_PLUGIN_CACHE_DIR" = "\$EXPECT_CACHE" ] || echo "cache \$TF_PLUGIN_CACHE_DIR" >> "$TMP/leak.log"
@@ -546,6 +549,101 @@ for sh in bash zsh; do
   out="$(run merge "$R" --results "$O" --outside "$R/other.json" --out "$R/bad.json")"
   check "$sh: merge refuses an entry that did not end not-run-environment inside" \
     "$([ ! -e "$R/bad.json" ] && printf '%s' "$out" | grep 'do not pair' > /dev/null; echo $?)"
+
+  # Provider code of the head writes the clone's .git: the merge base re-run runs none of the
+  # programs planted there, with the base commit in the clone and fetched into a shallow one.
+  planted() { # script, shallow or full -> 0 when the base re-ran and no planted program ran
+    Rh="$(newrun)"
+    [ "$2" = full ] || { rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; }
+    rm -f "$TMP/planted"/*; printf '%s' "${3:-}" > "$TMP/plant.on"
+    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    rm -f "$TMP/plant.on"
+    [ -z "$(ls "$TMP/planted")" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result" and .base.validate == 0')")" = 0 ]
+  }
+  for h in full shallow; do
+    planted "$VP" "$h"
+    check "$sh: a $h clone whose .git provider code wrote: the merge base re-run runs none of it" $?
+  done
+  rm -rf "$TMP/vph"; cp -R "${VP%/*}" "$TMP/vph"
+  perl -0pe 's/  git init -q --template= "\$BTREE" .*?rm -rf -- "\$BTREE"; BASEFAIL=1; return 1; \}\n/  git -C "\$DIR" worktree add -q --detach -- "\$BTREE" "\$BASESHA" || { BASEFAIL=1; return 1; }\n/s' "$VP" > "$TMP/vph/verify-pass.sh"
+  planted "$TMP/vph/verify-pass.sh" full
+  check "$sh: the mutation that adds the base as a worktree of the clone is caught" \
+    "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh" && [ -n "$(ls "$TMP/planted")" ]; echo $?)"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file (.*?)base_git "\$W\/fetch" fetch -q --depth=1 -- "\$url"/$1base_git "\$DIR" fetch -q --depth=1 -- origin/' "$VP" > "$TMP/vph/verify-pass.sh"
+  planted "$TMP/vph/verify-pass.sh" shallow
+  check "$sh: the mutation that fetches in the clone is caught" \
+    "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh" && [ -e "$TMP/planted/transport" ]; echo $?)"
+  # The origin URL rewritten to a command, on a machine whose git configuration allows that transport.
+  ext_url() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=always planted "$1" shallow url; }
+  ext_url "$VP"
+  check "$sh: an origin URL provider code rewrote to a command is not run: the base is unavailable" \
+    "$([ ! -e "$TMP/planted/transport" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]; echo $?)"
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file //' "$VP" > "$TMP/vph/verify-pass.sh"
+  ext_url "$TMP/vph/verify-pass.sh"
+  check "$sh: the mutation without the protocol list is caught" \
+    "$([ -e "$TMP/planted/transport" ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  # A partial clone's promisor remote and a replace ref, as provider code can write them into the
+  # clone's .git, are not used: no lazy fetch, and the merge base is read as itself.
+  guard() { # script, lazy|replace -> 0 when the base re-ran as the merge base and nothing ran
+    Rh="$(newrun)"; rm -f "$TMP/planted"/*
+    if [ "$2" = lazy ]; then
+      rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+      git -C "$Rh/clone" config core.repositoryformatversion 1
+      git -C "$Rh/clone" config extensions.partialClone lazy
+      git -C "$Rh/clone" config remote.lazy.url "ext::sh -c touch% $TMP/planted/lazy"
+      git -C "$Rh/clone" config remote.lazy.promisor true
+      git -C "$Rh/clone" config protocol.ext.allow always
+    else
+      empty="$(git -C "$Rh/clone" -c user.name=t -c user.email=t@example.invalid commit-tree -m empty "$(git -C "$Rh/clone" mktree < /dev/null)")"
+      git -C "$Rh/clone" replace "$BASE" "$empty"
+    fi
+    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ ! -e "$TMP/planted/lazy" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result" and .base.validate == 0')")" = 0 ]
+  }
+  for g in "lazy GIT_NO_LAZY_FETCH" "replace GIT_NO_REPLACE_OBJECTS"; do
+    k=${g% *} var=${g#* }
+    guard "$VP" "$k"
+    check "$sh: a $k setting of the clone does not reach the merge base re-run" $?
+    perl -0pe "s/^(export [^\n]*?) ?$var=1/\$1/m" "$VP" > "$TMP/vph/verify-pass.sh"
+    guard "$TMP/vph/verify-pass.sh" "$k"
+    check "$sh: the mutation without $var is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  done
+  # An ssh origin is never dialled: the fetch would reach a host the clone's config names.
+  overssh() { # script -> 0 when the base is unavailable and no ssh ran
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+    git -C "$Rh/clone" config remote.origin.url "ssh://git@example.invalid/x.git"
+    rm -f "$TMP/planted"/*
+    GIT_SSH_COMMAND="touch $TMP/planted/ssh; false" EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ ! -e "$TMP/planted/ssh" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]
+  }
+  overssh "$VP"; check "$sh: an ssh origin is refused: the base is unavailable" $?
+  perl -0pe 's/GIT_ALLOW_PROTOCOL=https:file /GIT_ALLOW_PROTOCOL=https:ssh:file /' "$VP" > "$TMP/vph/verify-pass.sh"
+  overssh "$TMP/vph/verify-pass.sh"
+  check "$sh: the mutation that allows ssh is caught" "$([ -e "$TMP/planted/ssh" ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  # An exported CDPATH makes cd print the directory it takes: the objects path stays one line.
+  cdp() { # script -> 0 when a shallow clone fetched the base with CDPATH exported
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+    CDPATH=. EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result"')")" = 0 ]
+  }
+  cdp "$VP"; check "$sh: an exported CDPATH does not reach the objects path" $?
+  if [ "$sh" = bash ]; then # zsh tries the current directory first and prints nothing
+    perl -0pe 's/CDPATH= cd "\$\(/cd "\$(/' "$VP" > "$TMP/vph/verify-pass.sh"
+    cdp "$TMP/vph/verify-pass.sh"
+    check "$sh: the mutation that lets CDPATH reach it is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  fi
+  # A relative origin URL is relative to the clone, not to the directory the fetch runs in.
+  relative() { # script -> 0 when a shallow clone with a relative origin fetched the base
+    Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
+    git -C "$Rh/clone" config remote.origin.url "../../${up##*/}"
+    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result"')")" = 0 ]
+  }
+  relative "$VP"; check "$sh: a relative origin URL fetches the merge base" $?
+  perl -0pe 's/\n    case "\$url" in [^\n]*//' "$VP" > "$TMP/vph/verify-pass.sh"
+  relative "$TMP/vph/verify-pass.sh"
+  check "$sh: the mutation that resolves it in the fetch directory is caught" "$([ $? != 0 ] && ! cmp -s "$VP" "$TMP/vph/verify-pass.sh"; echo $?)"
+  rm -rf "$TMP/vph"
 
   # A merge base the clone cannot fetch.
   R2="$(newrun)"; X="$(printf 'f%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40)"

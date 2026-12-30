@@ -36,6 +36,8 @@ case "$RUN" in "$ROOT"/pr-review.??????) ;; *) die "not a run directory: $RUN" ;
 [ -d "$RUN/clone" ] || die "no clone in $RUN"
 shift 2
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+# No read of a clone provider code may have written fetches a missing object or follows a replace ref.
+export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 # shellcheck source=facts-resolve.sh
 . "$HERE/facts-resolve.sh" || die "facts-resolve.sh cannot be read"
 PP="$HERE/plan-pass.sh"

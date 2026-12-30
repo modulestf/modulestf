@@ -193,16 +193,26 @@ ready() {
     deep) [ -f "$RUN/state/schema" ] || fail "$1 at deep needs schema first" ;;
   esac
 }
-base_git() {
-  GIT_LFS_SKIP_SMUDGE=1 git -C "$RUN/base" -c core.hooksPath=/dev/null \
+# prepare's fetch and checkout only, before any provider code has run: they use the user's git
+# configuration, for credentials. Every later read goes through git_in.
+fetch_git() { # directory, git arguments
+  GIT_LFS_SKIP_SMUDGE=1 git -C "$1" -c core.hooksPath=/dev/null -c core.autocrlf=false \
     -c filter.lfs.smudge=cat -c filter.lfs.process= \
-    -c filter.lfs.required=false "$@"
+    -c filter.lfs.required=false "${@:2}"
 }
-clone_git() {
-  GIT_LFS_SKIP_SMUDGE=1 git -C "$RUN/clone" -c core.hooksPath=/dev/null \
-    -c filter.lfs.smudge=cat -c filter.lfs.process= \
-    -c filter.lfs.required=false "$@"
+# The form of the reviewer's git-safety.md: provider code may have written the clone's .git during
+# verify or a plan. It runs no hook, monitor or pager and no lazy fetch, and reads no replace ref.
+# It cannot blank a filter or driver the config names: run only commands that apply none, or run
+# them in a git directory of this run's own (cmd_tests).
+git_in() { # directory, git arguments
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 \
+  GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null GIT_LITERAL_PATHSPECS=1 \
+  GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat \
+  git -C "$1" --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null \
+    -c protocol.allow=never -c diff.external= -c log.showSignature=false \
+    -c advice.graftFileDeprecated=false "${@:2}"
 }
+clone_git() { git_in "$RUN/clone" "$@"; } # the head's objects only: ls-tree, cat-file, log
 
 # The stats record of one mtf-facts call (review-run-details.md, Facts Stats): sets STATS to
 # --stats-file <run>/state/stats/<name>.json, and SPASS to behaviour-pass.sh's --stats with that file,
@@ -253,7 +263,7 @@ base_root_ok() { # prefix
 # only a checkout of that merge base, not a link, holding the module root, never for a new module.
 base_tree_line() { # new module, merge base
   [ "$1" = true ] || [ -z "$2" ] || [ ! -d "$RUN/base/.git" ] || [ -L "$RUN/base" ] ||
-    ! base_root_ok "$PREFIX" || [ "$(git -C "$RUN/base" rev-parse HEAD 2> /dev/null)" != "$2" ] ||
+    ! base_root_ok "$PREFIX" || [ "$(git_in "$RUN/base" rev-parse HEAD 2> /dev/null)" != "$2" ] ||
     printf 'Base tree: %s\n' "$RUN/base${PREFIX:+/$PREFIX}"
 }
 
@@ -340,17 +350,6 @@ EARLIER_JQ='def plain: type == "string" and length > 0 and length <= 1024
   def carried_ok: (type == "array" and length <= 1000
       and all(.[]; seven and (.id | earlier_id) and (.severity | IN("CRITICAL", "HIGH", "MEDIUM"))))
     or (type == "object" and keys == ["broken_chain"] and (.broken_chain | IN(chain_reasons[])));'
-# The form of the reviewer's git-safety.md, in the clone: ls-tree and cat-file read the head's
-# objects only and run no driver, filter or textconv, with pathspecs taken literally.
-safe_clone_git() {
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 \
-  GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null GIT_LITERAL_PATHSPECS=1 \
-  GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat \
-  git -C "$RUN/clone" --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null \
-    -c protocol.allow=never -c diff.external= -c log.showSignature=false \
-    -c advice.graftFileDeprecated=false "$@"
-}
-
 # Our earlier review: when host.json names an own CHANGES_REQUESTED, the record kept when this
 # skill posted it, checked against the review as GitHub holds it now. earlier.json says ok with the
 # record's blocking findings, module-relative, or why the block cannot be checked: the plan's
@@ -532,14 +531,14 @@ cmd_prepare() {
   # Step 3, the clone, pinned to the head; then the merge base with enough history for depth.sh.
   git init -q --template= "$RUN/clone" && git -C "$RUN/clone" remote add origin "https://github.com/$repo.git" ||
     refuse clone-failed "the clone could not be made"
-  clone_git fetch -q --depth=1 origin "refs/pull/$pr/head" 2> /dev/null && clone_git checkout -q FETCH_HEAD 2> /dev/null ||
+  fetch_git "$RUN/clone" fetch -q --depth=1 origin "refs/pull/$pr/head" 2> /dev/null && fetch_git "$RUN/clone" checkout -q FETCH_HEAD 2> /dev/null ||
     refuse clone-failed "the head could not be fetched"
   [ "$(git -C "$RUN/clone" rev-parse HEAD)" = "$head" ] || refuse head-moved "the head moved after it was read"
   local base_tree=false ts
-  if [ -n "$mb" ] && clone_git fetch -q --depth=1 origin "$mb" "$base" 2> /dev/null; then
+  if [ -n "$mb" ] && fetch_git "$RUN/clone" fetch -q --depth=1 origin "$mb" "$base" 2> /dev/null; then
     # History from a day before the older of the merge base and the base tip (review-run.md).
     ts="$(git -C "$RUN/clone" log --no-walk --format=%ct "$mb" "$base" 2> /dev/null | sort -n | head -n 1)"
-    [[ "$ts" =~ ^[0-9]+$ ]] && clone_git fetch -q --shallow-since="$((ts - 86400)) +0000" origin \
+    [[ "$ts" =~ ^[0-9]+$ ]] && fetch_git "$RUN/clone" fetch -q --shallow-since="$((ts - 86400)) +0000" origin \
       "refs/pull/$pr/head" "$base" "$mb" 2> /dev/null
     # A branch that merged the base into older work: the cutoff drops the branch side of that merge
     # and the clone shows no merge base. Start the history a day before the oldest pull request commit.
@@ -547,13 +546,13 @@ cmd_prepare() {
     if [ "$(git -C "$RUN/clone" merge-base --all "$base" HEAD 2> /dev/null)" != "$mb" ]; then
       ts="$(gh api "repos/$repo/pulls/$pr/commits?per_page=100" \
         --jq '[.[].commit.committer.date | fromdateiso8601] | min' 2> /dev/null)"
-      [[ "$ts" =~ ^[0-9]+$ ]] && clone_git fetch -q --shallow-since="$((ts - 86400)) +0000" origin \
+      [[ "$ts" =~ ^[0-9]+$ ]] && fetch_git "$RUN/clone" fetch -q --shallow-since="$((ts - 86400)) +0000" origin \
         "refs/pull/$pr/head" "$base" "$mb" 2> /dev/null
     fi
     # The merge base tree as a checkout of its own, with a .git directory: a worktree's .git is a
     # file, which mtf-facts depth reads as a changed path of the tree.
     git init -q --template= "$RUN/base" && git -C "$RUN/base" remote add origin "https://github.com/$repo.git" &&
-      base_git fetch -q --depth=1 origin "$mb" 2> /dev/null && base_git checkout -q --detach FETCH_HEAD 2> /dev/null &&
+      fetch_git "$RUN/base" fetch -q --depth=1 origin "$mb" 2> /dev/null && fetch_git "$RUN/base" checkout -q --detach FETCH_HEAD 2> /dev/null &&
       [ "$(git -C "$RUN/base" rev-parse HEAD)" = "$mb" ] && base_tree=true
   fi
   [ "$(git -C "$RUN/clone" rev-parse HEAD)" = "$head" ] || refuse head-moved "the clone left the head"
@@ -902,7 +901,7 @@ cmd_plan() {
         > "$RUN/state/plan.out" 2> "$RUN/state/plan.err" || rc=$?
       [ -f "$RUN/plan-record/plan-pass.txt" ] && src=(--plan "$RUN/plan-record/plan-pass.txt" --addresses "$RUN/plan-record")
     elif [ "${#dirs[@]}" -gt 0 ]; then
-      bash "$HERE/plan-pass.sh" plan "$RUN" "$profile" --role-arn "$role" --mode laptop ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} \
+      bash "$HERE/plan-pass.sh" plan "$RUN" "$profile" --role-arn "$role" --mode laptop --head "$HEAD_SHA" ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} \
         "${dirs[@]}" > "$RUN/plan-out.txt" 2> "$RUN/state/plan.err" || rc=$?
       # A record is usable when the pass printed its mode line or a plan line for an example.
       if grep -qE '^(plan pass mode:|plan:)' "$RUN/plan-out.txt"; then
@@ -1058,16 +1057,21 @@ cmd_tests() {
   [ -n "$MB" ] && [ -d "$RUN/base" ] || { tests_done "$dir" "not run: no merge base"; return 0; }
   # What to run comes from the merge base alone: its Pipfile, or its requirements-dev.txt naming pytest.
   if [ "$dir" = . ]; then rp="$PREFIX"; else rp="${PREFIX:+$PREFIX/}$dir"; fi
-  if pf="$(base_git show "$MB:${rp:+$rp/}Pipfile" 2> /dev/null | head -c 65536)" && [ -n "$pf" ]; then
+  if pf="$(clone_git cat-file blob "$MB:${rp:+$rp/}Pipfile" 2> /dev/null | head -c 65536)" && [ -n "$pf" ]; then
     py="$(printf '%s\n' "$pf" | pipfile_shape)" && kind=pipenv
-  elif base_git show "$MB:${rp:+$rp/}requirements-dev.txt" 2> /dev/null | head -c 65536 |
+  elif clone_git cat-file blob "$MB:${rp:+$rp/}requirements-dev.txt" 2> /dev/null | head -c 65536 |
       grep -Eq '^pytest([^A-Za-z0-9_.-]|$)'; then
     kind=requirements py=python3
   fi
   [ -n "$kind" ] || { tests_done "$dir" "not run: unsupported"; return 0; }
   limit 30 docker info > /dev/null 2>&1 || { tests_done "$dir" "not run: no runner"; return 0; }
   # The head's files of that directory as a tar from the clone's objects; no host path is mounted.
-  clone_git archive --format=tar -o "$RUN/state/tests.tar" "HEAD:$rp" 2> /dev/null &&
+  # archive applies the filters the clone's config and info/attributes name: it runs in a git
+  # directory made here, which borrows the clone's objects.
+  local view
+  view="$(mktemp -d "$RUN/state/view.XXXXXX")" && git init -q --template= "$view" &&
+    (cd "$RUN/clone/.git/objects" && pwd -P) > "$view/.git/objects/info/alternates" &&
+    git_in "$view" archive --format=tar -o "$RUN/state/tests.tar" "$HEAD_SHA:$rp" 2> /dev/null &&
     size="$(wc -c < "$RUN/state/tests.tar" | tr -d ' ')" && [ "$size" -le 67108864 ] ||
     { rm -f "$RUN/state/tests.tar"; tests_done "$dir" "error archive"; return 0; }
   bash "$HERE/plan-runner/run-tests.sh" --build --archive "$RUN/state/tests.tar" --kind "$kind" --python "$py" \
@@ -1703,10 +1707,10 @@ earlier_of() {
   local t sha
   while IFS= read -r e; do
     f="$(jq -r .file <<< "$e")"; l="$(jq -r .line <<< "$e")"
-    t="$(safe_clone_git ls-tree HEAD -- "${PREFIX:+$PREFIX/}$f" 2> /dev/null)" || continue
+    t="$(clone_git ls-tree HEAD -- "${PREFIX:+$PREFIX/}$f" 2> /dev/null)" || continue
     [[ "$t" =~ ^100(644|755)\ blob\ ([0-9a-f]{40,64})$'\t' ]] && [ "${t#*$'\t'}" = "${PREFIX:+$PREFIX/}$f" ] || continue
     sha="${BASH_REMATCH[2]}"
-    n="$(safe_clone_git cat-file blob "$sha" 2> /dev/null | awk 'END { print NR }')"
+    n="$(clone_git cat-file blob "$sha" 2> /dev/null | awk 'END { print NR }')"
     [[ "$n" =~ ^[0-9]+$ ]] && [ "$l" -le "$n" ] 2> /dev/null || continue
     heads="$(jq -c --arg k "$f:$l" '. + {($k): true}' <<< "$heads")"
   done < <(jq -c "$EARLIER_JQ"' if type == "array" then .[] | objects | select(.judgment == "resolved" and (.file | plain)
