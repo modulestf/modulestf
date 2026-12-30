@@ -64,9 +64,15 @@ jobs:
           PR_FIX_TEST_SHARD: ${{ matrix.shard }}
         run: bash "tests/$SUITE"
 
+  # A pin bump merges by itself on the required checks. Ladder live runs only for some paths, so
+  # it cannot be required: for the bump branch it runs again here, under the test check.
+  bump-ladder:
+    if: github.head_ref == 'bot/mtf-facts-pin'
+    uses: ./.github/workflows/ladder-live.yml
+
   # One stable check name over the whole matrix.
   test:
-    needs: [list, suite]
+    needs: [list, suite, bump-ladder]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -75,6 +81,10 @@ jobs:
         env:
           LIST: ${{ needs.list.result }}
           SUITES: ${{ needs.suite.result }}
+          LADDER: ${{ needs.bump-ladder.result }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
-          echo "list: $LIST, suites: $SUITES"
-          [ "$LIST" = success ] && [ "$SUITES" = success ]
+          echo "list: $LIST, suites: $SUITES, ladder live: $LADDER"
+          want=skipped
+          [ "$HEAD_REF" != bot/mtf-facts-pin ] || want=success
+          [ "$LIST" = success ] && [ "$SUITES" = success ] && [ "$LADDER" = "$want" ]

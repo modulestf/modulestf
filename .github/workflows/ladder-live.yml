@@ -5,6 +5,7 @@ name: Ladder live
 # terraform, mtf-facts and hashicorp/aws provider. The only connections are the canary's,
 # made inside the sandbox, and the provider download of acquisition, outside it.
 on:
+  workflow_call: # test.yml, for the mtf-facts pin bump
   pull_request:
     paths:
       - .agents/skills/terraform-module-pr-review/references/ladder-*
@@ -26,7 +27,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ladder-live-${{ github.ref }}
+  # The workflow name keeps a call from test.yml and this workflow's own run apart.
+  group: ladder-live-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

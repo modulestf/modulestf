@@ -6,10 +6,13 @@
 #   - opens the pull request for a newer verified release;
 #   - rebuilds its branch when master moved or a newer release came;
 #   - leaves it alone.
-# It never merges: a person does, once CI is green on current master. A run that needs a
-# person fails, so that its owner is told.
-# GH_TOKEN reads modulestf/facts. WRITE_TOKEN lists, opens and edits pull requests; git pushes
-# with the checkout's credential.
+# It turns on GitHub's auto-merge only for a head this run verified, and only while master's
+# rules require the checks below on an up-to-date branch; otherwise a person merges. A later
+# push by a person leaves auto-merge on, so the required title check (pr-title-lint.yml) fails
+# on any head the pull request text does not name. A run that needs a person fails, so that
+# its owner is told.
+# GH_TOKEN reads modulestf/facts and the rules. WRITE_TOKEN lists, opens, edits and arms pull
+# requests; git pushes with the checkout's credential.
 set -euo pipefail
 PIN=.agents/skills/terraform-module-pr-review/references/mtf-facts-pin.json
 FACTS=modulestf/facts
@@ -92,6 +95,37 @@ subject="$(title "$newest")"
 # This repository's own pull requests from the bump branch, in one list the server filtered.
 pulls="$(own api "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY%/*}:$BRANCH&state=all&per_page=100")" ||
   die "cannot list the pull requests"
+# The one open pull request of the branch, and whether it is a draft or has auto-merge on.
+pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
+open_is() { jq -e --arg n "$pr" "any(.[]; (.number | tostring) == \$n and $1)" <<< "$pulls" > /dev/null; }
+draft=false auto=false
+if [ -n "$pr" ]; then
+  ! open_is '.draft == true' || draft=true
+  ! open_is '.auto_merge != null' || auto=true
+fi
+auto_off() {
+  [ "$auto" != true ] || own pr merge "$pr" --disable-auto ||
+    die "cannot turn auto-merge off for #$pr; turn it off by hand"
+}
+stop() { auto_off; die "$*"; } # a person has to look, and nothing merges meanwhile
+# The checks master must require, each from GitHub Actions (app 15368). Both run on every
+# pull request; a check that does not would block merges for ever.
+required() {
+  gh api "repos/$GITHUB_REPOSITORY/rules/branches/master" | jq -e 'any(.[]; .type == "required_status_checks"
+    and .parameters.strict_required_status_checks_policy == true
+    and (["test", "title"] - [.parameters.required_status_checks[] | select(.integration_id == 15368) | .context]) == [])' > /dev/null
+}
+auto_on() { # COMMIT: the head this run verified
+  [ "$draft" != true ] || { echo "mtf-facts-pin-bump: #$pr is a draft; auto-merge stays off"; return 0; }
+  required || { echo "mtf-facts-pin-bump: master does not require test and title on an up-to-date branch, or its rules cannot be read; a person merges #$pr"; return 0; }
+  # Right after a push GitHub may not know yet whether it can merge, so retry.
+  local wait
+  for wait in 5 10 15 0; do
+    ! own pr merge "$pr" --auto --squash --match-head-commit "$1" || return 0
+    sleep "$wait"
+  done
+  die "cannot enable auto-merge for #$pr; merge it yourself once CI is green on current master"
+}
 # A bump of this version that was closed, or merged and then reverted, stays that way.
 closed="$(jq --arg t "$subject" '[.[] | select(.state == "closed" and .base.ref == "master" and .title == $t)] | length' <<< "$pulls")" ||
   die "cannot read the pull requests"
@@ -106,16 +140,15 @@ if [ -n "$old" ]; then
   [[ -n $parent && -z $more ]] && git merge-base --is-ancestor "$parent" "$base" &&
     [ "$(git diff --no-renames --name-only "$parent" "$old")" = "$PIN" ] &&
     [[ $(git log -1 --format=%s "$old") =~ ^fix\(pr-review\):\ Pin\ mtf-facts\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    die "stops: $BRANCH is not one commit of this job changing only the pin file. To resume, merge its pull request, or save what you need from it and delete the branch"
+    stop "stops: $BRANCH is not one commit of this job changing only the pin file. To resume, merge its pull request, or save what you need from it and delete the branch"
 fi
-pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
 # A person may amend the job's commit and keep its shape. With a pull request open, only the
 # head its text names as verified is rebuilt or left to be merged.
 if [ -n "$old" ] && [ -n "$pr" ]; then
   named="$(jq -r --argjson n "$pr" '.[] | select(.number == $n) | .body // ""' <<< "$pulls" |
     sed -n 's/^Verified for commit \([0-9a-f]\{40\}\):.*/\1/p')" || die "cannot read the text of pull request #$pr"
   [ "$named" = "$old" ] ||
-    die "stops: the head of $BRANCH is not the commit pull request #$pr names as verified: a person pushed to it, or editing the text after a push failed. To resume, check that commit and restore the line 'Verified for commit $old:' in the text, or delete the branch, which closes #$pr and rejects its version"
+    stop "stops: the head of $BRANCH is not the commit pull request #$pr names as verified: a person pushed to it, or editing the text after a push failed. To resume, check that commit and restore the line 'Verified for commit $old:' in the text, or delete the branch, which closes #$pr and rejects its version"
 fi
 open_pr() { # COMMIT: opens or retitles the pull request; the body names the verified commit
   local body
@@ -126,8 +159,10 @@ descends from the pinned one, each asset's SHA-256 was computed from the downloa
 equals the release's SHA256SUMS, and each asset has a provenance attestation of the
 modulestf/facts release workflow at the tag that names the file with that hash.
 
-A person merges this. Merge only when the head is that commit, the branch is on current master
-and CI is green on it."
+When master requires the test and title checks on an up-to-date branch, this pull request
+merges by itself once they pass on that commit; otherwise a person merges it. The title check
+fails on any other head. To reject this version, close the pull request. To hold it, convert it
+to a draft."
   if [ -z "$pr" ]; then
     pr="$(own pr create --base master --head "$BRANCH" --title "$subject" --body "$body")"
     pr="${pr##*/}"
@@ -140,11 +175,20 @@ is_current() { # the branch is this version on current master
 }
 
 # An open pull request of a current branch keeps its commit and its CI results.
-if [ -n "$pr" ] && is_current; then done_with "waits: pull request #$pr is current; a person merges it"; fi
+# This run has not verified that commit, so it only ever turns auto-merge off here.
+if [ -n "$pr" ] && is_current; then
+  if required; then
+    [ "$auto" != true ] || done_with "waits: pull request #$pr is current and merges by itself once its checks pass"
+  else
+    auto_off
+  fi
+  done_with "waits: pull request #$pr is current; a person merges it"
+fi
 verify "$newest" "$TMPD/pin.json"
 # A current branch with no pull request keeps its commit when it holds the pin just verified.
 if is_current && git show "$old:$PIN" | cmp -s - "$TMPD/pin.json"; then
   open_pr "$old"
+  auto_on "$old"
   done_with "opened pull request #$pr for the current $BRANCH"
 fi
 # With no pull request open, a closed one that names this head says the job wrote it: closing
@@ -153,10 +197,13 @@ fi
   jq -e --arg h "$old" 'any(.[]; .state == "closed" and .base.ref == "master" and
     (.body // "" | test("(^|\n)Verified for commit " + $h + ":")))' <<< "$pulls" > /dev/null ||
   die "stops: no open or closed pull request says the head of $BRANCH was verified. To resume, delete the branch"
+# Off over the push: it comes back on only for the new commit, under the rules as they are now.
+auto_off
 git checkout -q -B "$BRANCH"
 cp "$TMPD/pin.json" "$PIN"
 git add -- "$PIN"
 git -c "user.name=$BOT" -c "user.email=$BOT_EMAIL" commit -q -m "$subject"
 git push -q "--force-with-lease=refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
 open_pr "$(git rev-parse HEAD)"
+auto_on "$(git rev-parse HEAD)"
 done_with "pushed $newest to pull request #$pr"
