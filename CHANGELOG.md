@@ -1,3 +1,12 @@
+## [0.22.14](https://github.com/modulestf/modulestf/compare/v0.22.13...v0.22.14) (2026-12-30)
+
+
+### Bug Fixes
+
+* **review:** Say which changes the behaviour sweep can verify ([#365](https://github.com/modulestf/modulestf/issues/365)) ([7c5cdb9](https://github.com/modulestf/modulestf/commit/7c5cdb90f36daf92ef46b43b6fb0367ff2e00035)), closes [modulestf/facts#176](https://github.com/modulestf/facts/issues/176)
+
+
+
 ## [0.22.13](https://github.com/modulestf/modulestf/compare/v0.22.12...v0.22.13) (2026-12-30)
 
 
