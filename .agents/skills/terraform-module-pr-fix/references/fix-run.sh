@@ -495,9 +495,10 @@ counted_rounds() { # [up to]: the rounds that count, in order
   local k
   for k in 1 2 3; do [ "$k" -le "${1:-3}" ] && round_counts "$k" && echo "$k"; done; return 0
 }
-counted_table() { # file name, [round being compared]: that JSON list of every counted round, joined, each entry with its round
-  local k; : > "$RUN/table.tmp" # through a file: a draft can pass the size of one argument
+counted_table() { # file name, [round being compared]: that JSON list of every counted round whose answers still hold, joined, each entry with its round
+  local k v; v="$(voided)"; : > "$RUN/table.tmp" # through a file: a draft can pass the size of one argument
   for k in $(counted_rounds) ${2-}; do
+    [ "$k" -gt "$v" ] || [ "$k" = "${2-}" ] || continue
     [ -f "$RUN/rounds/$k/$1" ] || continue
     jq -c --argjson k "$k" 'if type == "array" then map(objects | . + {round: $k}) else error("no list") end' "$RUN/rounds/$k/$1" >> "$RUN/table.tmp" || return 1
   done
@@ -528,8 +529,9 @@ said() { # every round's dispositions as rows (rows_of in fix-run.jq), a refused
   done
   jq -s -c 'add // []' "$RUN/said.tmp"
 }
+voided() { decisions | J 'include "fix-run"; voided'; } # the last round whose closures and drafts a later decision made void
 closed_items() { # [round being compared]: the ids a counted round closed, as JSON
-  counted_table dispositions.json "${1-}" | J -c 'include "fix-run"; [.[] | select(.decision | closing) | .item]'
+  counted_table dispositions.json "${1-}" | J -c 'include "fix-run"; [.[] | select(.decision | closing) | .item] - [$ENV.REOPEN // empty]'
 }
 round_items() { # reviewed round: the items of the round after it: its findings, and the comment items no round that counts closed, with the user's decisions and what waits for the user
   findings_at "$1" > "$RUN/ri-f.tmp"; eligible_items > "$RUN/ri-e.tmp"; said > "$RUN/ri-s.tmp"
@@ -538,7 +540,8 @@ round_items() { # reviewed round: the items of the round after it: its findings,
     [($f[0][] | {id, source: "finding", origin: ($s[0] | own_role),
         file, line, text: (.summary + "\nFix: " + .suggested_fix), apply: true, fingerprint: (fp("") | tojson)}),
      ($fr[0][] | select(.source != "finding" and (.id | IN($closed[]) | not))
-       | {id, source, origin: .role, file, line, text, apply: .eligible, fingerprint: null})] | with_decisions($dc; $at) | with_state($said[0]; $at)'
+       | {id, source, origin: .role, file, line, text, apply: .eligible, fingerprint: null}),
+     ($dc | kept_items[] | select(.id | IN($closed[]) | not))] | with_decisions($dc; $at) | map(if .choice then .decided = .choice | del(.choice) else . end) | with_state($said[0]; $at)'
   local rc=$?; rm -f "$RUN/ri-f.tmp" "$RUN/ri-e.tmp" "$RUN/ri-s.tmp"; return "$rc"
 }
 refused_removals() { # [round]: the addresses a commit was refused for that no decision allows yet
@@ -609,7 +612,9 @@ cmd_decide() {
   n="$(rounds_started)"
   [ "$n" -lt "$LIMIT" ] || fail "round $LIMIT was the last, so no round can take a decision; start a new run and decide before its round 1"
   last="$(last_reviewed)"
-  round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
+  # An item the user decided before can be decided again, also when a round has closed it since.
+  local again=""; ! decisions | jq -e --arg id "$id" 'any(.[]; .item == $id)' > /dev/null || again="$id"
+  REOPEN="$again" round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
   [ -z "$id" ] || jq -e --arg id "$id" 'any(.[]; .id == $id)' "$RUN/di.tmp" > /dev/null || fail "no open item $id; to keep an address, decide without --item"
   [ -z "$id" ] || jq -e --arg id "$id" 'any(.[]; .id == $id and (.apply or .person))' "$RUN/di.tmp" > /dev/null || fail "$id is drafted only: the user names it with apply first"
   # An address the decision lets a round remove is one the pull request adds.
@@ -1766,10 +1771,11 @@ gate_check() {
 # such round applied or answered was not carried out.
 decided_lines() {
   local cr; cr="$(counted_rounds | jq -s -c .)"
-  J -n -r --argjson d "$(decisions)" --slurpfile s <(said) --argjson cr "$cr" 'include "fix-run"; $d[] | . as $x
-    | [$s[0][] | select(.round > $x.rounds and (.round | IN($cr[])) and (if .fingerprint == null or .basis == $x.basis then .id == $x.item else $x.unique and (.fingerprint | lineage) == $x.lineage end))] | last
+  J -n -r --argjson d "$(decisions)" --slurpfile s <(said) --argjson cr "$cr" 'include "fix-run"; ($d | voided) as $v | $d | to_entries[] | .key as $n | .value as $x
+    | [$s[0][] | select(.round > $x.rounds and (.round | IN($cr[])) and (if .fingerprint == null or .basis == $x.basis then .id == (if $x.address then "K-\($n + 1)" else $x.item end) else $x.unique and (.fingerprint | lineage) == $x.lineage end))] | last
     | "decided: \($x.item) (after round \($x.rounds)): \($x.choice | shown)",
-      (if $x.replaced then "  replaced by a later decision" elif $x.address then "  kept: \($x.keep | join(", ") | shown)" elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
+      (if $x.address then "  kept: \($x.keep | join(", ") | shown)" else empty end),
+      (if . != null and .round <= $v then "  round \(.round): \(.decision), taken back by a later decision" elif $x.replaced then "  replaced by a later decision" elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
        else "  round \(.round): \(.decision)" end),
       ($x.remove[] | "  may remove, as decided: \(shown)"), ($x.revoked[] | "  no longer lets go, by a later decision: \(shown)")'
 }

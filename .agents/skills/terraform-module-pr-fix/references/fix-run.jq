@@ -239,6 +239,16 @@ def decide($new):
   + [$new + {replaced: false, revoked: []}];
 # Whether a decision that stands lets an address go: the one question commit, the gate and decisions ask.
 def allowed($x): any(.[]; .remove | index($x) != null);
+def names: .remove + (.revoked // []) + (.keep // []); # every address a decision named
+# The last round whose answers no longer hold: a decision that keeps an address, or that speaks of an item, a finding
+# or an address decided before, changes the tree or the choice those answers were made on, so every one given until then is void.
+def voided: to_entries as $e | [$e[] | .key as $i | .value as $d | select((($d.keep // []) | length) > 0
+    or any($e[]; .key < $i and .value.lineage == $d.lineage and ($d.lineage != null or .value.item == $d.item))
+    or any($e[]; .key < $i and any(.value | names[]; IN($d | names[])))) | $d.rounds] | max // 0;
+# A decision made on addresses alone is an item of its own, K-<n>, with the user's words: a round has to answer them.
+def kept_items: [to_entries[] | select(.value.address)] | [.[] | .key as $k | .value
+  | {id: "K-\($k + 1)", source: "decision", origin: "maintainer", file: null, line: null, text: .choice, apply: true, fingerprint: null,
+     choice: {choice, remove, keep_inputs, rounds}}];
 # The addresses the user said to keep: the last decision that names one wins.
 def kept: reduce .[] as $d ([]; . - $d.remove + ($d.keep // []) | unique);
 # The permissions that stand, a line each.
