@@ -569,8 +569,12 @@ cmd_prepare() {
     [ "$base_tree" = false ] || bash "$HERE/plan-pass.sh" g0 "$RUN" base > "$RUN/state/g0-base.out" 2>&1
     if limit 30 docker info > /dev/null 2>&1; then
       if aws --version 2>&1 | grep -q '^aws-cli/2\.'; then
-        mode=runner; note runner "plan pass runner: available"
-        cp -PR "$RUN/clone" "$RUN/runner-clone" || { mode=laptop; note runner "plan pass runner: not available (snapshot failed)"; }
+        if cp -PR "$RUN/clone" "$RUN/runner-clone" 2> /dev/null; then
+          mode=runner; note runner "plan pass runner: available"
+        else
+          [ ! -e "$RUN/runner-clone" ] || { find "$RUN/runner-clone" -type d -exec chmod u+w {} + 2> /dev/null; rm -rf "$RUN/runner-clone"; }
+          mode=snapshot-failed; note runner "plan pass runner: snapshot failed"
+        fi
       else mode=laptop; note runner "plan pass runner: not available (aws --version is not AWS CLI version 2)"; fi
     else mode=laptop; note runner "plan pass runner: not available (docker info failed)"; fi
   fi
@@ -886,6 +890,7 @@ cmd_plan() {
   # Not run for an environment reason: no pass, and every example not planned says why, whether or
   # not a profile was named; the render reads it as a rule 4 unknown.
   if [ -n "$NOT_RUN" ]; then missed="plan pass not run: $NOT_RUN"; note plan-not-run "$NOT_RUN"
+  elif [ "$mode" = snapshot-failed ]; then missed="plan pass did not run: failed"
   elif [ -n "$profile" ] && [ "$(depth)" != light ]; then
     while IFS= read -r d; do plain_ok "$d" && dirs+=("$d"); done < <(plan_dirs)
     # The directories of the changes a plan diff can clear (plan-pass.md, Plan diff), from the
@@ -900,7 +905,7 @@ cmd_plan() {
         --tmp "$RUN" --profile "$profile" --role-arn "$role" ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} "${dirs[@]}" \
         > "$RUN/state/plan.out" 2> "$RUN/state/plan.err" || rc=$?
       [ -f "$RUN/plan-record/plan-pass.txt" ] && src=(--plan "$RUN/plan-record/plan-pass.txt" --addresses "$RUN/plan-record")
-    elif [ "${#dirs[@]}" -gt 0 ]; then
+    elif [ "${#dirs[@]}" -gt 0 ] && [ "$mode" = laptop ]; then
       bash "$HERE/plan-pass.sh" plan "$RUN" "$profile" --role-arn "$role" --mode laptop --head "$HEAD_SHA" ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} \
         "${dirs[@]}" > "$RUN/plan-out.txt" 2> "$RUN/state/plan.err" || rc=$?
       # A record is usable when the pass printed its mode line or a plan line for an example.
