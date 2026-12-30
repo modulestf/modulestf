@@ -1,3 +1,12 @@
+## [0.22.13](https://github.com/modulestf/modulestf/compare/v0.22.12...v0.22.13) (2026-12-30)
+
+
+### Bug Fixes
+
+* **review:** Refuse a hosted plan record that can list a block no plan made ([#361](https://github.com/modulestf/modulestf/issues/361)) ([74780f5](https://github.com/modulestf/modulestf/commit/74780f5ff58eba1b2433b8903c020bfc3e1fadd9))
+
+
+
 ## [0.22.12](https://github.com/modulestf/modulestf/compare/v0.22.11...v0.22.12) (2026-12-30)
 
 
