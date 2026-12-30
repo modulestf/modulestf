@@ -769,12 +769,18 @@ committed_locks() { # example directory: providers in lock files the head commit
 }
 post_init() { # example key, absolute example directory
   M="$PLAN/data/$1/modules"
+  # The module versions the comparison reads (pd_versions), written whole or not at all
+  mrec="$PLAN/state/$1.modules"; rm -f "$mrec"
   [ -f "$2/.terraform.lock.hcl" ] || echo "G1 $2/.terraform.lock.hcl:0"
   lock_hits "$2/.terraform.lock.hcl"
-  [ -d "$M" ] || return 0
+  [ -d "$M" ] || { printf 'end\n' > "$mrec.tmp" && mv -f "$mrec.tmp" "$mrec"; return 0; }
   MR="$(cd "$M" && pwd -P)"
   perl -MJSON::PP -MCwd=realpath -e '
-    my ($ex, $root, $j, $mr, $gm) = @ARGV;
+    my ($ex, $root, $j, $mr, $gm, $rec) = @ARGV; my @v;
+    # The commit a git module is checked out at, in the package terraform cloned; "-" when it cannot be read. A ref is no version: a branch or a tag moves.
+    sub commit { my ($d, $mr) = @_; return "-" unless index("$d/", "$mr/") == 0 && substr($d, length($mr) + 1) =~ m{\A([^/]+)}; my $g = "$mr/$1/.git";
+      return "-" unless -d $g && !-l $g && open(my $p, "-|", "git", "--git-dir=$g", "rev-parse", "--verify", "-q", "HEAD^{commit}");
+      my $h = do { local $/; <$p> }; close($p) && defined $h && $h =~ /\A([0-9a-f]{40})\n\z/ ? $1 : "-" }
     my $gh = qr{\A(?:github\.com/|git\@github\.com:|git::https://github\.com/|git::ssh://git\@github\.com/)};
     my $reg = qr{\A(?:registry\.terraform\.io/)?terraform-aws-modules/[a-z0-9-]+/aws(?://modules/[a-z0-9_-]+)?\z};
     (my $ml = $j) =~ s{/[^/]*\z}{};
@@ -791,8 +797,8 @@ post_init() { # example key, absolute example directory
       if (defined $in && $r ne $in) { print "G2 $j:$k\n"; next }
       if (($s =~ $reg || ($gm eq "runner" && $s =~ $gh)) && !defined $in) { print "G2 $j:$k\n"; next }
       print "dir $r\n" if index("$r/", "$mr/") == 0;
-      if ($s =~ $reg) { print "version $k $s $_->{Version}\n"; next }
-      if ($gm eq "runner" && $s =~ $gh) { print "version $k $s -\n"; next }
+      if ($s =~ $reg) { print "version $k $s $_->{Version}\n"; push @v, "module $k $s $_->{Version}"; next }
+      if ($gm eq "runner" && $s =~ $gh) { print "version $k $s -\n"; push @v, "module $k $s " . commit($r, $mr); next }
       (my $pk = $k) =~ s/\.?[^.]*\z//;
       my $pd = $d{$pk}; my ($lim, $want);
       if (defined $pd && index("$pd/", "$mr/") == 0) {
@@ -801,7 +807,8 @@ post_init() { # example key, absolute example directory
       } elsif (defined $pd && index("$pd/", "$root/") == 0) { $lim = $root }
       print "G2 $j:$k\n" unless $s =~ m{\A\.\.?/} && defined $lim && index("$r/", "$lim/") == 0 && (!defined $want || $r eq $want);
     }
-  ' "$2" "$CROOT" "$M/modules.json" "$MR" "$GMODE" > "$PLAN/out/$1-modules.txt" || echo "G2 $M/modules.json:0"
+    my $o; open($o, ">", "$rec.tmp") && print($o map("$_\n", @v, "end")) && close($o) && rename("$rec.tmp", $rec) or die "no module record\n";
+  ' "$2" "$CROOT" "$M/modules.json" "$MR" "$GMODE" "$mrec" > "$PLAN/out/$1-modules.txt" || echo "G2 $M/modules.json:0"
   grep -v '^dir ' "$PLAN/out/$1-modules.txt"
   sed -n 's/^dir //p' "$PLAN/out/$1-modules.txt" | sort -u | while IFS= read -r d; do
     pkg="$MR/$(printf '%s\n' "${d#"$MR"/}" | cut -d/ -f1)"
@@ -824,16 +831,25 @@ if (!$pid) {
   if ($ENV{CAP_QUIET_ERR}) { open(STDERR, ">", "/dev/null") } else { open(STDERR, ">&", \*STDOUT) }
   open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127;
 }
-my ($n, $buf) = (0, "");
-while (my $r = sysread($in, $buf, 65536)) {
+# A read, write or close that fails leaves no capture: the file is emptied and the status is 125.
+my ($n, $buf, $bad) = (0, "", 0);
+sub put { my ($len) = @_; my $at = 0; while ($at < $len) { my $w = syswrite($o, $buf, $len - $at, $at);
+  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $bad = 1; return } } }
+while (1) {
+  my $r = sysread($in, $buf, 65536);
+  if (!defined $r) { next if $!{EINTR}; $bad = 1; last }
+  last unless $r;
   if ($n + $r >= $cap) {
-    syswrite($o, $buf, $cap - $n); close $o;
+    put($cap - $n); close $o;
     open(my $m, ">", "$out.cap"); close $m;
     kill "KILL", -getpgrp();
   }
-  syswrite($o, $buf); $n += $r;
+  put($r); $n += $r;
 }
-close $in; exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+close($o) or $bad = 1;
+close $in;
+if ($bad) { truncate($out, 0); exit 125 }
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 run_capped() { # seconds, output file, then the command
   lim=$1; out=$2; shift 2; rm -f "$out.cap"
@@ -872,6 +888,7 @@ env_reason() { # diagnostic block file: the token of the first reason whose phra
   done
 }
 class_of() { # exit status, output file, init or plan
+  if [ "$1" -eq 125 ]; then echo 'output unrecognised'; return; fi # no capture (CAP_PL)
   if [ "$1" -eq 124 ]; then
     if [ -e "$2.cap" ]; then echo 'environment (output-cap)'; else echo 'environment (timeout)'; fi
     return
@@ -1019,6 +1036,10 @@ def ds: [.prior_state.values.root_module | objects | mods | .resources[]?
     | select(type == "object" and .mode == "data" and .type != "external" and (.address | type) == "string")
     | {key: .address, value: {values, sensitive_values}}] | from_entries;
 def marker: . == null or . == false or type == "object";
+# The checkable objects of a plan and their instances (check blocks, conditions, validations):
+# address to status. Only "pass" compares; a failed or unknown check is unknown (plan_reason).
+def cks: [.checks[]? | ., .instances[]? | {key: .address.to_display, value: .status}] | from_entries;
+def unchecked: type != "object" or .status != "pass" or (.address.to_display | type) != "string";
 def has_true: [.. | select(. == true)] != [];
 # The instances of a block type in a value, $m its nesting mode: a list or set block is a list, a
 # map block an object of labels, a single or group block an object; the joined configuration of
@@ -1075,11 +1096,12 @@ def cfg_of($P; $c): ($c.module_address // "" | nokey
 # deferred a change, has a change whose markers are not objects, a type the schema lacks, a resource
 # with an unknown whose configuration cannot be found, an unknown at the top of a resource the rule
 # does not take, or one inside a nested block. The first, in that order, is the reason.
-def reasons: ["errored", "deferred", "marker", "schema", "config", "configured", "block"];
+def reasons: ["errored", "deferred", "marker", "checks", "schema", "config", "configured", "block"];
 def plan_reason: if type != "object" or .errored == true or (.resource_changes | type) != "array" then "errored"
   elif ((.deferred_changes // []) | length) > 0 then "deferred"
   elif any(.resource_changes[]; type != "object" or (.change | type) != "object"
            or (.change.after_unknown | marker | not) or (.change.after_sensitive | marker | not)) then "marker"
+  elif ((.checks // []) | type != "array" or any(.[]; unchecked or ((.instances // []) | type != "array" or any(.[]; unchecked)))) then "checks"
   else empty end;
 # The first of a list of reasons in the order of the set.
 def first_reason: [.[] | . as $r | reasons | index($r)] | min | reasons[.];
@@ -1104,8 +1126,10 @@ $a[0] as $A | $b[0] as $B
     | ($B | rc | map({key: .address, value: part}) | from_entries) as $y
     | ($A.output_changes // {}) as $oa | ($B.output_changes // {}) as $ob
     | ($A | ds) as $da | ($B | ds) as $db
+    | ($A | cks) as $ca | ($B | cks) as $cb
     | ([($x + $y | keys[]) | select($x[.] != $y[.]) | nokey]
        + [($da + $db | keys[]) | select($da[.] != $db[.]) | nokey]
+       + [($ca + $cb | keys[]) | select($ca[.] != $cb[.]) | nokey]
        + [($oa + $ob | keys[]) | select($oa[.] != $ob[.]) | "output.\(.)"] | unique) as $d
     | {result: (if $d == [] then "equal" else "differs" end), reason: null,
        differs: ($d | map(select(length <= 300 and test("^[A-Za-z0-9_.-]+$"))) | .[:50])}
@@ -1130,25 +1154,29 @@ pd_schema() {
 # pd_versions <key>: what the plan of the working directory ran with, into
 # out/<key>-versions.txt: the provider selections terraform itself reads from the lock file there
 # (terraform version -json, with no credentials and no network), and the module versions its
-# init resolved (VERSIONS). No file when the lock file is no regular file, terraform reports no
-# selection or one that is no plain version, or a registry module has no resolved version.
+# init resolved (state/<key>.modules, post_init). The last line is "end". No file when the lock
+# file is no regular file, either record is not complete, terraform reports no selection or one
+# that is no plain version, a registry module has no resolved version or a git one no commit.
 # shellcheck disable=SC2016 # a jq program
 PDVER_JQ='
 def ver: type == "string" and test("^[0-9][0-9A-Za-z.+-]*$");
 (.provider_selections | if type == "object" and length > 0 and all(.[]; ver) then to_entries else error("selections") end) as $p
-| [$m | split(";")[] | select(. != "") | split(" ")
-   # a source on GitHub has no version to resolve, and the pass writes "-" for it
-   | if length == 3 and ((.[2] | ver) or (.[2] == "-" and (.[1] | startswith("git")))) then . else error("module") end] as $ms
-| ($p[] | "provider \(.key) \(.value)"), ($ms[] | "module \(join(" "))")
+| ($m | split("\n")) as $l
+| (if $l[-2:] == ["end", ""] then $l[:-2] else error("record") end
+   | map(split(" ")
+       # a git source is known by the commit checked out, never by its ref; any other by its version
+       | if length == 4 and .[0] == "module" and (if .[2] | startswith("git") then .[3] | test("^[0-9a-f]{40}$") else .[3] | ver end)
+         then join(" ") else error("module") end)) as $ms
+| ([($p[] | "provider \(.key) \(.value)"), $ms[]] | sort[]), "end"
 '
 pd_versions() {
-  rm -f "$PLAN/out/$1-versions.txt"
-  [ -f .terraform.lock.hcl ] && [ ! -L .terraform.lock.hcl ] || return 0
+  pdv="$PLAN/out/$1-versions.txt"; rm -f "$pdv"
+  [ -f .terraform.lock.hcl ] && [ ! -L .terraform.lock.hcl ] && [ -f "$PLAN/state/$1.modules" ] || return 0
   AK=; SK=; ST=; set_env "$1"
   CAP_BYTES=1048576 CAP_QUIET_ERR=1 run_capped "$(left 60)" "$PLAN/out/$1-tfversion.json" "${TFENV[@]}" \
     terraform version -json || return 0
-  pdv="$(jq -r --arg m "$VERSIONS" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" 2> /dev/null)" && [ -n "$pdv" ] &&
-    { printf '%s\n' "$pdv" | LC_ALL=C sort > "$PLAN/out/$1-versions.txt" || rm -f "$PLAN/out/$1-versions.txt"; }
+  { jq -r --rawfile m "$PLAN/state/$1.modules" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" > "$pdv.tmp" 2> /dev/null &&
+    mv -f "$pdv.tmp" "$pdv"; } || rm -f "$pdv.tmp"
   return 0
 }
 # pd_compare <base show> <head module show> <schema> <base versions> <head module versions>:
@@ -1158,13 +1186,15 @@ pd_versions() {
 # whose provider or registry module versions differ, or cannot be read, are not compared.
 pd_compare() {
   PDADDR=
-  { [ -s "$4" ] && [ -s "$5" ] && cmp -s "$4" "$5"; } || { echo "plan-diff: unknown versions"; return; }
+  { [ "$(tail -n 1 "$4" 2> /dev/null)" = end ] && [ "$(tail -n 1 "$5" 2> /dev/null)" = end ] && cmp -s "$4" "$5"; } ||
+    { echo "plan-diff: unknown versions"; return; }
+  [ -s "$3" ] || { echo "plan-diff: unknown schema"; return; } # no schema, even when no change needs one
   r="$(jq -n -c --slurpfile a "$1" --slurpfile b "$2" --slurpfile s "$3" "$PDIFF_JQ" 2> /dev/null)" || r='{"result":"unknown","reason":"compare","differs":[]}'
   case "$(printf '%s' "$r" | jq -r .result 2> /dev/null)" in
-    equal) PDADDR="$(jq -c --arg h '' --arg e '' "$ADDR_JQ"' | {addresses, module_calls}' "$2" 2> /dev/null)"
+    equal) PDADDR="$(jq -c --arg h '' --arg e '' "$ADDR_JQ"' | {addresses, module_calls}' "$2" 2> /dev/null)" || PDADDR=
       if [ -n "$PDADDR" ]; then echo "plan-diff: equal"; else echo "plan-diff: not-run show"; fi ;;
     differs) printf '%s' "$r" | jq -r '"plan-diff: differs" + (.differs | map(" " + .) | join(""))' ;;
-    unknown) printf '%s' "$r" | jq -r '"plan-diff: unknown " + (.reason | if IN("errored", "deferred", "marker", "schema", "config", "configured", "block") then . else "compare" end)' 2> /dev/null \
+    unknown) printf '%s' "$r" | jq -r '"plan-diff: unknown " + (.reason | if IN("errored", "deferred", "marker", "checks", "schema", "config", "configured", "block") then . else "compare" end)' 2> /dev/null \
       || echo "plan-diff: unknown compare" ;;
     *) echo "plan-diff: unknown compare" ;;
   esac
@@ -1417,13 +1447,15 @@ plan_example() { # absolute example directory, key, root (the clone or the base 
 init_state() { # absolute example directory, key, root, saved g0 file: pe_init, saved for the plan phase
   pe_init "$@" > "$PLAN/state/$2.lines"
   [ "$CLASS" = ready ] || pe_plan "$2" # only the kept line of an init failure
-  printf '%s\n' "$CLASS" "$SCOPE" "$VERSIONS" "$out" "$KEPT" > "$PLAN/state/$2.vars"
+  state_put "$2" "$CLASS" "$SCOPE" "$VERSIONS" "$out" "$KEPT"
 }
-load_state() { # key; false when the init phase saved nothing for it
-  [ -f "$PLAN/state/$1.vars" ] || return 1
-  CLASS="$(sed -n 1p "$PLAN/state/$1.vars")"; SCOPE="$(sed -n 2p "$PLAN/state/$1.vars")"
-  VERSIONS="$(sed -n 3p "$PLAN/state/$1.vars")"; out="$(sed -n 4p "$PLAN/state/$1.vars")"
-  KEPT="$(sed -n 5p "$PLAN/state/$1.vars")"
+state_put() { # key, then the class, scope, versions, output file and kept line: all or nothing
+  { printf '%s\n' "${@:2}" end > "$PLAN/state/$1.tmp" && mv -f "$PLAN/state/$1.tmp" "$PLAN/state/$1.vars"; } ||
+    rm -f "$PLAN/state/$1.vars" "$PLAN/state/$1.tmp"
+}
+load_state() { # key; false when the init phase saved no whole state for it
+  { IFS= read -r CLASS && IFS= read -r SCOPE && IFS= read -r VERSIONS && IFS= read -r out && IFS= read -r KEPT &&
+    IFS= read -r lse; } 2> /dev/null < "$PLAN/state/$1.vars" && [ "$lse" = end ] || return 1
   grep . "$PLAN/state/$1.lines" 2>/dev/null
   return 0
 }
@@ -1509,7 +1541,7 @@ if [ "$PHASE" = init ]; then
       /*|*..*) CLASS='plan gate G0 not an example directory' ;;
       *) init_state "$HROOT/$rel_ex" "$key" "$HROOT" "$RUN/g0.txt" ;;
     esac
-    [ -f "$PLAN/state/$key.vars" ] || printf '%s\n' "$CLASS" "" "" "" "" > "$PLAN/state/$key.vars"
+    [ -f "$PLAN/state/$key.vars" ] || state_put "$key" "$CLASS" "" "" "" ""
     echo "init: $rel_ex: $CLASS"
   done
   exit 0
@@ -1587,7 +1619,7 @@ if [ "$PHASE" = diff-init ]; then
   if [ -f "$PLAN/state/$key-diff.mixed" ]; then
     if mixed_ready "$rel_ex"; then
       M="$(cd "$RUN/mixed" && pwd -P)"; init_state "$M/$rel_ex" "$key-mixed" "$M" "$RUN/g0-mixed.txt"
-    else printf '%s\n' 'plan gate G0 not evaluated' "" "" "" "" > "$PLAN/state/$key-mixed.vars"; fi
+    else state_put "$key-mixed" 'plan gate G0 not evaluated' "" "" "" ""; fi
   fi
   # The diff-plan container mounts a tmpfs on the mixed tree, and its volume is read-only by
   # then: with no directory there it would not start, and the base plan would not run either.
@@ -1620,12 +1652,12 @@ if [ "$PHASE" = diff ]; then
   { cd "$RUN/base/$rel_ex" 2> /dev/null && [ -f "$PLAN/saved/$key-base.planned" ]; } || { echo "plan-diff: not-run base-plan"; exit 0; }
   pd_show "$key-base" || { echo "plan-diff: not-run show"; exit 0; }
   # the versions each side ran with: the lock file its init wrote and the module versions it saved
-  load_state "$key-base" > /dev/null && pd_versions "$key-base"
+  pd_versions "$key-base"
   # an unchanged example's head plan is the plan phase's, whose class the host reads
   { cd "$hd" 2> /dev/null && { [ "$hk" = "$key" ] || [ -f "$PLAN/saved/$hk.planned" ]; }; } || { echo "plan-diff: not-run head-module-plan"; exit 0; }
   pd_show "$hk" || { echo "plan-diff: not-run show"; exit 0; }
   pd_schema "$hk"
-  load_state "$hk" > /dev/null && pd_versions "$hk"
+  pd_versions "$hk"
   pd_compare "$PLAN/out/$key-base-show.json" "$PLAN/out/$hk-show.json" "$PLAN/out/$hk-schema.json" \
     "$PLAN/out/$key-base-versions.txt" "$PLAN/out/$hk-versions.txt"
   [ -z "$PDADDR" ] || echo "plan-diff-json: $PDADDR"

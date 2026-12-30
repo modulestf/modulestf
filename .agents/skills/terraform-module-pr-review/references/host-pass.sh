@@ -677,7 +677,7 @@ def addrs: type == "array" and length <= 1000 and all(.[]; type == "string" and 
 # whose head planned.
 def pdiff($head): type == "object" and keys == ["addresses", "module_calls", "reason", "result"]
   and (if .result == "not-run" then .reason | IN("no-base", "absent-at-base", "base-plan", "head-module-plan", "show", "budget")
-       elif .result == "unknown" then .reason | IN("versions", "errored", "deferred", "marker", "schema", "config", "configured", "block", "compare")
+       elif .result == "unknown" then .reason | IN("versions", "errored", "deferred", "marker", "checks", "schema", "config", "configured", "block", "compare")
        else (.result | IN("equal", "differs")) and .reason == null end)
   and (.addresses | addrs) and (.result == "equal" or .addresses == [])
   and (.module_calls | type == "object" and length <= 1000 and all(keys[]; test("^[A-Za-z0-9_-]{1,64}\\z"))
