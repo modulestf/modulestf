@@ -1,3 +1,12 @@
+## [0.23.1](https://github.com/modulestf/modulestf/compare/v0.23.0...v0.23.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pr-review:** Pin mtf-facts v0.24.1 ([#382](https://github.com/modulestf/modulestf/issues/382)) ([ef43a28](https://github.com/modulestf/modulestf/commit/ef43a28b51817bcf89e2738491e3e88148867e0c))
+
+
+
 # [0.23.0](https://github.com/modulestf/modulestf/compare/v0.22.17...v0.23.0) (2026-12-30)
 
 
