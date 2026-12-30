@@ -840,16 +840,14 @@ TFCFG=/dev/null
 VPT="$(mktemp -d /tmp/vp.XXXXXX)" || { VPT=; die "cannot create a short TMPDIR under /tmp for terraform"; }
 chmod 700 "$VPT" || die "cannot make $VPT private"
 # terraform gets the variables set here and, of the caller's own, those named here alone
-# (verify-pass.md, Environment): PATH, where a version manager keeps terraform and its version,
-# and for each command but validate, which needs no network, the proxy and CA settings. KEEP_PL
-# clears the rest by name, so no value, such as a proxy password, stands in a command line.
+# (verify-pass.md, Environment): PATH, and for each command but validate, which needs no network,
+# the proxy and CA settings. KEEP_PL clears the rest by name, so no value, such as a proxy
+# password, stands in a command line.
 KEEP_PL='
 my %k = map { $_ => $ENV{$_} } grep { defined $ENV{$_} } split / /, shift;
 %ENV = %k; exec @ARGV; exit 127;
 '
-KEEP="PATH TFENV_ROOT TFENV_CONFIG_DIR TFENV_TERRAFORM_VERSION TFENV_AUTO_INSTALL"
-KEEP="$KEEP ASDF_DIR ASDF_DATA_DIR ASDF_CONFIG_FILE ASDF_TOOL_VERSIONS_FILENAME ASDF_TERRAFORM_VERSION"
-KEEP="$KEEP MISE_DATA_DIR MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_TERRAFORM_VERSION"
+KEEP=PATH
 KEEPNET="$KEEP HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy"
 KEEPNET="$KEEPNET SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE GIT_SSL_CAINFO GIT_SSL_CAPATH"
 TFENV=(env
@@ -872,7 +870,7 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
   if [ "$bl" -lt "$tl" ]; then tl=$bl; LIMBUDGET=1; fi
   [ "$tl" -ge 1 ] || tl=1 # alarm 0 would mean no limit at all
   tk=$KEEPNET; [ "$1" != validate ] || tk=$KEEP
-  run_capped "$tl" "$W/out.txt" "$td" perl -e "$KEEP_PL" "$tk" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" terraform "$@"
+  run_capped "$tl" "$W/out.txt" "$td" perl -e "$KEEP_PL" "$tk" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" "$TFBIN" "$@"
 }
 side() { # init validate record line: one JSON object
   jq -cn --argjson init "${1:-null}" --argjson validate "${2:-null}" --arg record "$3" --arg line "$4" \
@@ -904,6 +902,7 @@ verify() { # tree root, module root, example directory: sets SIDEJ, then drops a
 }
 verify_side() { # tree root, module root, example directory: sets SIDEJ to one side object
   INIT=; VALID=; LINE=
+  if [ -z "$TFV" ]; then SIDEJ="$(side 127 "" not-run-environment "$NOTF")"; return; fi # nothing to run
   if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"; return; fi
   # The acquired tree only for an example with no lock file: terraform cannot check a lock
   # file's zip hashes against an unpacked tree, while a download checks them.
@@ -921,8 +920,6 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
   if [ "$INIT" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side "$INIT" "" "$(limited)" "")"; return; fi
   if [ "$INIT" -ne 0 ]; then
     classify "$W/out.txt" "$2"
-    # a terraform that cannot print its version either: the host's setup, never the change
-    [ -n "$TFV" ] || { CLASS=environment; LINE=$NOTF; }
     if [ "$CLASS" = environment ]; then SIDEJ="$(side "$INIT" "" not-run-environment "$LINE")"
     else SIDEJ="$(side "$INIT" "" init-failed "$LINE")"; fi
     return
@@ -968,13 +965,27 @@ base_ready() { # the merge base worktree for a re-run, added once; a fetch or ad
     { rm -rf -- "$BTREE"; BASEFAIL=1; return 1; }
 }
 
-TFV=
-NOTF="terraform on PATH gave no version in the environment of this pass: put the real terraform binary first on PATH, or export the data directory and terraform version variables of your version manager (verify-pass.md, Environment)"
-if command -v terraform > /dev/null 2>&1; then
-  mkdir "$W/empty"
+# The terraform binary itself, found once by tf-resolve.sh, before any code of the head runs: every
+# command after it starts the binary directly, never a version manager's shim.
+TFV=; TFBIN=
+NOTF="no terraform binary found behind the terraform on PATH: set a default version in your version manager, or put the real terraform binary first on PATH (verify-pass.md, Environment)"
+tf_find() { # [version]: sets TFBIN and TFV, with a binary that prints its version in the environment above
+  bl=$(left); [ "$bl" -lt 60 ] || bl=60
+  CAP_QUIET_ERR=1 run_capped "$bl" "$W/found.txt" / bash "$HERE/tf-resolve.sh" "$W/empty" "$@" || return 1
+  TFBIN="$(sed -n 1p "$W/found.txt")"
+  case "$TFBIN" in '' | "$RUN"/* | "$CROOT"/*) TFBIN=; return 1 ;; esac
   CAP_QUIET_ERR=1 tf 30 "$W/empty" version -json
   TFV="$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)"
-  printf '%s\n' "$TFV" | grep -Eqx '[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*' || TFV=
+  printf '%s\n' "$TFV" | grep -Eqx '[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*' || { TFV=; TFBIN=; return 1; }
+}
+if command -v terraform > /dev/null 2>&1; then
+  mkdir "$W/empty"
+  if ! tf_find; then
+    # No default version: the one the clone's root names, read as text, a plain X.Y.Z and installed.
+    v="$({ git -C "$DIR" cat-file blob HEAD:.terraform-version; git -C "$DIR" cat-file blob HEAD:.tool-versions | sed -n 's/^terraform[[:space:]]\{1,\}//p'; } 2> /dev/null |
+      sed 's/[[:space:]]*$//' | grep -Ex '[0-9]{1,4}[.][0-9]{1,4}[.][0-9]{1,4}' | head -n 1)"
+    [ -z "$v" ] || tf_find "$v"
+  fi
   [ -n "$TFV" ] || echo "verify-pass.sh: $NOTF" >&2
   HAVE_TF=1
 else

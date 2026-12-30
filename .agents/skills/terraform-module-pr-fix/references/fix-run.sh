@@ -1458,8 +1458,11 @@ cmd_verify() {
   rm -f "$v/index"
   # Provider code runs as this user; every trust file must come out of the pass unchanged.
   local before; before="$(trust_lines)"
-  # The same no-credential exception as pr-review, with no inherited environment at all.
-  env -i PATH="$PATH" HOME="$RUN/home" TMPDIR="$ROOT" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  # The same no-credential exception as pr-review, with no inherited environment at all. The binary
+  # behind a version manager's shim is found first, while the shim still has the user's environment.
+  local tfb tfp=$PATH
+  mkdir "$v/empty" "$v/tf" && tfb="$(bash "$PRR/tf-resolve.sh" "$v/empty" 2> /dev/null)" && ln -s "$tfb" "$v/tf/terraform" && tfp="$v/tf:$PATH"
+  env -i PATH="$tfp" HOME="$RUN/home" TMPDIR="$ROOT" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     bash "$PRR/verify-pass.sh" run "$vr" --files "$v/files.json" --base "$lb" --out "$v/verify.json" \
     --prefix "$PREFIX" --fix-paths "$v/fix-paths" > "$v/verify.out" 2>&1
   local rc=$?
