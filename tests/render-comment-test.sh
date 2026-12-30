@@ -8,6 +8,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh"
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 # The step text of SKILL.md, Step 10 included: references/workflow.md once it moved there.
 STEPS="$REF/workflow.md"; [ -f "$STEPS" ] || STEPS="$SRC/.agents/skills/terraform-module-pr-review/SKILL.md"
@@ -1114,10 +1115,7 @@ mutate() { # name, perl substitution, case function
   local d="$TMP/mut-$oc/terraform-module-pr-review/references" rr="$TMP/mut-$oc/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$REF/render-comment.sh" "$REF/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
   cp "$RF" "$rr/"
-  perl -0pi -e "$2" "$d/render-comment.sh" "$d/render-comment.jq"
-  if cmp -s "$d/render-comment.sh" "$REF/render-comment.sh" && cmp -s "$d/render-comment.jq" "$REF/render-comment.jq"; then
-    check "self-check: $1 (the mutation changed nothing)" 1; return
-  fi
+  mutate_files "$1" "$2" "$REF" "$d" render-comment.sh render-comment.jq || return
   local keep="$RCU" before="$fails"; RCU="$d/render-comment.sh"
   "$3" > /dev/null 2>&1; local s=$?
   RCU="$keep"; fails="$before"
@@ -1146,10 +1144,7 @@ mutate "the registry read from every table row" 's/\| if \$h == null then \[\] e
 mutate_hp() { # name, perl substitution on host-pass.sh, incremental.jq and render-comment.jq, case function
   local d="$TMP/muthp-$oc/terraform-module-pr-review/references" keep="$HPA" before="$fails"; mkdir -p "$d"
   cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$REF/host-records.jq" "$d/"
-  perl -0pi -e "$2" "$d/host-pass.sh" "$d/incremental.jq" "$d/render-comment.jq"
-  if cmp -s "$d/host-pass.sh" "$REF/host-pass.sh" && cmp -s "$d/incremental.jq" "$REF/incremental.jq" && cmp -s "$d/render-comment.jq" "$REF/render-comment.jq"; then
-    check "self-check: $1 (the mutation changed nothing)" 1; return
-  fi
+  mutate_files "$1" "$2" "$REF" "$d" host-pass.sh incremental.jq render-comment.jq || return
   HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$keep"; fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
@@ -1220,7 +1215,7 @@ mutate "the compat item says its Fix restores compatibility" 's/the Fixes at \{l
 t_compat_one() { render "$TMP/wt-root0.json"; todo | grep -qxF -- '- `compat.type-narrowed`: the Fix at `a.tf:1` is one way to restore compatibility; see Findings.'; }
 mutate "the single compat item says its Fix restores compatibility" 's/(compat-one": "`\{rule_id\}`: the Fix at \{locations\}) is one way to restore compatibility; see Findings\./$1 restores compatibility./' t_compat_one
 t_rule0_mixed() { render "$R0M"; todo | grep -qxF -- '- [ ] `structure.flag-polarity`: apply the Fix at `e.tf:5`.'; }
-mutate "every rule 0 group a compat bullet" 's/\$rule == 0 and compat_item/$rule == 0/' t_rule0_mixed
+mutate "every rule 0 group a compat bullet" 's/(\$rule == 0) and compat_item/$1/' t_rule0_mixed
 t_rev_noitem() { render "$TMP/wt-rev6.json"; [ "$ST" = 0 ] && ! todo | grep -qF 'review.path-missing'; }
 mutate "review groups listed as items" 's/select\(\.rule \| startswith\("review\."\) \| not\)/select(true)/' t_rev_noitem
 t_r4_once() { render "$NONE" "$H2"; [ "$(rule)" = 4 ] && ! todo | grep -qF 'could not run; see'; }
@@ -2124,12 +2119,12 @@ mutate "G0 sent to the runner clause" 's/\{"plan gate G0": "file-gate"/{"plan ga
 mutate "the name allowlist dropped" 's/def allowed: test\("\^\[A-Za-z0-9\._\/-\]\+\$"\);/def allowed: true;/' t_names
 mutate "names not sorted" 's/def name_list: sort \|/def name_list:/' t_names
 mutate "the COMPACT caps dropped" 's/then compact_refusal\(\$in\) else null end/then null else null end/' t_over
-mutate "the STANDARD fallback removed" 's/if \$fit and \$over == null then "COMPACT"/if $fit then "COMPACT"/' t_227
+mutate "the STANDARD fallback removed" 's/(if \$fit) and \$over == null( then "COMPACT")/$1$2/' t_227
 mutate "the fallback line not printed" 's/jq -r \x27\.fallback \/\/ empty[^\n]*\n//' t_over_all
 mutate "the STANDARD caps named only by the schema check" 's/\[ -z "\$over" \] \|\| die/true ||/' t_std_fix
 mutate "the needs decision fix held to 250 in COMPACT" 's/then 600 else 250 end/then 250 else 250 end/' t_nd409
 mutate "the fallback line reworded in the script only" 's/"rendered STANDARD, \\\(\.\)"/"tier STANDARD, \\(.)"/' t_fallback_stated
-mutate "only the first COMPACT offender named" 's/\(\$o \| join\("; "\)\)/$o[0]/' t_over_all
+mutate "only the first COMPACT offender named" 's/\(\$o \| join\("; "\)\)/\$o[0]/' t_over_all
 mutate "the description band not enforced" 's/def band_ok:/def band_ok: true; def band_ok_unused:/' t_band_low
 mutate "the module root item dropped under rule 0" 's/def compat_item: [^\n]*/def compat_item: (.rule | startswith("compat."));/' t_root_rule0_item
 mutate "the module root item dropped" 's/elif all\(\.items\[\]; \.file == "\."\)/elif false/' t_root_one_item
@@ -2603,8 +2598,10 @@ na() { # render args: the script under test, beside a host-records.jq that takes
   local keep="$RCU" d="$TMP/na-$oc/terraform-module-pr-review/references" rr="$TMP/na-$oc/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$RF" "$rr/"
   cp "$(dirname "$RCU")/render-comment.sh" "$(dirname "$RCU")/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
-  perl -0pi -e 's/\n[^\n]*\n  and \(\.signals\.mergeability != "not-applicable" or \.state\.state == "closed"\)//;
-    s/\(\.mergeability \| IN\(("pass", "fail", "unknown")\)\)/(.mergeability | IN($1, "not-applicable"))/' "$d/host-records.jq"
+  mutate_files "host accepts not-applicable on open pull requests" '
+    s/\n[^\n]*\n  and \(\.signals\.mergeability != "not-applicable" or \.state\.state == "closed"\)//;
+    s/\(\.mergeability \| IN\(("pass", "fail", "unknown")\)\)/(.mergeability | IN($1, "not-applicable"))/' \
+    "$REF" "$d" host-records.jq || exit 1
   RCU="$d/render-comment.sh"; render "$@"; RCU="$keep"
 }
 CLAMP='Comment only: this verdict describes a pull request that is no longer open.'
@@ -3588,8 +3585,7 @@ t_acc_pm() { t_pm_unknown > /dev/null 2>&1 && acc; }
 t_acc_jl() { t_jobless > /dev/null 2>&1 && acc; }
 acc_mutate() { # name, perl substitution on incremental.jq, case function that holds -> caught when it fails
   local d="$TMP/hp-mut-$oc"; mkdir -p "$d"; cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$d/"
-  perl -0pi -e "$2" "$d/incremental.jq"
-  if cmp -s "$d/incremental.jq" "$REF/incremental.jq"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
+  mutate_files "$1" "$2" "$REF" "$d" incremental.jq || return
   HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$REF/host-pass.sh"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }

@@ -46,9 +46,14 @@ gate_holds() { # script: 0 when it fails with the variable set and skips with it
   [ "$s" = 0 ] && [[ "$out" == skip* ]]
 }
 check "no mtf-facts: the suite fails under MTF_FACTS_REQUIRED=1 and skips without it" "$(gate_holds "$0"; echo $?)"
-sed 's/MTF_FACTS_REQUIRED:-}" = 1 \]/MTF_FACTS_REQUIRED:-}" = 9 ]/' "$0" > "$TMP/gate-mut.sh"
-check "the mutation that never fails a missing binary under MTF_FACTS_REQUIRED=1 is caught" \
-  "$( ! cmp -s "$0" "$TMP/gate-mut.sh" && ! gate_holds "$TMP/gate-mut.sh"; echo $?)"
+. "$SRC/tests/helpers/mutations.sh"
+gate_mut="$TMP/${0##*/}"
+cp "$0" "$gate_mut"
+if mutate_files "missing facts gate" 's/MTF_FACTS_REQUIRED:-}" = 1 \]/MTF_FACTS_REQUIRED:-}" = 9 ]/' \
+    "$SRC/tests" "$TMP" "${gate_mut##*/}"; then
+  check "the mutation that never fails a missing binary under MTF_FACTS_REQUIRED=1 is caught" \
+    "$( ! gate_holds "$gate_mut"; echo $?)"
+fi
 
 # --- The synthetic module: a root module, one submodule, a wrapper, six examples that plan and
 # three that a G3 hit (a data source outside the gate list) keeps from planning.
@@ -893,7 +898,9 @@ t_h_nowit() { h_reset; ADDRJQ='.module_calls = {}'; h_why no-witness; }
 t_h_nowit; check "refused-host: no planned example witnesses the change: no-witness" $?
 
 # The facts engine: missing, too old, failing, or inside the run directory, no .tf change is allowed.
-NOFACTS="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$(dirname "$MF")" | paste -sd: -)"
+NOFACTS="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r dir; do
+  [ -x "$dir/mtf-facts" ] || printf '%s\n' "$dir"
+done | paste -sd: -)"
 mkdir -p "$TMP/bin-old" "$TMP/bin-fail"
 { printf '#!/bin/bash\n# an mtf-facts that runs changes but does not list it\n'
   printf 'if [ "$1" = version ]; then echo %s; exit 0; fi\n' "'{\"schema_version\": 1, \"version\": \"v9.9.9\", \"features\": [\"cmd:affected\"], \"reports\": {\"changes\": 1}}'"
@@ -1058,10 +1065,7 @@ check "safe_address refuses a malformed data address, a key and a quote" \
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
 mutate() { # name, perl substitution, case function
   local d="$TMP/mut-$RANDOM"; mkdir -p "$d"; cp "$REF/skip-coverage.sh" "$REF/skip-coverage.jq" "$REF/plan-pass.sh" "$REF/facts-resolve.sh" "$d/"
-  perl -0pi -e "$2" "$d/skip-coverage.sh" "$d/skip-coverage.jq"
-  if cmp -s "$d/skip-coverage.sh" "$REF/skip-coverage.sh" && cmp -s "$d/skip-coverage.jq" "$REF/skip-coverage.jq"; then
-    check "self-check: $1 (the mutation changed nothing)" 1; return
-  fi
+  mutate_files "$1" "$2" "$REF" "$d" skip-coverage.sh skip-coverage.jq || return
   local keep="$SC" before="$fails"; SC="$d/skip-coverage.sh"
   "$3" > /dev/null 2>&1; local s=$?
   SC="$keep"; fails="$before"
@@ -1143,14 +1147,14 @@ mutate "the base denied set not compared" 's/ or \$x\.blk\.base_denied != \$x\.b
 t_h_link() { h_reset; HEX=examples/hl/h1; h_why denial-unproven; }
 t_h_link; check "refused-host: an example directory reached through a link gives no data source types: denial-unproven" $?
 mutate "refused-host never a design skip" 's/ \/\/ \(\{"environment \(refused-host\)": "refused-host"\}\[\.\] \/\/ null\)//' t_h
-mutate "refused-host taken in laptop mode" 's/if \(\$rs\[0\] \| type == "string" and design_kind != null\) then/if ($rs[0] | type == "string" and design_kind_runner != null) then/' t_h_laptop
+mutate "refused-host taken in laptop mode" 's/and design_kind != null/and design_kind_runner != null/' t_h_laptop
 mutate "the refused host list not anchored at its end" 's/:443\\\\z"\);/:443");/' t_h_port
 mutate "a refused host with no region part" 's/\[a-z\]\{2,4\}\(-\[a-z\]\+\)\{1,2\}-\[0-9\]\{1,2\}/[a-z.]+/' t_h_noregion
 mutate "the refused hosts not matched to the example's data sources" 's/\n       or any\(\$x\.blk\.refused\[0\] \| refused_set \| \.\[\]; \. as \$h \| any\(\$x\.types\[\]; \. as \$t \| \$h \| host_reads\(\$t\)\) \| not\)\)/)/' t_h_ecr
-mutate "the refused evidence not required" 's/\(\(\$x\.blk\.refused \| length\) != 1 or /((/' t_h_two
+mutate "a second refused line ignored" 's/\(\(\$x\.blk\.refused \| length\) != 1 or /(/' t_h_two
 mutate "validate not required" 's/     elif \$k == "refused-host" and \$x\.blk\.validate != \["passed"\] then "not-validated"\n//' t_h_novalid
 mutate "the merge base refusal not compared" 's/ or \$x\.blk\.base_refused != \$x\.blk\.refused//' t_h_basehosts
-mutate "the merge base class of a refused-host skip not compared" 's/\$k == "refused-host" and \(\$x\.blk\.base != \["environment \(refused-host\)"\] or /\$k == "refused-host" and ((/' t_h_baseplanned
+mutate "the merge base class of a refused-host skip not compared" 's/\$x\.blk\.base != \["environment \(refused-host\)"\] or //' t_h_baseplanned
 
 # --- Recorded exceptions (skip-coverage.md, Recorded exceptions): a runner-mode record, its
 # blocks under the host's own lines, examples/r1 an exception for a role in another account, the
@@ -1200,7 +1204,11 @@ t_runner_class() { fresh; reset_knobs; plain_change; run_runner "plan gate G3" "
 t_runner_class; check "runner mode: a plan line of another class: plan-record-unusable" $?
 t_runner_gate() { fresh; reset_knobs; plain_change; run_runner "plan gate G3" && [ "$(why examples/r1)" = wrong-gate-class ]; }
 t_runner_gate; check "runner mode: a gate skip is never covered in runner mode" $?
-t_runner_base_mode() { fresh; reset_knobs; plain_change; run_runner "$ROLE" "$ROLE" laptop && [ "$(why examples/r1)" = base-record-missing ]; }
+t_runner_base_mode() {
+  # Change only the header so the base hits still match the head hits.
+  fresh; reset_knobs; plain_change; BGEDIT='s/\A(skip-gates 1 [0-9a-f]+) runner\n/$1\n/'
+  run_runner "$ROLE" && [ "$(why examples/r1)" = base-record-missing ]
+}
 t_runner_base_mode; check "runner mode: a base record of laptop mode: base-record-missing" $?
 t_runner_check_mode() { fresh; reset_knobs; plain_change; run_runner "$ROLE" "$ROLE" runner laptop && [ "$(why examples/r1)" = wrong-gate-class ]; }
 t_runner_check_mode; check "runner mode: an exception checked in laptop mode: wrong-gate-class" $?
@@ -1215,7 +1223,7 @@ t_runner_witness; check "runner mode: no planned example witnesses the change: n
 t_runner_bad_mode() { "$SH" "$SC" check "$RUN" --mode cloud > /dev/null 2>&1; [ $? = 2 ]; }
 t_runner_bad_mode; check "runner mode: a mode outside laptop and runner is a usage error" $?
 mutate "runner gates read in laptop mode" 's/gates "\$f" "\$MODE" clone/gates "\$f" laptop clone/' t_runner_covered
-mutate "the runner header not checked" 's/gate_record_h\("skip-gates 1 " \+ \$sha \+ " runner"\)/gate_record_h("skip-gates 1 " + $sha)/' t_runner_base_mode
+mutate "the runner header not checked" 's/(def gate_record_runner\(\$sha\): [^;]+);/$1 \/\/ gate_record(\$sha);/' t_runner_base_mode
 mutate "the exception kind not checked" 's/ or any\(\$xh\[\]; startswith\("hit X" \+ \$k \+ " "\) \| not\)//' t_runner_kind
 mutate "the runner plan line not checked" 's/ or \$blk\.plan != \$rs\[0\]//' t_runner_class
 t_runner_gate_hit() { # a gate hit beside the exception at head and base: the record's class is forged

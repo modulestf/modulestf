@@ -9,6 +9,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh"
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/depth-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
 [ -z "${KEEP:-}" ] || echo "kept: $TMP" >&2
@@ -330,12 +331,25 @@ t_lazy() {
 t_lazy; check "a missing base on a partial clone: no lazy fetch" $?
 
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
+guard="$TMP/mutation-guard"
+mkdir -p "$guard/original" "$guard/copy"
+printf 'true\n' > "$guard/original/sample.sh"
+printf 'def sample: true;\n' > "$guard/original/sample.jq"
+guard_refuses() { # description, expected diagnostic, mutation, file
+  local msg status
+  cp "$guard/original/$4" "$guard/copy/$4"
+  msg="$(mutate_files "$1" "$3" "$guard/original" "$guard/copy" "$4" 2>&1)"; status=$?
+  check "mutation guard: $1" "$([ "$status" = 1 ] && [[ "$msg" == *"($2)"* ]]; echo $?)"
+}
+guard_refuses "unchanged" "unchanged mutant" 's/absent/false/' sample.sh
+guard_refuses "empty" "empty mutant: sample.sh" 's/.*//s' sample.sh
+guard_refuses "invalid Bash" "mutant does not parse: sample.sh" 's/true/if/' sample.sh
+guard_refuses "invalid jq" "mutant does not parse: sample.jq" 's/true//' sample.jq
+guard_refuses "invalid Perl" "mutation command failed" 's/[' sample.sh
+
 mutate() { # name, perl substitution, case function
   local d="$TMP/mut-$oc"; oc=$((oc + 1)); mkdir -p "$d"; cp "$REF/depth.sh" "$REF/render-comment.jq" "$REF/facts-resolve.sh" "$d/"
-  perl -0pi -e "$2" "$d/depth.sh" "$d/render-comment.jq"
-  if cmp -s "$d/depth.sh" "$REF/depth.sh" && cmp -s "$d/render-comment.jq" "$REF/render-comment.jq"; then
-    check "self-check: $1 (the mutation changed nothing)" 1; return
-  fi
+  mutate_files "$1" "$2" "$REF" "$d" depth.sh render-comment.jq || return
   local keep="$DS" before="$fails"; DS="$d/depth.sh"
   "$3" > /dev/null 2>&1; local s=$?
   DS="$keep"; fails="$before"
@@ -356,7 +370,7 @@ mutate "a refused version report run anyway" 's/case "\$FACTS_STATE" in ok \| ol
 mutate "an old binary with no version report refused" 's/ok \| old\) facts=/ok) facts=/' t_vold
 mutate "the output cap dropped" 's/facts_run "\$deadline" "\$CAP"/facts_run "\$deadline" 999999999/' t_cap
 mutate "standard error of the report kept in its output" 's/FACTS_RUN_NOERR=1 //' t_bind
-mutate "a missing classifier not raised" 's/\|\| raise="\$\(jq -c .\. \+ \["deep-classifier-unavailable"\]. <<< "\$raise"\)"\n//' t_noclass
+mutate "a missing classifier not raised" 's/\|\| raise="\$\(jq -c .\. \+ \["deep-classifier-unavailable"\]. <<< "\$raise"\)"/|| :/' t_noclass
 mutate "an empty affected output accepted" 's/ and \. != \{\}//' t_affempty
 mutate "a failed git diff hashed" 's/> "\$f" 2> \/dev\/null && h=/> "\$f" 2> \/dev\/null; h=/' t_brokendiff
 mutate "a schema_version in the report refused" 's/if \$bound then keys else keys - \["schema_version"\] end/keys/' t_sv1
