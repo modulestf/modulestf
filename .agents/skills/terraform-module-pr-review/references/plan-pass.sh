@@ -1011,9 +1011,11 @@ def nokey: gsub("\\[(\"([^\"\\\\]|\\\\.)*\"|[0-9]+)\\]"; "");
 def rc: [.resource_changes[] | select(type == "object" and (.address | type == "string"))];
 def part: .change | {actions, after, after_unknown, after_sensitive, replace_paths};
 # The data sources a plan read, which are in its prior state and in no change: address to values.
+# Not one of type external: it runs a program, whose answer can hold the directory and the time
+# of its own run, and the two plans run in two directories at two times.
 def mods: ., (.child_modules[]? | mods);
 def ds: [.prior_state.values.root_module | objects | mods | .resources[]?
-    | select(type == "object" and .mode == "data" and (.address | type) == "string")
+    | select(type == "object" and .mode == "data" and .type != "external" and (.address | type) == "string")
     | {key: .address, value: {values, sensitive_values}}] | from_entries;
 def marker: . == null or . == false or type == "object";
 def has_true: [.. | select(. == true)] != [];
@@ -1125,19 +1127,28 @@ pd_schema() {
     terraform providers schema -json -no-color || : > "$PLAN/out/$1-schema.json"
 }
 # pd_versions <key>: what the plan of the working directory ran with, into
-# out/<key>-versions.txt: each provider of its lock file with the version selected, and the
-# registry module versions its init resolved (VERSIONS). No file when the lock file is no regular
-# file, names no provider or names one with no version.
+# out/<key>-versions.txt: the provider selections terraform itself reads from the lock file there
+# (terraform version -json, with no credentials and no network), and the module versions its
+# init resolved (VERSIONS). No file when the lock file is no regular file, terraform reports no
+# selection or one that is no plain version, or a registry module has no resolved version.
+# shellcheck disable=SC2016 # a jq program
+PDVER_JQ='
+def ver: type == "string" and test("^[0-9][0-9A-Za-z.+-]*$");
+(.provider_selections | if type == "object" and length > 0 and all(.[]; ver) then to_entries else error("selections") end) as $p
+| [$m | split(";")[] | select(. != "") | split(" ")
+   # a source on GitHub has no version to resolve, and the pass writes "-" for it
+   | if length == 3 and ((.[2] | ver) or (.[2] == "-" and (.[1] | startswith("git")))) then . else error("module") end] as $ms
+| ($p[] | "provider \(.key) \(.value)"), ($ms[] | "module \(join(" "))")
+'
 pd_versions() {
   rm -f "$PLAN/out/$1-versions.txt"
   [ -f .terraform.lock.hcl ] && [ ! -L .terraform.lock.hcl ] || return 0
-  LC_ALL=C awk '
-    /^provider[ \t]/ { if (open) bad = 1; open = 1; n++; p = $2 }
-    open && $1 == "version" && $2 == "=" && $3 ~ /^"[0-9A-Za-z.+-]+"$/ && NF == 3 { print "provider", p, $3; open = 0 }
-    END { exit (bad || open || n == 0) }' .terraform.lock.hcl > "$PLAN/out/$1-versions.tmp" 2> /dev/null &&
-    printf 'modules %s\n' "$VERSIONS" >> "$PLAN/out/$1-versions.tmp" &&
-    LC_ALL=C sort "$PLAN/out/$1-versions.tmp" > "$PLAN/out/$1-versions.txt"
-  rm -f "$PLAN/out/$1-versions.tmp"
+  AK=; SK=; ST=; set_env "$1"
+  CAP_BYTES=1048576 CAP_QUIET_ERR=1 run_capped "$(left 60)" "$PLAN/out/$1-tfversion.json" "${TFENV[@]}" \
+    terraform version -json || return 0
+  pdv="$(jq -r --arg m "$VERSIONS" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" 2> /dev/null)" && [ -n "$pdv" ] &&
+    printf '%s\n' "$pdv" | LC_ALL=C sort > "$PLAN/out/$1-versions.txt"
+  return 0
 }
 # pd_compare <base show> <head module show> <schema> <base versions> <head module versions>:
 # prints the plan-diff line and, for equal,

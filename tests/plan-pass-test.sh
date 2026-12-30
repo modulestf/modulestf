@@ -1503,6 +1503,9 @@ init) v=6.0.0; [ ! -f "$TMP/pd/lockver-\$w" ] || v="\$(cat "$TMP/pd/lockver-\$w"
 plan) [ -n "\$AWS_ACCESS_KEY_ID" ] || { echo "Error: no valid credential sources"; exit 1; }
   for a; do case "\$a" in -out=*) echo saved > "\${a#-out=}" ;; esac; done
   echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
+version) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "version with credentials" >> "$TMP/pd.log"
+  v="\$(sed -n 's/^  version = "\\(.*\\)"\$/\\1/p' .terraform.lock.hcl 2> /dev/null | head -n 1)"
+  if [ -n "\$v" ]; then printf '{"provider_selections":{"registry.terraform.io/hashicorp/aws":"%s"}}\n' "\$v"; else echo '{"provider_selections":{}}'; fi ;;
 providers) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "schema with credentials" >> "$TMP/pd.log"
   cat "$TMP/pd/schema.json" ;;
 show) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "show with credentials" >> "$TMP/pd.log"
@@ -1551,6 +1554,7 @@ for sh in bash zsh; do
   check "$sh: plan diff: every head plans before any plan diff" \
     "$(awk '/ plan$/ { if ($1 == "head") { if (seen) bad = 1 } else seen = 1 } END { exit bad }' "$TMP/pd.log"; echo $?)"
   check "$sh: plan diff: the schema is read with no credentials" "$(grep -q 'schema with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
+  check "$sh: plan diff: the versions are read with no credentials" "$(grep -q 'version with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
   check "$sh: plan diff: shows run with no credentials" "$(grep -q 'show with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
   check "$sh: plan diff: the head's class and summary stay" "$(has "$out" 'plan summary: 3 examples, 3 planned, 0 exceptions, 0 other')"
   check "$sh: plan diff: no untracked lock file is left in the clone, the base or the mixed worktree" \
@@ -1751,6 +1755,22 @@ pdds "a data source in a child module whose value differs differs" '.prior_state
 pdds "a data source only one side read differs" 'del(.prior_state.values.root_module.resources[0])' 'differs data.aws_x.doc'
 pdds "a data source whose sensitive marks differ differs" '.prior_state.values.root_module.resources[0].sensitive_values = {json: true}' 'differs data.aws_x.doc'
 pdds "no prior state at one side differs" 'del(.prior_state)' 'differs data.aws_x.doc module.m.data.aws_x.in'
+PDEXT='.prior_state.values.root_module.resources += [{address: "data.external.prep[0]", mode: "data", type: "external", name: "prep", values: {result: {cwd: "/a", time: "1"}}, sensitive_values: {}}]'
+check "PDIFF_JQ: an external data source whose answer differs, as its directory and time do, is equal" \
+  "$(jq -c ".prior_state = $PDDS | $PDEXT" "$TMP/pdq-a.json" > "$TMP/pdq-ea.json"
+     jq -c '.prior_state.values.root_module.resources[1].values.result = {cwd: "/b", time: "2"}' "$TMP/pdq-ea.json" > "$TMP/pdq-eb.json"
+     [ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-eb.json")" = equal ]; echo $?)"
+check "PDIFF_JQ: an external data source only one side read is equal" "$([ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-da.json")" = equal ]; echo $?)"
+check "PDIFF_JQ: a resource that reads the external data source still differs" \
+  "$(jq -c '.resource_changes[0].change.after.name = "from-b"' "$TMP/pdq-eb.json" > "$TMP/pdq-ec.json"; [ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-ec.json")" = 'differs aws_x.this' ]; echo $?)"
+check "PDIFF_JQ: another data source beside the external one still differs" \
+  "$(jq -c '.prior_state.values.root_module.resources[0].values.json = "b"' "$TMP/pdq-eb.json" > "$TMP/pdq-ec.json"; [ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-ec.json")" = 'differs data.aws_x.doc' ]; echo $?)"
+check "PDIFF_JQ: a data source of another type named external differs" \
+  "$(jq -c '.prior_state.values.root_module.resources[1].type = "aws_x"' "$TMP/pdq-ea.json" > "$TMP/pdq-ec.json"
+     jq -c '.prior_state.values.root_module.resources[1].type = "aws_x"' "$TMP/pdq-eb.json" > "$TMP/pdq-ed.json"
+     [ "$(pdq "$TMP/pdq-ec.json" "$TMP/pdq-ed.json")" = 'differs data.external.prep' ]; echo $?)"
+check "PDIFF_JQ: the mutation that compares external data sources is caught" \
+  "$(m="$(printf '%s\n' "$PDJ" | perl -0pe 's/ and \.type != "external"//')"; [ "$m" != "$PDJ" ] && [ "$(PDQ="$m" pdq "$TMP/pdq-ea.json" "$TMP/pdq-eb.json")" = 'differs data.external.prep' ]; echo $?)"
 pdds "a managed resource of the prior state is no data source" '.prior_state.values.root_module.child_modules[0].resources[1].values.name = "new"' equal
 check "PDIFF_JQ: a prior state of another shape is no result" \
   "$(jq -c '.prior_state = "x"' "$TMP/pdq-a.json" > "$TMP/pdq-db.json"; [ "$(pdq "$TMP/pdq-a.json" "$TMP/pdq-db.json")" = "" ]; echo $?)"
@@ -1862,8 +1882,8 @@ check "pd_compare: the mutation that takes any reason is caught" \
   "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && [ "$(pdcmp "$TMP/pp-cmp.sh" "$PDBOGUS" "$TMP/pdq-a.json")" = 'plan-diff: unknown account-123' ]; echo $?)"
 
 # The versions of the two sides (plan-pass.md, Plan diff): pd_compare compares nothing when they
-# differ or one cannot be read, and pd_versions, taken from the script, writes them from a lock
-# file and the module versions of the init.
+# differ or one cannot be read, and pd_versions, taken from the script, writes them from terraform's
+# own reading of the lock file and the module versions of the init.
 sed 's/6\.0\.0/6.1.0/' "$TMP/pdv-a.txt" > "$TMP/pdv-b.txt"; : > "$TMP/pdv-empty.txt"
 check "pd_compare: another provider version is unknown versions" \
   "$([ "$(pdcmp "$PP" "" "$TMP/pdq-a.json" "$TMP/pdv-a.txt" "$TMP/pdv-b.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
@@ -1886,41 +1906,95 @@ for m in 's/  \{ \[ -s "\$4" \] && \[ -s "\$5" \] && cmp -s "\$4" "\$5"; \} \|\|
     "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && { [ "$(pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-vd.json" "$TMP/pdv-a.txt" "$TMP/pdv-b.txt")" = 'plan-diff: differs aws_x.this' ] ||
       [ "$(pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-vd.json" "$TMP/pdv-empty.txt" "$TMP/pdv-empty.txt")" = 'plan-diff: differs aws_x.this' ]; }; echo $?)"
 done
-pdver() { # script, lock file content or "" for none, module versions -> the versions file, or "none"
-  local d="$TMP/pdver"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/ex"
-  [ -z "$2" ] || printf '%b' "$2" > "$d/ex/.terraform.lock.hcl"
-  [ -z "${PDVER_LINK:-}" ] || { mv "$d/ex/.terraform.lock.hcl" "$d/real.hcl"; ln -s ../real.hcl "$d/ex/.terraform.lock.hcl"; }
-  { sed -n '/^pd_versions() {/,/^}$/p' "$1"; printf 'PLAN=%q; VERSIONS=%q; cd %q && pd_versions k\n' "$d/plan" "$3" "$d/ex"; } > "$d/run.sh"
-  bash "$d/run.sh" 2> /dev/null
+PDSEL='{"terraform_version":"1.17.0","provider_selections":{"registry.terraform.io/hashicorp/random":"3.9.1","registry.terraform.io/hashicorp/aws":"6.75.0"}}'
+PDMOD='vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0;'
+pdver() { # script, what terraform version -json prints ("fail": it fails), module versions -> the versions file, or "none"
+  local d="$TMP/pdver"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/ex" "$d/bin"
+  case "${PDVER_LOCK:-file}" in
+    file) echo '# lock' > "$d/ex/.terraform.lock.hcl" ;;
+    link) echo '# lock' > "$d/real.hcl"; ln -s ../real.hcl "$d/ex/.terraform.lock.hcl" ;;
+  esac
+  printf '%s' "$2" > "$d/sel.json"
+  printf '#!/bin/sh\n[ "$1 $2" = "version -json" ] || exit 9\n[ "$(cat %q)" != fail ] || exit 1\ncat %q\nexit %s\n' "$d/sel.json" "$d/sel.json" "${PDVER_FAILS:-0}" > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
+  { sed -n "/^PDVER_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_versions() {/,/^}$/p' "$1"
+    echo 'set_env() { TFENV=(env); }; left() { echo "$1"; }; run_capped() { local o=$2; shift 2; "$@" > "$o"; }'
+    printf 'PLAN=%q; VERSIONS=%q; PATH=%q:$PATH; cd %q && pd_versions k\n' "$d/plan" "$3" "$d/bin" "$d/ex"; } > "$d/run.sh"
+  "${PDVER_SH:-bash}" "$d/run.sh" 2> /dev/null
   if [ -e "$d/plan/out/k-versions.txt" ]; then cat "$d/plan/out/k-versions.txt"; else echo none; fi
 }
-PDLOCK='# This file is maintained automatically by "terraform init".\n\nprovider "registry.terraform.io/hashicorp/random" {\n  version = "3.9.1"\n  hashes = [\n    "h1:a",\n  ]\n}\n\nprovider "registry.terraform.io/hashicorp/aws" {\n  version     = "6.75.0"\n  constraints = ">= 6.28.0"\n  hashes = [\n    "h1:b",\n  ]\n}\n'
-check "pd_versions: each provider of the lock file with its version, sorted, and the module versions" \
-  "$([ "$(pdver "$PP" "$PDLOCK" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0;')" = "$(printf 'modules vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0;\nprovider "registry.terraform.io/hashicorp/aws" "6.75.0"\nprovider "registry.terraform.io/hashicorp/random" "3.9.1"')" ]; echo $?)"
-check "pd_versions: a constraint that differs changes nothing" \
-  "$([ "$(pdver "$PP" "$PDLOCK" '')" = "$(pdver "$PP" "$(printf '%s' "$PDLOCK" | sed 's/>= 6\.28\.0/>= 6.46/')" '')" ]; echo $?)"
+for sh in bash zsh; do
+  command -v "$sh" > /dev/null 2>&1 || continue
+  check "$sh: pd_versions: terraform's provider selections and the module versions, sorted" \
+    "$([ "$(PDVER_SH=$sh pdver "$PP" "$PDSEL" "$PDMOD")" = "$(printf 'module vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0\nprovider registry.terraform.io/hashicorp/aws 6.75.0\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
+  check "$sh: pd_versions: no selection is no versions" "$([ "$(PDVER_SH=$sh pdver "$PP" '{"provider_selections":{}}' "$PDMOD")" = none ]; echo $?)"
+done
+pdsel() { printf '%s' "$PDSEL" | jq -c "$1"; }
+check "pd_versions: a second provider the head selects differs from one alone" \
+  "$([ "$(pdver "$PP" "$PDSEL" '')" != "$(pdver "$PP" "$(pdsel 'del(.provider_selections["registry.terraform.io/hashicorp/random"])')" '')" ]; echo $?)"
 check "pd_versions: another provider version differs" \
-  "$([ "$(pdver "$PP" "$PDLOCK" '')" != "$(pdver "$PP" "$(printf '%s' "$PDLOCK" | sed 's/6\.75\.0/6.74.0/')" '')" ]; echo $?)"
-check "pd_versions: another registry module version differs" "$([ "$(pdver "$PP" "$PDLOCK" 'vpc x 6.9.0;')" != "$(pdver "$PP" "$PDLOCK" 'vpc x 6.8.0;')" ]; echo $?)"
-check "pd_versions: no lock file is no versions" "$([ "$(pdver "$PP" '' '')" = none ]; echo $?)"
-check "pd_versions: a lock file that is a link is no versions" "$([ "$(PDVER_LINK=1 pdver "$PP" "$PDLOCK" '')" = none ]; echo $?)"
-check "pd_versions: a lock file that names no provider is no versions" "$([ "$(pdver "$PP" '# empty\n' '')" = none ]; echo $?)"
-check "pd_versions: a provider with no version is no versions" \
-  "$([ "$(pdver "$PP" "$(printf '%s' "$PDLOCK" | sed 's/  version     = "6\.75\.0"\\n//')" '')" = none ]; echo $?)"
-check "pd_versions: a first provider with no version is no versions" \
-  "$([ "$(pdver "$PP" "$(printf '%s' "$PDLOCK" | sed 's/  version = "3\.9\.1"\\n//')" '')" = none ]; echo $?)"
-check "pd_versions: a version that is no plain token is no versions" \
-  "$([ "$(pdver "$PP" "$(printf '%s' "$PDLOCK" | sed 's/"3\.9\.1"/"3.9.1" # x/')" '')" = none ]; echo $?)"
-pdvmut() { # name, perl substitution, lock content, module versions, link or ""
+  "$([ "$(pdver "$PP" "$PDSEL" '')" != "$(pdver "$PP" "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "6.74.0"')" '')" ]; echo $?)"
+check "pd_versions: another registry module version differs" "$([ "$(pdver "$PP" "$PDSEL" 'vpc x 6.9.0;')" != "$(pdver "$PP" "$PDSEL" 'vpc x 6.8.0;')" ]; echo $?)"
+check "pd_versions: no module is versions of the providers alone" \
+  "$([ "$(pdver "$PP" "$PDSEL" '' | grep -c '^provider ')" = 2 ] && [ "$(pdver "$PP" "$PDSEL" '' | grep -c '^module ')" = 0 ]; echo $?)"
+check "pd_versions: a module on GitHub, which has no version, is kept" \
+  "$([ "$(pdver "$PP" "$PDSEL" 'm git::https://github.com/o/r -;' | grep -c '^module m git::https://github.com/o/r -$')" = 1 ]; echo $?)"
+pdvnone() { # name, terraform's answer, module versions, lock kind or ""
+  check "pd_versions: $1 is no versions" "$([ "$(PDVER_LOCK=${4-} pdver "$PP" "$2" "$3")" = none ]; echo $?)"
+}
+pdvnone "no lock file" "$PDSEL" '' none
+pdvnone "a lock file that is a link" "$PDSEL" '' link
+pdvnone "a terraform that fails" fail ''
+pdvnone "an answer that is no JSON" '{"provider_selections":' ''
+pdvnone "an answer with no selections" '{"terraform_version":"1.17.0"}' ''
+pdvnone "selections that are no object" "$(pdsel '.provider_selections = ["6.75.0"]')" ''
+pdvnone "a selection that is no version" "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "latest"')" ''
+pdvnone "a selection that is null" "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = null')" ''
+pdvnone "a registry module with no resolved version" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws ;'
+pdvnone "a registry module with a null version" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws null;'
+pdvnone "a registry module marked as one on GitHub" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws -;'
+pdvnone "a module entry of two fields" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws;'
+check "pd_versions: a registry module with no version on one side and null on the other never compare" \
+  "$([ "$(pdver "$PP" "$PDSEL" 'vpc x ;')" = none ] && [ "$(pdver "$PP" "$PDSEL" 'vpc x null;')" = none ]; echo $?)"
+pdvmut() { # name, perl substitution, terraform's answer, module versions, lock kind or ""
   perl -0pe "$2" "$PP" > "$TMP/pp-ver.sh"
   check "pd_versions: the mutation $1 is caught" \
-    "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_LINK=$5 pdver "$TMP/pp-ver.sh" "$3" "$4")" != "$(PDVER_LINK=$5 pdver "$PP" "$3" "$4")" ]; echo $?)"
+    "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_LOCK=$5 pdver "$TMP/pp-ver.sh" "$3" "$4")" != "$(PDVER_LOCK=$5 pdver "$PP" "$3" "$4")" ]; echo $?)"
 }
-pdvmut "that takes a linked lock file" 's/ && \[ ! -L \.terraform\.lock\.hcl \] \|\| return 0/ || return 0/' "$PDLOCK" '' 1
-pdvmut "without the module versions" 's/    printf .modules %s\\n. "\$VERSIONS" >> "\$PLAN\/out\/\$1-versions\.tmp" &&\n//' "$PDLOCK" 'vpc x 6.9.0;' ''
-pdvmut "that takes a provider with no version" 's/END \{ exit \(bad \|\| open \|\| n == 0\) \}/END { exit (n == 0) }/' "$(printf '%s' "$PDLOCK" | sed 's/  version     = "6\.75\.0"\\n//')" '' ''
-pdvmut "that takes a lock file with no provider" 's/END \{ exit \(bad \|\| open \|\| n == 0\) \}/END { exit (bad || open) }/' '# empty\n' '' ''
-pdvmut "that takes any version text" 's/ && \$3 ~ \/\^"\[0-9A-Za-z\.\+-\]\+"\$\/ && NF == 3//' "$(printf '%s' "$PDLOCK" | sed 's/"3\.9\.1"/"3.9.1" # x/')" '' ''
+pdvmut "that takes a linked lock file" 's/ && \[ ! -L \.terraform\.lock\.hcl \] \|\| return 0/ || return 0/' "$PDSEL" '' link
+pdvmut "that takes no selection" 's/ and length > 0 and all\(\.\[\]; ver\)/ and all(.[]; ver)/' '{"provider_selections":{}}' "$PDMOD" ''
+pdvmut "that takes any selection text" 's/ and length > 0 and all\(\.\[\]; ver\)/ and length > 0/' "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "latest"')" '' ''
+pdvmut "that keeps the first selection alone" 's/then to_entries else error\("selections"\)/then to_entries[:1] else error("selections")/' "$PDSEL" '' ''
+pdvmut "without the module versions" 's/, \(\$ms\[\] \| "module \\\(join\(" "\)\)"\)//' "$PDSEL" "$PDMOD" ''
+pdvmut "that takes a registry module with no version" 's/if length == 3 and \(\(\.\[2\] \| ver\) or /if length == 3 and (true or /' "$PDSEL" 'vpc x ;' ''
+pdvmut "that takes a registry module marked as one on GitHub" 's/ and \(\.\[1\] \| startswith\("git"\)\)//' "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws -;' ''
+printf '%s' "$PDSEL" > "$TMP/pdsel-fail.json"
+PDVER_FAILS=1 pdvnone "a terraform that prints selections and fails" "$PDSEL" ''
+perl -0pe 's/    terraform version -json \|\| return 0\n/    terraform version -json\n/' "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that takes a terraform that fails is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_FAILS=1 pdver "$TMP/pp-ver.sh" "$PDSEL" '')" != none ]; echo $?)"
+# The lock file is read by terraform itself, so its own grammar decides: a provider block that is
+# indented is a selection like any other. With no terraform installed this case is skipped.
+if command -v terraform > /dev/null 2>&1 && CHECKPOINT_DISABLE=1 terraform version -json 2> /dev/null | jq -e '.provider_selections | type == "object"' > /dev/null 2>&1; then
+  pdreal() { # script, lock file content -> the versions file, or "none"
+    local d="$TMP/pdreal"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/ex"; printf '%b' "$2" > "$d/ex/.terraform.lock.hcl"
+    { sed -n "/^PDVER_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_versions() {/,/^}$/p' "$1"
+      echo 'set_env() { TFENV=(env CHECKPOINT_DISABLE=1); }; left() { echo "$1"; }; run_capped() { local o=$2; shift 2; "$@" > "$o"; }'
+      printf 'PLAN=%q; VERSIONS=; cd %q && pd_versions k\n' "$d/plan" "$d/ex"; } > "$d/run.sh"
+    bash "$d/run.sh" 2> /dev/null
+    if [ -e "$d/plan/out/k-versions.txt" ]; then cat "$d/plan/out/k-versions.txt"; else echo none; fi
+  }
+  PDLOCK='provider "registry.terraform.io/hashicorp/null" {\n  version = "3.3.2"\n  hashes = [\n    "h1:a",\n  ]\n}\n'
+  PDIND='\n  provider "registry.terraform.io/hashicorp/random" {\n    version = "3.9.1"\n    hashes = [\n      "h1:b",\n    ]\n  }\n'
+  check "pd_versions, real terraform: an indented provider block is a selection" \
+    "$([ "$(pdreal "$PP" "$PDLOCK$PDIND")" = "$(printf 'provider registry.terraform.io/hashicorp/null 3.3.2\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
+  check "pd_versions, real terraform: and differs from the lock file without it" "$([ "$(pdreal "$PP" "$PDLOCK$PDIND")" != "$(pdreal "$PP" "$PDLOCK")" ]; echo $?)"
+  check "pd_versions, real terraform: a lock file terraform cannot read is no versions" "$([ "$(pdreal "$PP" 'provider "x" {\n')" = none ]; echo $?)"
+  check "pd_versions, real terraform: a provider with no version is no versions" "$([ "$(pdreal "$PP" 'provider "registry.terraform.io/hashicorp/null" {\n}\n')" = none ]; echo $?)"
+  # a copy that reads only blocks at the start of a line, as a line parser does, misses the block
+  perl -0pe 's/terraform version -json \|\| return 0\n/sh -c \x27printf "{\\"provider_selections\\":{"; awk "\/^provider \/ {p=\\\$2} \/^  version \/ {printf \\"%s%s:%s\\", s, p, \\\$3; s=\\",\\"}" .terraform.lock.hcl; echo "}}"\x27 || return 0\n/' "$PP" > "$TMP/pp-ver.sh"
+  check "pd_versions, real terraform: the mutation that parses the lock file by line start is caught" \
+    "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK$PDIND")" = "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK")" ] && [ "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK")" != none ]; echo $?)"
+else echo "skip pd_versions, real terraform: no terraform that reports provider selections"; fi
 
 pdjmut() { # name, perl substitution, case jq update, schema file or "", the result the real comparison gives
   local m; m="$(printf '%s\n' "$PDJ" | perl -0pe "$2")"
