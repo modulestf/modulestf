@@ -35,14 +35,15 @@ contains() { # BASE HEAD WHY: HEAD is BASE or descends from it
 
 # verify VERSION OUT: every check of one release above the pin; writes its pin to OUT, or dies.
 verify() {
-  local version="$1" out="$2" pinned release commit tmp p name hash
+  local version="$1" out="$2" pinned release commit tag tmp p name hash
   pinned="$(jq -r '.commit | strings' "$PIN")"
   [[ $pinned =~ ^[0-9a-f]{40}$ ]] || die "the pin records no source commit"
   release="$(gh api "repos/$FACTS/releases/tags/$version")" || die "cannot read the release $version"
   jq -e '.draft == false and .prerelease == false' <<< "$release" > /dev/null || die "$version is a draft or a prerelease"
 
   commit="$(commit_of "$version")"
-  [ "$(commit_of "$current")" = "$pinned" ] || die "the tag $current is no longer the pinned commit"
+  tag="$(commit_of "$current")"
+  [ "$tag" = "$pinned" ] || die "the tag $current is no longer the pinned commit"
   contains "$commit" heads/master "$version is not on the master branch of $FACTS"
   # A higher version built from an older source would roll the pin back.
   contains "$pinned" "$commit" "$version does not descend from the source of $current"
@@ -115,10 +116,15 @@ if [ -n "$old" ]; then
   # The branch is this job's only as one commit on master that changes the pin file alone,
   # under this job's subject. Anything else is never overwritten.
   git fetch -q origin "$BRANCH" || die "cannot fetch $BRANCH"
-  read -r _ parent more <<< "$(git rev-list --parents -n 1 "$old")"
+  # Each read is assigned on its own: inside a test the status of a command is lost.
+  parents="$(git rev-list --parents -n 1 "$old")" || die "cannot read the parents of $old"
+  read -r _ parent more <<< "$parents"
+  was="$(git log -1 --format=%s "$old")" || die "cannot read the subject of $old"
+  changed=
+  [ -z "$parent" ] || changed="$(git diff --no-renames --name-only "$parent" "$old")" || die "cannot read the files $old changes"
   [[ -n $parent && -z $more ]] && git merge-base --is-ancestor "$parent" "$base" &&
-    [ "$(git diff --no-renames --name-only "$parent" "$old")" = "$PIN" ] &&
-    [[ $(git log -1 --format=%s "$old") =~ ^fix\(pr-review\):\ Pin\ mtf-facts\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    [ "$changed" = "$PIN" ] &&
+    [[ $was =~ ^fix\(pr-review\):\ Pin\ mtf-facts\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
     die "stops: $BRANCH is not one commit of this job changing only the pin file. To resume, merge its pull request, or save what you need from it and delete the branch"
 fi
 pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
@@ -151,7 +157,7 @@ passed. To reject this version, close the pull request. To hold it, convert it t
   fi
 }
 is_current() { # the branch is this version on current master
-  [ -n "$old" ] && [ "$parent" = "$base" ] && [ "$(git log -1 --format=%s "$old")" = "$subject" ]
+  [ -n "$old" ] && [ "$parent" = "$base" ] && [ "$was" = "$subject" ]
 }
 
 # The tree the head must have: master's, with the pin just verified under its mode on master.

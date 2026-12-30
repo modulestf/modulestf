@@ -33,7 +33,7 @@ facts=repos/modulestf/facts
 case "$1 $2" in
   "api $facts/releases?per_page=100") f="$STUB/list.json"; [ -f "$f" ] || f="$STUB/releases.json"; out "$f" ;;
   "api $facts/releases/tags/"*) jq -ec --arg t "${2##*/}" '.[] | select(.tag_name == $t)' "$STUB/releases.json" ;;
-  "api $facts/commits/"*) cat "$STUB/commit.${2##*/}" ;;
+  "api $facts/commits/"*) cat "$STUB/commit.${2##*/}"; [ ! -f "$STUB/partial.${2##*/}" ] ;;
   "api $facts/compare/"*...heads/master) cat "$STUB/status" ;;
   "api $facts/compare/"*) echo "$2" >> "$STUB/descend.log"; cat "$STUB/descend" ;;
   "api repos/o/r/pulls?head=o:bot/mtf-facts-pin&state=all&per_page=100") echo "$GH_TOKEN" >> "$STUB/list.token"; cat "$STUB/pulls.json" ;;
@@ -59,6 +59,7 @@ case "\$*" in "rev-parse "*"{tree}" | write-tree)
   [ ! -f "\$STUB/tree.fail" ] || exit 128
   [ ! -f "\$STUB/tree.partial.\$1" ] || { $(command -v git) "\$@"; exit 128; } ;;
 esac
+case "\${1-}" in rev-list | diff | log) [ ! -f "\$STUB/partial.\$1" ] || { $(command -v git) "\$@"; exit 128; } ;; esac
 [ "\${1-}" != push ] || [ ! -f "\$STUB/race" ] || $(command -v git) -C "\$STUB/../origin" update-ref refs/heads/bot/mtf-facts-pin master
 exec $(command -v git) "\$@"
 EOF
@@ -381,6 +382,16 @@ t_head_partial() { t_tree partial.rev-parse; }
 t_head_partial; check "does not merge when the head's tree read fails after its answer" $?
 t_want_partial() { t_tree partial.write-tree; }
 t_want_partial; check "does not merge when building the expected tree fails after its answer" $?
+# A read that printed the right answer and then failed does not pass either.
+t_partial() { ready; touch "$STUB/partial.$1"; run; [ "$RC" = 1 ] && grep -qF "$2" "$TMP/err" && quiet; }
+t_tag_partial() { t_partial v1.2.0 'cannot resolve the tag v1.2.0'; }
+t_tag_partial; check "does not merge when the pinned tag's read fails after its answer" $?
+t_parents_partial() { t_partial rev-list 'cannot read the parents'; }
+t_parents_partial; check "does not merge when the parents' read fails after its answer" $?
+t_diff_partial() { t_partial diff 'cannot read the files'; }
+t_diff_partial; check "does not merge when the changed files' read fails after its answer" $?
+t_log_partial() { t_partial log 'cannot read the subject'; }
+t_log_partial; check "does not merge when the subject's read fails after its answer" $?
 t_no_draft() { ready; set_pr 'del(.draft)'; run; [ "$RC" = 0 ] && says 'is a draft, or that cannot be read' && quiet; }
 t_no_draft; check "does not merge a pull request whose draft state cannot be read" $?
 t_unhashed() { # no hash at all, and a SHA256SUMS that lists none either
@@ -424,12 +435,12 @@ mutate "the master check dropped" 's/contains "\$commit" heads\/master[^\n]*/tru
 mutate "an older source allowed" 's/contains "\$pinned" "\$commit"[^\n]*/true/' t_older_source
 mutate "a moved pinned tag allowed" 's/die "the tag \$current is no longer the pinned commit"/true/' t_moved_tag
 mutate "a closed bump reopened" 's/\[ "\$closed" = 0 \] \|\|/true ||/' t_closed
-mutate "a second commit taken as ours" 's/\[\[ -n \$parent && -z \$more \]\] && git merge-base --is-ancestor "\$parent" "\$base" &&\n    \[ "\$\(git diff[^\n]*\n/true \&\&\n/' t_extra_commit
-mutate "another file taken as ours" 's/    \[ "\$\(git diff --no-renames[^\n]*\n//' t_other_file
-mutate "another subject taken as ours" 's/ &&\n    \[\[ \$\(git log[^\n]*\|\|\n/ ||\n/' t_subject
+mutate "a second commit taken as ours" 's/\[\[ -n \$parent && -z \$more \]\] && git merge-base --is-ancestor "\$parent" "\$base" &&\n    \[ "\$changed"[^\n]*\n/true \&\&\n/' t_extra_commit
+mutate "another file taken as ours" 's/    \[ "\$changed" = "\$PIN" \] &&\n//' t_other_file
+mutate "another subject taken as ours" 's/ &&\n    \[\[ \$was =~[^\n]*\|\|\n/ ||\n/' t_subject
 mutate "a parent off master taken" 's/ && git merge-base --is-ancestor "\$parent" "\$base"//' t_parent
 mutate "no rebuild on a moved master" 's/ && \[ "\$parent" = "\$base" \]//' t_rebase
-mutate "no rebuild for a newer release" 's/ && \[ "\$\(git log -1 --format=%s "\$old"\)" = "\$subject" \]//' t_newer_came
+mutate "no rebuild for a newer release" 's/ && \[ "\$was" = "\$subject" \]//' t_newer_came
 mutate "a plain force push" 's/--force-with-lease=refs\/heads\/\$BRANCH:\$old/--force/' t_lease
 mutate "the draft check of the release dropped" 's/die "\$version is a draft or a prerelease"/true/' t_turned_draft
 mutate "a current branch replaced" 's/if \[ "\$same" = true \]; then/if false; then/' t_current_branch
@@ -443,6 +454,10 @@ mutate "only the pin bytes compared" 's/\[ "\$have" != "\$want" \] \|\| same=tru
 mutate "two empty tree ids taken as equal" 's/  \[\[ -n \$have && -n \$want \]\] \|\|[^\n]*\n//' t_trees_empty
 mutate "a failed read of the head's tree ignored" 's/(rev-parse --verify "\$old\^\{tree\}"\)") \|\| die "[^"]*"/$1 || :/' t_head_partial
 mutate "a failed build of the expected tree ignored" 's/(want="\$\(expected_tree\)") \|\| die "[^"]*"/$1 || :/' t_want_partial
+mutate "a failed tag read compared" 's/(tag="\$\(commit_of "\$current"\)")/$1 || :/' t_tag_partial
+mutate "a failed parents read taken" 's/(git rev-list --parents -n 1 "\$old"\)") \|\| die "[^"]*"/$1 || :/' t_parents_partial
+mutate "a failed files read taken" 's/(git diff --no-renames --name-only "\$parent" "\$old"\)") \|\| die "[^"]*"/$1 || :/' t_diff_partial
+mutate "a failed subject read taken" 's/(git log -1 --format=%s "\$old"\)") \|\| die "[^"]*"/$1 || :/' t_log_partial
 mutate "a missing hash compared" 's/    \[\[ \$hash =~[^\n]*\n//' t_unhashed
 mutate "an old jq accepted" 's/! jq -e \. < \/dev\/null[^\n]*\n//' t_old_jq
 mutate "an unreadable draft state merged" 's/\[ "\$draft" = false \]/[ "\$draft" != true ]/' t_no_draft
