@@ -42,7 +42,7 @@ case "$1 $2" in
   "pr create") echo "$GH_TOKEN" >> "$STUB/write.token"; echo https://github.com/o/r/pull/7 ;;
   "pr edit") echo "$GH_TOKEN" >> "$STUB/write.token"; [ ! -f "$STUB/edit.fail" ] ;;
   "pr merge") [ "$4" = --disable-auto ] && [ ! -f "$STUB/off.fail" ] ;;
-  "api repos/o/r/commits/"*/check-runs\?per_page=100) s="${2%/check-runs*}"
+  "api repos/o/r/commits/"*/check-runs\?filter=latest\&per_page=100) s="${2%/check-runs*}"
     [ ! -f "$STUB/moves" ] || git -C "$STUB/../origin" update-ref refs/heads/master refs/heads/bot/mtf-facts-pin
     cat "$STUB/checks.${s##*/}" ;;
   "api repos/o/r/commits/"*/status) s="${2%/status}"; cat "$STUB/combined.${s##*/}" ;;
@@ -53,6 +53,7 @@ EOF
 # git runs the real one; with $STUB/race, the branch moves just before a push.
 cat > "$TMP/bin/git" << EOF
 #!/bin/bash
+case "\$*" in ls-remote*refs/heads/master) [ ! -f "\$STUB/unreadable" ] || exit 128 ;; esac
 [ "\${1-}" != push ] || [ ! -f "\$STUB/race" ] || $(command -v git) -C "\$STUB/../origin" update-ref refs/heads/bot/mtf-facts-pin master
 exec $(command -v git) "\$@"
 EOF
@@ -299,8 +300,10 @@ t_superseded() { merges "$(superseded title 2)"; }
 t_superseded; check "a cancelled run does not count once a newer one of its name passed" $?
 t_cancelled_later() { held "$(superseded title 99)"; }
 t_cancelled_later; check "a cancelled run newer than the passed one holds it" $?
+t_cancelled_elsewhere() { held "$(superseded title 2) | map(if .id == 2 then .head_sha = \"0\" else . end)"; }
+t_cancelled_elsewhere; check "a cancelled run of another commit holds it" $?
 t_old_failure() { held '. + [.[] | select(.name == "title") | .id = 2 | .conclusion = "failure"]'; }
-t_old_failure; check "an older failed run holds it" $?
+t_old_failure; check "a failed run of the same name from another workflow run holds it" $?
 for n in test title linux; do
   held "map(select(.name != \"$n\"))"; check "holds without the $n check" $?
   held "$(the $n '.conclusion = "skipped"')"; check "holds a skipped $n" $?
@@ -332,12 +335,20 @@ t_draft_held() { ready; set_pr '.draft = true'; run; [ "$RC" = 0 ] && says 'is a
 t_draft_held; check "does not merge a draft" $?
 t_master_moves() { ready; touch "$STUB/moves"; run; [ "$RC" = 0 ] && says 'master moved during this run' && quiet; }
 t_master_moves; check "does not merge when master moves during the run" $?
+t_master_unread() { ready; touch "$STUB/unreadable"; run; [ "$RC" = 1 ] && grep -q 'cannot read master' "$TMP/err" && quiet; }
+t_master_unread; check "fails the run when master cannot be read before the merge" $?
 t_behind_green() { ready; advance; checks; run; [ "$RC" = 0 ] && says 'pushed v1.10.0' && [ -z "$(merged)" ]; }
 t_behind_green; check "rebuilds a branch behind master and does not merge it in the same run" $?
 t_no_longer_verified() { ready; echo tampered >> "$STUB/assets/mtf-facts_v1.10.0_linux_amd64"; run; [ "$RC" = 1 ] && quiet; }
 t_no_longer_verified; check "does not merge a release that no longer verifies" $?
-t_pin_changed() { ready; assets v1.10.0 rebuilt; run; [ "$RC" = 1 ] && grep -q 'is not the one verified now' "$TMP/err" && quiet && [ "$(remote)" = "$H" ]; }
+t_pin_changed() { ready; assets v1.10.0 rebuilt; run; [ "$RC" = 1 ] && grep -q 'is not master with the pin verified now' "$TMP/err" && quiet && [ "$(remote)" = "$H" ]; }
 t_pin_changed; check "does not merge or replace a pin that differs from the one verified now" $?
+t_mode() { # the verified bytes with another file mode, named as verified in the text
+  opened; G checkout -q -B edit "$H"; chmod +x "$TMP/clone/$PIN"; G add -A; T commit -q --amend --no-edit
+  G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"; text "Verified for commit $H: a"; checks; run
+  [ "$RC" = 1 ] && grep -q 'is not master with the pin verified now' "$TMP/err" && quiet && [ "$(remote)" = "$H" ]
+}
+t_mode; check "does not merge the verified bytes under another file mode" $?
 t_newer_no_merge() { ready; later_release; run; [ "$RC" = 0 ] && says 'pushed v1.11.0' && [ -z "$(merged)" ]; }
 t_newer_no_merge; check "does not merge the older bump once a newer release came" $?
 t_refused() { ready; touch "$STUB/merge.fail"; run
@@ -384,13 +395,14 @@ mutate "no rebuild on a moved master" 's/ && \[ "\$parent" = "\$base" \]//' t_re
 mutate "no rebuild for a newer release" 's/ && \[ "\$\(git log -1 --format=%s "\$old"\)" = "\$subject" \]//' t_newer_came
 mutate "a plain force push" 's/--force-with-lease=refs\/heads\/\$BRANCH:\$old/--force/' t_lease
 mutate "the draft check of the release dropped" 's/die "\$version is a draft or a prerelease"/true/' t_turned_draft
-mutate "a current branch replaced" 's/if is_current && git show[^\n]*; then/if false; then/' t_current_branch
+mutate "a current branch replaced" 's/if is_current && \[ "[^\n]*; then/if false; then/' t_current_branch
 mutate "an amended head taken" 's/  \[ "\$named" = "\$old" \] \|\|\n[^\n]*\n/  true\n/' t_amended
 mutate "a branch with no pull request overwritten" 's/  die "stops: no open or closed pull request[^\n]*\n/  true\n/' t_behind_no_pr
 mutate "a closed pull request's head not taken" 's/any\(\.\[\]; \.state == "closed"/any(.[]; .state == "none"/' t_closed_then_newer
 mutate "any closed pull request taken as naming the head" 's/ and\n    \(\.body \/\/ "" \| test\([^\n]*\)\)\)\x27/)\x27/' t_amended_closed
 mutate "a stop that needs a person exits 0" 's/(\ndie\(\) \{[^\n]*)exit 1; \}/$1exit 0; }/' t_behind_no_pr
-mutate "another pin opened as verified" 's/ && git show "\$old:\$PIN" \| cmp -s - "\$TMPD\/pin\.json"//' t_other_pin
+mutate "another pin opened as verified" 's/(if is_current) && \[ "[^\n]*(; then)/$1$2/' t_other_pin
+mutate "only the pin bytes compared" 's/\[ "\$\(git rev-parse "\$old\^\{tree\}"\)" = "\$\(expected_tree\)" \]/git show "\$old:\$PIN" | cmp -s - "\$TMPD\/pin.json"/' t_mode
 mutate "the verified commit not named" 's/Verified for commit \$1:/Verified:/' t_body
 mutate "the merge not bound to the head" 's/ -f sha="\$1"//' t_merge
 mutate "the squash text left to the pull request" 's/ -f commit_title="[^"]*" -f commit_message="[^"]*"//' t_merge
@@ -406,8 +418,11 @@ mutate "a partial list of checks taken" 's/\.total_count == \(\$r \| length\) an
 mutate "a commit status ignored" 's/\.total_count == 0 or \.state == "success"/true/' t_status
 mutate "unreadable check runs taken as not green" 's/die "cannot read the checks of[^"]*"/true/g' t_unread_checks
 mutate "a draft merged" 's/  \[ "\$draft" != true \] \|\|[^\n]*\n//' t_draft_held
-mutate "a moved master not read again" 's/  \[ "\$\(git ls-remote origin refs\/heads\/master[^\n]*\n[^\n]*\n//' t_master_moves
-mutate "a changed pin not refused" 's/die "stops: the pin on[^"]*"/true/' t_pin_changed
+mutate "a moved master not read again" 's/  \[ "\$\{head%[^\n]*\n//' t_master_moves
+mutate "an unreadable master read as moved" 's/die "cannot read master[^"]*"/head=/' t_master_unread
+mutate "the check filter left to the default" 's/filter=latest&//' t_merge
+mutate "a cancelled run of another commit superseded" 's/\| \.head_sha == \$sha and \.conclusion == "cancelled"/| .conclusion == "cancelled"/' t_cancelled_elsewhere
+mutate "a changed pin not refused" 's/die "stops: the commit on[^"]*"/true/' t_pin_changed
 mutate "a refused merge taken as done" 's/die "the merge of[^"]*"/true/' t_refused
 mutate "auto-merge left on" 's/own pr merge "\$n" --disable-auto/true/' t_disarm_idle
 mutate "a failed disable ignored" 's/die "cannot turn auto-merge off[^"]*"/true/' t_disarm_failed

@@ -5,8 +5,9 @@
 # which:
 #   - opens the pull request for a newer verified release;
 #   - rebuilds its branch when master moved or a newer release came;
-#   - merges it, in a later run, when this run verified its release again, its head is the
-#     job's commit on current master with that pin and its checks passed;
+#   - merges it, in a later run, when this run verified its release again, its head is one
+#     commit on current master whose tree is master's with that pin, and its checks passed.
+#     This checks the content, not who made the commit;
 #   - leaves it alone.
 # It never arms auto-merge, which GitHub does not bind to a commit, and turns it off when it
 # finds it. A run that needs a person fails, so that its owner is told.
@@ -149,17 +150,28 @@ is_current() { # the branch is this version on current master
   [ -n "$old" ] && [ "$parent" = "$base" ] && [ "$(git log -1 --format=%s "$old")" = "$subject" ]
 }
 
-# Succeeds when SHA passed: test, title and Ladder live's linux from GitHub Actions (app 15368)
-# succeeded, and no other check run or status of it failed or is pending. A run that was
-# cancelled counts as passed only when a newer one of its name succeeded: editing the pull
-# request text cancels the title run of the push before it.
+# The tree the head must have: master's, with the pin just verified under its mode on master.
+expected_tree() {
+  local mode blob
+  mode="$(git ls-tree "$base" -- "$PIN" | cut -d ' ' -f 1)" &&
+    blob="$(git hash-object -w --no-filters "$TMPD/pin.json")" &&
+    GIT_INDEX_FILE="$TMPD/index" git read-tree "$base" &&
+    GIT_INDEX_FILE="$TMPD/index" git update-index --cacheinfo "$mode,$blob,$PIN" &&
+    GIT_INDEX_FILE="$TMPD/index" git write-tree
+}
+# Succeeds when SHA passed: the latest attempt of each of its checks succeeded (another check
+# than test, title and Ladder live's linux may be neutral or skipped), those three ran in GitHub
+# Actions (app 15368), and no status failed or is pending. An earlier failed attempt that a
+# person reran does not hold it; a failed run of the same name from another workflow run does.
+# A cancelled run counts only when a newer one of its name succeeded: editing the pull request
+# text cancels the title run of the push before it.
 green() { # SHA
-  gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?per_page=100" > "$TMPD/checks.json" || die "cannot read the checks of $1"
+  gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?filter=latest&per_page=100" > "$TMPD/checks.json" || die "cannot read the checks of $1"
   gh api "repos/$GITHUB_REPOSITORY/commits/$1/status" > "$TMPD/status.json" || die "cannot read the checks of $1"
   jq -e --arg sha "$1" '["test", "title", "linux"] as $need | .check_runs as $r |
     def passed: .head_sha == $sha and .status == "completed" and (.conclusion == "success" or
       ((.name | IN($need[]) | not) and (.conclusion == "neutral" or .conclusion == "skipped")));
-    def superseded: . as $c | .conclusion == "cancelled" and any($r[];
+    def superseded: . as $c | .head_sha == $sha and .conclusion == "cancelled" and any($r[];
       .name == $c.name and .app.id == $c.app.id and .id > $c.id and .conclusion == "success");
     .total_count == ($r | length) and all($r[]; passed or superseded) and
     all($need[]; . as $n | any($r[]; .name == $n and .app.id == 15368 and .conclusion == "success"))' \
@@ -169,8 +181,9 @@ green() { # SHA
 merge_green() { # COMMIT: the head this run verified, on current master; ends the run
   [ "$draft" != true ] || done_with "waits: pull request #$pr is a draft; it is not merged"
   green "$1" || done_with "waits: the checks of pull request #$pr are not all green; a failed one needs a person"
-  [ "$(git ls-remote origin refs/heads/master | cut -f 1)" = "$base" ] ||
-    done_with "waits: master moved during this run"
+  local head
+  head="$(git ls-remote --exit-code origin refs/heads/master)" || die "cannot read master before the merge of #$pr"
+  [ "${head%%[[:space:]]*}" = "$base" ] || done_with "waits: master moved during this run"
   # The squash subject and body are given here, so an edited title cannot change the release.
   own api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$pr/merge" -f sha="$1" -f merge_method=squash -f commit_title="$subject (#$pr)" -f commit_message="Pins mtf-facts $newest." > /dev/null ||
     die "the merge of #$pr was refused or failed and is not retried; look at the pull request"
@@ -179,14 +192,14 @@ merge_green() { # COMMIT: the head this run verified, on current master; ends th
 
 # Every run verifies the release as if the bump were new.
 verify "$newest" "$TMPD/pin.json"
-if is_current && git show "$old:$PIN" | cmp -s - "$TMPD/pin.json"; then
+if is_current && [ "$(git rev-parse "$old^{tree}")" = "$(expected_tree)" ]; then
   if [ -n "$pr" ]; then merge_green "$old"; fi
   # A current branch with no pull request keeps its commit.
   open_pr "$old"
   done_with "opened pull request #$pr for the current $BRANCH"
 fi
 ! is_current || [ -z "$pr" ] ||
-  die "stops: the pin on $BRANCH is not the one verified now for $newest. To resume, find out why the release changed, then delete the branch"
+  die "stops: the commit on $BRANCH is not master with the pin verified now for $newest. To resume, find out why it differs, then delete the branch"
 # With no pull request open, a closed one that names this head says the job wrote it: closing
 # keeps the branch, and the next release is built over it. Any other head is not overwritten.
 [ -z "$old" ] || [ -n "$pr" ] ||
