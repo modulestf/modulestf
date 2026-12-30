@@ -981,13 +981,14 @@ decl_check() { # tree
     printf 'wrapper out of date: %s: the fix changes inputs of its module (%s), and only the terraform_wrapper_module_for_each hook regenerates it: a person makes this fix and runs the hook\n' "$w" "$x"
   done 4< "$f/dirs"
 }
-fix_changed_names() { # tree, file: a pattern per declaration of the pinned head the fix dropped or changed other than by added lines
+fix_changed_names() { # tree, file: a pattern per declaration of the pinned head the fix dropped or changed other than by added lines; FIXCODE, whether the fix changed any code
   local d f="$RUN/decls"
-  rm -rf "$f"; mkdir "$f"; : > "$2"
+  rm -rf "$f"; mkdir "$f"; : > "$2"; FIXCODE=false
   fix_dirs "$1" > "$f/dirs" || return 1
   while IFS= read -r d <&4; do
     # What cannot be read matches every span.
     dir_tf "$PINNED" "$d" "$f/p" && dir_tf "$1" "$d" "$f/j" && perl "$DECLS" changed "$f/p" "$f/j" >> "$2" || echo . >> "$2"
+    [ "$(perl "$DECLS" code "$f/p" "$f/j")" = same ] || FIXCODE=true
   done 4< "$f/dirs"
 }
 
@@ -1373,6 +1374,13 @@ late_before() { # round: the fingerprints that surfaced late in the reviewed rou
   if [ "${#fs[@]}" = 0 ]; then echo '[]'; else J -c -s 'include "fix-run"; [.[] | [.late[]? | fp("")]] | mmax' "${fs[@]}"; fi
 }
 
+proven() { # round: the tuples known to be the pull request's: round 0's, and those a round found on unchanged code while the fix had changed no code
+  local k fs=()
+  for k in 1 2 3; do [ "$k" -le "$1" ] && [ -f "$RUN/rounds/$k/review.json" ] && fs+=("$RUN/rounds/$k/review.json"); done
+  J -c -n --slurpfile pin "$RUN/round0-findings.json" --slurpfile r <(cat ${fs[@]+"${fs[@]}"}) 'include "fix-run";
+    [[$pin[0][] | fp("")], ($r[] | select(.fix_changed_code == false) | [.late[]? | fp("")])] | mmax'
+}
+
 # The evidence span check (write-path.md, Surfaced Late): kind (item or file), the judged blob, the
 # pinned blob and the line. Prints "same" when the span holding the line, as raw bytes with CR kept,
 # occurs at the pinned head at least as often as in the judged tree; anything it cannot read differs.
@@ -1500,7 +1508,7 @@ cmd_compare() {
   local disp='[]'; [ ! -f "$RD/dispositions.json" ] || disp="$(cat "$RD/dispositions.json")"
   J -n --argjson h "$(printf '%s\n' "${hist[@]}" | jq -s -c .)" --argjson round "$ROUND" --argjson limit "$LIMIT" \
     --slurpfile all "$RD/findings-repo.json" --slurpfile at "$RD/attribution.json" --slurpfile pin "$RUN/round0-findings.json" --slurpfile it "$RD/items.json" \
-    --argjson d "$disp" --arg head "$head" --arg tree "$tree" --argjson lb "$(late_before "$ROUND")" 'include "fix-run";
+    --argjson d "$disp" --argjson fc "$FIXCODE" --arg head "$head" --arg tree "$tree" --argjson lb "$(late_before "$ROUND")" 'include "fix-run";
     ([$d[] | {(.item): .decision}] | add // {}) as $dec |
     ([$it[0][] | select(.fingerprint) | {(.fingerprint): ($dec[.id] // "")}] | add // {}) as $byfp |
     ($h[-1] | length > 0 and all(.[]; if startswith("item:") then ($dec[.[5:]] // "") != ""
@@ -1508,19 +1516,19 @@ cmd_compare() {
     $at[0].attributable as $now | ($now | verdict) as $v |
     {round: $round, head: $head, tree: $tree, verdict: $v,
      fingerprints: [$all[0][] | fp("")], open: $h[-1],
-     attributable: $now, unattributed: $at[0].unattributed, late: $at[0].late,
+     attributable: $now, unattributed: $at[0].unattributed, late: $at[0].late, fix_changed_code: $fc,
      introduced: introduced_late([$pin[0][] | fp("")]; $lb; [$now[] | fp("")]; [$at[0].late[] | fp("")]),
      decision: ({history: $h, round: $round, limit: $limit, verdict: $v, nonactionable: $na,
        unattributed: ($at[0].unattributed | length)} | loop_decision)}' > "$RD/review.json" ||
     fail "the comparison could not be built"
   jq '{round, head, tree}' "$RD/review.json" > "$RUN/reviewed.json"
   trust_record
-  jq -r --arg rj "$RD/review.json" '"round \(.round): verdict \(.verdict), \(.open | length) open, \(.introduced | length) introduced",
+  J -r --argjson pv "$(proven "$ROUND")" --arg rj "$RD/review.json" 'include "fix-run"; .attributable as $all | "round \(.round): verdict \(.verdict), \(.open | length) open, \(.introduced | length) introduced",
     (.introduced[0:20][] | "  introduced: \(.[0]) \(.[1]) \(.[2]) \(.[3])"),
     (.unattributed[0:10][] | "unattributed: \(.rule_id) \(.file) \(.severity)"),
     (.unattributed | select(length > 10) | "unattributed: \(length - 10) more in \($rj)"),
-    (.late[0:10][] | "already in the pull request: \(.rule_id) \(.file):\(.line) \(.severity)"),
-    (.late | select(length > 10) | "already in the pull request: \(length - 10) more in \($rj)"),
+    (.late[0:10] | held_lines($pv; $all)),
+    (.late | select(length > 10) | "on code the fix did not change: \(length - 10) more in \($rj)"),
     "loop: " + (if .decision.stop then "stop, " else "" end) + .decision.reason' "$RD/review.json"
   decisions_hint "$ROUND"
 }
@@ -1597,10 +1605,10 @@ gate_check() {
   jq -r '.unattributed[] | "unattributed: \(.rule_id) \(.file) \(.severity)"' "$RUN/rounds/$last/review.json" >> "$r/info.txt"
   # Every finding still open that the pull request already held: one round 0 raised, or one
   # this round or an earlier one found on a span the fix had left alone.
-  J -r --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" 'include "fix-run"; ([$pin[0][], .late[]?] | map(fp(""))) + $lb as $p
+  J -r --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" --argjson pv "$(proven "$last")" 'include "fix-run"; .attributable as $all | ([$pin[0][], .late[]?] | map(fp(""))) + $lb as $p
     | [.attributable[] | select(fp("") | IN($p[]))]
-    | (map(select(.severity | open_sev)) | select(length > 0) | "not mergeable: \(length) blocking " + (if length == 1 then "finding" else "findings" end) + " already in the pull request still open; the push does not fix " + (if length == 1 then "it" else "them" end)),
-      (.[] | "already in the pull request: \(.rule_id) \(.file)" + (if .line then ":\(.line)" else "" end) + " \(.severity)")' "$RUN/rounds/$last/review.json" > "$r/late.txt"
+    | (map(select(.severity | open_sev)) | select(length > 0) | "not mergeable: \(length) blocking " + (if length == 1 then "finding" else "findings" end) + " that the fix is not known to have caused still open; the push does not fix " + (if length == 1 then "it" else "them" end)),
+      held_lines($pv; $all)' "$RUN/rounds/$last/review.json" > "$r/late.txt"
   # The push precondition: at least one item resolved, no MEDIUM or higher introduced.
   local disp='[]' k
   for k in 1 2 3; do [ ! -f "$RUN/rounds/$k/dispositions.json" ] || disp="$(jq -c --argjson d "$disp" '$d + .' "$RUN/rounds/$k/dispositions.json")"; done

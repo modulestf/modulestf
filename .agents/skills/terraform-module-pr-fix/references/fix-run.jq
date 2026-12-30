@@ -201,6 +201,13 @@ def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
 # pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
 def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
 
+# Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
+# in the pull request while its tuple occurs no more often than among the $proven ones, else unproven.
+def held_lines($proven; $all): ($proven | counts) as $c | ($all | map(fp("")) | counts) as $n |
+  .[] | (fp("") | tojson) as $k
+  | (if $n[$k] <= ($c[$k] // 0) then "already in the pull request" else "on code the fix did not change; the cause may be the fix" end)
+    + ": \(.rule_id) \(.file)" + (if .line then ":\(.line)" else "" end) + " \(.severity)";
+
 # --- The user's decisions (write-path.md, Decisions) -------------------------------------------
 
 # Input: a round's items. $dc is decisions.json, $at the reviewed round the items come from. A decision holds

@@ -829,16 +829,16 @@ t_late_e2e() { # identical spans: allowlisted findings surface late, pass the ga
     {id: "F-013", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "notes.tf", line: 1, summary: "The comment restates the code.", suggested_fix: "Remove it."}] + $u' > "$TMP/fl.json"
   reviewed_run "$ROUND0" "$TMP/fl.json" || { cat "$TMP/compare.out"; return 1; }
   grep -qx 'round 1: verdict open, 3 open, 0 introduced' "$TMP/compare.out" &&
-    grep -qx 'already in the pull request: structure.comment-redundant notes.tf:1 MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'already in the pull request: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.comment-redundant notes.tf:1 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/compare.out" &&
     grep -qx 'loop: the next round may start' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE || { cat "$TMP/gate.last"; return 1; }
   grep -q '^information: .* more lines in ' "$TMP/gate.last" &&
-    grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" &&
-    grep -qx 'already in the pull request: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/gate.last" &&
-    grep -qx 'already in the pull request: structure.grouping extra.tf:14 LOW' "$TMP/gate.last" && ! grep -q '^introduced:' "$TMP/gate.last" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/gate.last" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.grouping extra.tf:14 LOW' "$TMP/gate.last" && ! grep -q '^introduced:' "$TMP/gate.last" &&
     grep -q '^new SHA: ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
@@ -864,16 +864,16 @@ t_late_refuse() { # the cross review's cases: each is introduced and the gate re
     {id: "F-041", rule_id: "structure.grouping", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"}]' > "$TMP/fx.json"
   fr compare "$RUN" --round 1 --findings "$TMP/fx.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
   grep -q '^round 1: verdict open, 11 open, 7 introduced$' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^already in the pull request: .* notes.tf:' "$TMP/compare.out" &&
+    grep -qx '  introduced: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^on code the fix did not change.* notes.tf:' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.comment-unsourced notes.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: scope.boundary extra.tf  HIGH' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.x extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.comment-redundant extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.comment-redundant crlf.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'already in the pull request: structure.y main.tf:1 HIGH' "$TMP/compare.out" &&
-    grep -qx 'already in the pull request: structure.z extra.tf:15 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.y main.tf:1 HIGH' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.z extra.tf:15 MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.grouping extra.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'already in the pull request: structure.argument-order extra.tf:14 LOW' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.argument-order extra.tf:14 LOW' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
   grep -qx 'introduced: structure.comment-redundant extra.tf MEDIUM' "$TMP/gate.last" && grep -qx 'introduced: scope.boundary extra.tf HIGH' "$TMP/gate.last" ||
     { cat "$TMP/gate.last"; return 1; }
@@ -888,9 +888,9 @@ t_late_r2() { # a finding late in round 1 and reported again in round 2 after th
   perl -pi -e 's/x = "1"/x = "2"/' "$RUN/clone/extra.tf"; printf 'fix: trigger\n' > "$RUN/rounds/2/commit-message.txt"
   fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > /dev/null 2>&1 || return 1
   fr compare "$RUN" --round 2 --findings "$TMP/f2.json" > "$TMP/c2.out" 2>&1 || { cat "$TMP/c2.out"; return 1; }
-  grep -q '^round 2: verdict open, 1 open, 0 introduced$' "$TMP/c2.out" && ! grep -q '^already in the pull request:' "$TMP/c2.out" || { cat "$TMP/c2.out"; return 1; }
-  # The gate still lists it as the pull request's.
-  GATE && grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" && grep -q '^not mergeable: 1 blocking finding ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  grep -q '^round 2: verdict open, 1 open, 0 introduced$' "$TMP/c2.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/c2.out" || { cat "$TMP/c2.out"; return 1; }
+  # The gate still lists it, and does not call it the pull request's.
+  GATE && grep -qx 'on code the fix did not change; the cause may be the fix: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" && grep -q '^not mergeable: 1 blocking finding ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_late_r2; check "already in the pull request, end to end: a finding late in round 1 stays not introduced in round 2 when the fix changed its span" $?
@@ -898,7 +898,7 @@ t_late_fix_e2e() { # a MEDIUM on the line the fix reworded is introduced and blo
   fx_default
   jq -n -c '[{id: "F-013", rule_id: "structure.comment-wording", severity: "MEDIUM", file: "variables.tf", line: 6, summary: "The description is vague.", suggested_fix: "Reword it."}]' > "$TMP/fw.json"
   reviewed_run "$ROUND0" "$TMP/fw.json" || { cat "$TMP/compare.out"; return 1; }
-  grep -qx '  introduced: structure.comment-wording variables.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^already in the pull request:' "$TMP/compare.out" ||
+  grep -qx '  introduced: structure.comment-wording variables.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
   grep -qx 'introduced: structure.comment-wording variables.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
@@ -2633,11 +2633,11 @@ t_held_() { # the pilot's case: round 0 missed a HIGH of the pull request, round
   sq_run "$SR" "$SR0" && printf '%s\n' "$HELD" > "$TMP/held.json" && redrive_fix || return 1
   printf '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]\n' > "$RUN/rounds/1/dispositions.json"
   sq_ok 1 && fr compare "$RUN" --round 1 --findings "$TMP/held.json" > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
-  grep -qx 'round 1: verdict open, 1 open, 0 introduced' "$TMP/c.out" && grep -qx "already in the pull request: $HL" "$TMP/c.out" &&
+  grep -qx 'round 1: verdict open, 1 open, 0 introduced' "$TMP/c.out" && grep -qx "on code the fix did not change; the cause may be the fix: $HL" "$TMP/c.out" &&
     grep -qx "open decisions: 1, the user's to make: decisions $RUN" "$TMP/c.out" || { cat "$TMP/c.out"; return 1; }
   # The gate passes, since the fix resolves items and introduces none, and says the pull request is not mergeable.
-  GATE && grep -qx 'verdict: open at round 1' "$TMP/gate.last" && grep -qx "already in the pull request: $HL" "$TMP/gate.last" &&
-    grep -qx 'not mergeable: 1 blocking finding already in the pull request still open; the push does not fix it' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  GATE && grep -qx 'verdict: open at round 1' "$TMP/gate.last" && grep -qx "on code the fix did not change; the cause may be the fix: $HL" "$TMP/gate.last" &&
+    grep -qx 'not mergeable: 1 blocking finding that the fix is not known to have caused still open; the push does not fix it' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   # Round 2: the finding is an open item, decided needs-decision; the loop stops and only the user reopens it.
   sq_round 2 && jq -e 'any(.[]; .id == "F-001" and .apply and .decided == null)' "$RUN/rounds/2/items.json" > /dev/null || return 1
   printf '[{"item": "F-001", "decision": "needs-decision"}]\n' > "$RUN/rounds/2/dispositions.json"
@@ -2659,13 +2659,39 @@ t_held_() { # the pilot's case: round 0 missed a HIGH of the pull request, round
   perl -0pi -e 's/(\n    var.dlq_redrive_allow_policy\)\n  \)\n)/$1\n  lifecycle {\n    precondition {\n      condition     = var.dlq_redrive_permission == "byQueue"\n      error_message = "x"\n    }\n  }\n/' "$RUN/clone/main.tf"
   printf '[{"item": "F-001", "decision": "apply"}]\n' > "$RUN/rounds/3/dispositions.json"
   sq_ok 3 && fr compare "$RUN" --round 3 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && GATE || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
-  grep -qx 'decided: F-001 (after round 2): (b), reject both' "$TMP/gate.last" && ! grep -q 'already in the pull request\|not mergeable' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  grep -qx 'decided: F-001 (after round 2): (b), reject both' "$TMP/gate.last" && ! grep -q 'already in the pull request\|on code the fix\|not mergeable' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   # The record is a trust file.
   chmod u+w "$RUN/decisions.json"; printf '[]\n' > "$RUN/decisions.json"; GATE && return 1
   grep -q 'a trust file differs from its recorded digest' "$TMP/gate.last" && [ ! -e "$RUN" ]
 }
 t_held() { pilot t_held_; }
 t_held; check "already in the pull request: a HIGH round 0 missed is not introduced, joins the next round, passes the gate marked not mergeable; decisions and decide reopen the stopped loop and the gate shows the choice" $?
+
+t_held_label_() { # called the pull request's only with proof: round 0 raised it, or the fix changed no code when a round found it
+  local lb="on code the fix did not change; the cause may be the fix" e
+  jq -c --argjson z "$SR0" '. + [$z[0]]' <<< "$HELD" > "$TMP/hl.json"
+  sq_run "$SR" "$SR0" && perl -ni -e 'print unless /Amazon SQS accepts source queues only/' "$RUN/clone/main.tf" || return 1
+  printf '[{"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]\n' > "$RUN/rounds/1/dispositions.json"
+  sq_ok 1 && fr compare "$RUN" --round 1 --findings "$TMP/hl.json" > "$TMP/c.out" 2>&1 && grep -qx "already in the pull request: $HL" "$TMP/c.out" && ! grep -q "^$lb" "$TMP/c.out" || { cat "$TMP/c.out"; return 1; }
+  # Round 2 changes code: what round 1 proved stays proven; a finding first seen now is not.
+  sq_round 2 && printf '\nresource "null_resource" "new" {}\n' >> "$RUN/clone/main.tf" && printf '[{"item": "F-001", "decision": "apply"}]\n' > "$RUN/rounds/2/dispositions.json" || return 1
+  jq '. + [.[0] | .id = "F-009" | .rule_id = "structure.o"]' "$TMP/hl.json" > "$TMP/hl2.json"
+  sq_ok 2 && fr compare "$RUN" --round 2 --findings "$TMP/hl2.json" > "$TMP/c.out" 2>&1 && GATE || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  grep -qx "already in the pull request: $HL" "$TMP/gate.last" && grep -qx 'already in the pull request: structure.validation-missing variables.tf:25 MEDIUM' "$TMP/gate.last" &&
+    grep -qx "$lb: structure.o ${HL#* }" "$TMP/gate.last" && ! grep -q '^already in the pull request: structure.o' "$TMP/gate.last" &&
+    grep -qx 'not mergeable: 3 blocking findings that the fix is not known to have caused still open; the push does not fix them' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  fr cleanup "$RUN" > /dev/null
+  # Each kind of code the fix can add or change, in the finding's directory or in another.
+  for e in 'terraform { required_version = ">= 1.5.7" }|versions.tf' 'provider "aws" {}|main.tf' 'variable "x" { default = 1 }|examples/complete/main.tf' 'locals { x = 1 }|variables.tf'; do
+    sq_run "$SR" "$SR0" && printf '\n%s\n' "${e%|*}" >> "$RUN/clone/${e##*|}" && sq_ok 1 && fr compare "$RUN" --round 1 --findings "$TMP/held.json" > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
+    grep -qx "$lb: $HL" "$TMP/c.out" || { echo "$e"; cat "$TMP/c.out"; return 1; }
+    fr cleanup "$RUN" > /dev/null
+  done
+  # A second finding of a proven tuple is not proven.
+  [ "$(JL -r -n --argjson f "$HELD" 'include "fix-run"; ($f + $f) as $a | $a | held_lines([$f[0] | fp("")]; $a)' | sort -u)" = "$lb: $HL" ]
+}
+t_held_label() { printf '%s\n' "$HELD" > "$TMP/held.json"; pilot t_held_label_; }
+t_held_label; check "the label of a finding on unchanged code: the pull request's when round 0 raised it or the fix had changed no code, else the cause may be the fix, for a new resource, variable, local, terraform or provider block in any directory" $?
 
 t_held_refuse_() { # the nearest shapes that stay introduced: the block's code changed, or what the block reads was dropped or changed
   local e
@@ -2979,6 +3005,9 @@ mutate "a file other than .tf not compared" 's/if \(\$js ne \$ps\)/if (0)/; s/fo
 mutate "a pinned tuple counted twice across rounds" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/msub(\$pin + \$lb; \$late)/' t_late
 mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/([\$pin, \$lb] | mmax)/' t_late
 mutate "the gate leaving out what an earlier round found there" 's/ \+ \$lb as \$p/ as \$p/' t_late_r2
+mutate "a finding called the pull request's without proof" 's/select\(\.fix_changed_code == false\) \| //' t_held_label
+mutate "changed code not seen" 's/ = same \] \|\| FIXCODE=true/ = same ] || :/' t_held_label
+mutate "a second finding of a proven tuple called proven" 's/if \$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\)/if \$c[\$k] != null/' t_held_label
 mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
 mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
 mutate "a decision not handed to the round" 's/ \| with_decisions\(\$dc; \$last\)\x27/\x27/' t_held

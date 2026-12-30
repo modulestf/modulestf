@@ -4,6 +4,7 @@
 #   perl decls.pl list <file>                 "<address>\t<default>" per declaration, sorted by the caller
 #   perl decls.pl changed <pinned> <judged>   one pattern per declaration of pinned the judged file dropped or
 #                                             changed other than by added lines
+#   perl decls.pl code <pinned> <judged>      "same" when both hold the same blocks, comments and order aside, else "differs"
 #   perl decls.pl same <kind> <judged> <pinned> <line> <patterns file>   "same" or "differs": kind is code (the
 #                                             top-level block that holds the line) or whole (the file)
 #
@@ -124,6 +125,10 @@ if ($cmd eq "list") {
   my ($p, $j) = map { blocks(slurp($_)) or exit 3 } @a[0, 1];
   my %j; push @{$j{$_->{address}}}, $_->{code} for decls($j);
   for my $d (decls($p)) { print "$d->{pattern}\n" unless grep { kept($d->{code}, $_) } @{$j{$d->{address}} || []} }
+} elsif ($cmd eq "code") {
+  my ($p, $j) = map { my $f = blocks(slurp($_)) or exit 3;
+    join "\0", sort map { my $b = $_; join "\n", grep { length } map { squash($_) } @{$f->{clean}}[$b->{s} .. $b->{e}] } @{$f->{b}} } @a[0, 1];
+  print $p eq $j ? "same\n" : "differs\n";
 } elsif ($cmd eq "same") {
   my ($kind, $jf, $pf, $line, $names) = @a;
   my ($js, $ps) = (slurp($jf), slurp($pf)); my $span;

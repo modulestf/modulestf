@@ -77,7 +77,7 @@ This skill owns the review loop: the maintainer gets `Review loop: caller` and m
 | D | Whenever an item waits for the user: `decisions`; show each with its options; wait for the user's own message; `decide`; then the next round |
 | 7, 6, 9 | Per round: `round`; maintainer; `wrappers`; `docs`; `commit`; `verify`; reviewer; `compare` |
 | 10 | `gate` |
-| 11 | Show the gate, with its `outside findings:`, `not-convention:`, `unattributed:`, `decided:`, `not mergeable:` and `already in the pull request:` lines; confirm; `push`; `checks` |
+| 11 | Show the gate, with its `outside findings:`, `not-convention:`, `unattributed:`, `decided:`, `not mergeable:`, `already in the pull request:` and `on code the fix did not change; the cause may be the fix:` lines; confirm; `push`; `checks` |
 | 12 | Confirm and post the review through pr-review; confirm and `replies`; `cleanup` |
 
 ## Read When
