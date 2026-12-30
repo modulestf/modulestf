@@ -177,7 +177,7 @@ A change to behaviour, such as dropping `compact()` around a list, is verified b
 | L3 | A curated fixture with the real provider, fake credentials, a prior state and a control run | The same, plus `curl` to fetch the pinned provider, hash-checked, before the sandboxed run |
 | L4 | The credentialed plan pass, a base and a head plan per example | An AWS profile and a review role, as in [Add a terraform plan pass](#add-a-terraform-plan-pass) |
 
-L1 to L3 run with the network denied, in a sandbox a canary proves before any command; on an unproven sandbox those levels are unverifiable. A trigger that ends verified, covered by a plan or inert passes, a refuted one blocks, and an unverifiable one makes the review inconclusive. Details: [verification-ladder.md](.agents/skills/terraform-module-reviewer/references/verification-ladder.md) and [ladder-pass.md](.agents/skills/terraform-module-pr-review/references/ladder-pass.md).
+L1 to L3 run with the network denied, in a sandbox a canary proves before any command; on an unproven sandbox those levels are unverifiable. They compare samples, which can show a difference and never rule one out: an `mtf-facts` release after v0.23.4 verifies by them only an expression that is the same at both revisions. A trigger that ends verified, covered by a plan or inert passes, a refuted one blocks, and an unverifiable one makes the review inconclusive. Details: [verification-ladder.md](.agents/skills/terraform-module-reviewer/references/verification-ladder.md) and [ladder-pass.md](.agents/skills/terraform-module-pr-review/references/ladder-pass.md).
 
 ## Limits
 

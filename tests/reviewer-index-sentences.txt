@@ -847,3 +847,6 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	An `inert` line settles its file for this rule: a file with one, such as a file with only a changed description, has no `trigger` line by design, and that is no gap.
 +	references/check-g-behaviour.md	An `inert` line settles nothing else: a defect you read in that file is reported under its own rule.
 +	references/check-g-behaviour.md	No `inert` line covers a `.tf.json` file or a file an HCL read site names: each needs its `trigger` line.
++	references/check-g-behaviour.md	An `mtf-facts` release after v0.23.4 never gives `complete` to a trigger whose expression changed, since the cases it compares are samples; an older one can.
++	references/check-g-behaviour.md	Without `complete` the trigger stays an unknown at rule 4 whatever the finding says.
++	references/check-g-behaviour.md	Judge its `change` lines all the same, and report the finding with no `explains`.
