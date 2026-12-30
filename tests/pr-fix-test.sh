@@ -36,6 +36,12 @@ JL() { jq -L "$(dirname "$FR")" -L "$SKILLS/terraform-module-pr-review/reference
 outof() { "$@" 2>&1; true; } # the output of a command expected to refuse, under pipefail
 
 REALGIT="$(command -v git)"
+# The suite needs an mtf-facts that reports what fix-run.sh reads: MTF_FACTS_BIN, else the one on PATH.
+REALFACTS="${MTF_FACTS_BIN:-$(command -v mtf-facts)}"
+if ! "${REALFACTS:-/nonexistent}" version --json 2> /dev/null | jq -e '.reports.changes == 1 and .reports.behaviour == 1 and ((["cmd:changes", "cmd:behaviour", "flag:changes:base", "flag:behaviour:base"] - .features) == [])' > /dev/null 2>&1; then
+  [ "${MTF_FACTS_REQUIRED:-}" != 1 ] || { echo "FAIL no usable mtf-facts, and MTF_FACTS_REQUIRED=1"; exit 1; }
+  echo "skip: pr-fix-test.sh needs an mtf-facts with the changes and behaviour reports (MTF_FACTS_BIN or PATH)"; exit 0
+fi
 FX="$TMP/fx"; REM="$TMP/remotes"; BIN="$TMP/bin"; WORK="$TMP/work"
 mkdir -p "$FX/api" "$REM" "$BIN" "$WORK" "$TMP/home/.aws" "$TMP/home/.config/gh" "$TMP/tmp"
 export HOME="$TMP/home" TMPDIR="$TMP/tmp"
@@ -145,9 +151,9 @@ fi
 if [ -n "$q" ]; then printf '%s\n' "$out" | jq -r "$q"; else printf '%s\n' "$out"; fi
 EOF
 chmod +x "$BIN/git" "$BIN/terraform" "$BIN/gh"
-# A failing mtf-facts shadows any installed one, so verify-pass.sh selects every example; the
-# rest of PATH stays whole, since the directory of an installed mtf-facts often holds jq and perl.
-printf '#!/bin/sh\nexit 1\n' > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
+# mtf-facts: the real one answers the version, changes and behaviour commands fix-run.sh reads; affected
+# fails, so verify-pass.sh selects every example. The rest of PATH stays whole.
+printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; esac\nexit 1\n' "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
 export PATH="$BIN:$PATH"
 # terraform-docs: the maintainer's pass installs nothing and downloads nothing. Its per-user cache
 # holds a stub under the real profile's hash, and its curl fails. The stub writes the region from
@@ -254,6 +260,7 @@ retrust() {
   for k in 1 2 3; do
     [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/dispositions.json"
   done
+  for k in 1 2 3; do for f in refused.txt unchanged.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
   for f in $list; do
     if [ -f "$RUN/$f" ]; then printf '%s %s\n' "$(shasum -a 256 < "$RUN/$f" | cut -d' ' -f1)" "$f"; else printf 'absent %s\n' "$f"; fi
   done > "$OUT/trust.sha256"
@@ -419,6 +426,8 @@ t_attrib() {
   # A3: a pinned tuple at any severity, compared repository-relative.
   [ "$(att "$(fnd structure.x MEDIUM main.tf)" "[$(fnd structure.x LOW main.tf)]" '["modules/b/x.md"]')" = "a main.tf" ] &&
   [ "$(att "$(fnd structure.x MEDIUM main.tf)" "[$(fnd structure.x LOW modules/x/main.tf)]" '[]' modules/x)" = "a modules/x/main.tf" ] &&
+  # A6: a file of an unchanged directory that names a declaration the fix changed.
+  [ "$(JL -r -n --argjson f "$(fnd structure.x MEDIUM examples/e/main.tf)" 'include "fix-run"; {findings: [$f], pinned: [], changed: ["main.tf"], prefix: "", refs: [0]} | attribution | .attributable | length')" = 1 ] &&
   # The count: a pinned LOW raised to MEDIUM on an unchanged file is introduced.
   [ "$(JL -c -n --argjson p "[$(fnd structure.x LOW main.tf)]" --argjson f "[$(fnd structure.x MEDIUM main.tf)]" 'include "fix-run";
       ({findings: $f, pinned: $p, changed: [], prefix: ""} | attribution) as $r | introduced([$p[] | fp("")]; [$r.attributable[] | fp("")])')" = \
@@ -426,7 +435,7 @@ t_attrib() {
   # The changed paths: under the prefix, made module-relative, a sibling directory left out.
   [ "$(JL -c -n 'include "fix-run"; "modules/x/a.tf\u0000modules/xy/b.tf\u0000c.tf\u0000" | module_paths("modules/x")')" = '["a.tf"]' ]
 }
-t_attrib; check "attribution: A1 to A5 with A5 first, an unchanged main.tf beside a changed variables.tf at the root and in a submodule, an unchanged directory, a HIGH and a MEDIUM at the module level, an empty and a malformed file, a pinned LOW raised to MEDIUM" $?
+t_attrib; check "attribution: A1 to A6 with A5 first, an unchanged main.tf beside a changed variables.tf at the root and in a submodule, an unchanged directory, a HIGH and a MEDIUM at the module level, an empty and a malformed file, a pinned LOW raised to MEDIUM" $?
 
 # --- 4c. Surfaced late (write-path.md, Surfaced Late, S1 to S3) -----------------------------------
 
@@ -438,27 +447,32 @@ late() { # finding, pinned findings, same (0 or 1) [, prefix]: "late", "fix" or 
 fl() { fnd "$1" "$2" "$3" | jq -c --argjson l "$4" '.line = $l'; }
 t_late() {
   local X='["structure.comment-redundant","main.tf","","MEDIUM"]'
-  # S1 and S2: an allowlisted rule with its span unchanged surfaces late; a changed span, a rule off the list and an allowlisted rule at HIGH do not.
+  # A finding of any rule and severity whose span is unchanged is the pull request's; one on a changed span is the fix's.
   [ "$(late "$(fl structure.comment-redundant MEDIUM main.tf 1)" '[]' 1)" = late ] &&
   [ "$(late "$(fl structure.grouping LOW main.tf 1)" '[]' 1)" = late ] &&
   [ "$(late "$(fl structure.comment-redundant MEDIUM main.tf 1)" '[]' 0)" = fix ] &&
-  [ "$(late "$(fl scope.boundary HIGH main.tf 1)" '[]' 1)" = fix ] &&
-  [ "$(late "$(fl structure.comment-redundant HIGH main.tf 1)" '[]' 1)" = fix ] &&
-  [ "$(late "$(fl structure.x MEDIUM main.tf 1)" '[]' 1)" = fix ] &&
-  # S3: a pinned tuple raised stays the fix's; an unattributed finding stays unattributed.
-  [ "$(late "$(fl structure.comment-redundant MEDIUM main.tf 1)" "[$(fnd structure.comment-redundant LOW main.tf)]" 1)" = fix ] &&
+  [ "$(late "$(fl scope.boundary HIGH main.tf 1)" '[]' 1)" = late ] &&
+  [ "$(late "$(fl scope.boundary HIGH main.tf 1)" '[]' 0)" = fix ] &&
+  [ "$(late "$(fl structure.x MEDIUM main.tf 1)" '[]' 1)" = late ] &&
+  # A pinned tuple raised on an unchanged span is reviewer variance; an unattributed finding stays unattributed.
+  [ "$(late "$(fl structure.x MEDIUM main.tf 1)" "[$(fnd structure.x LOW main.tf)]" 1)" = late ] &&
+  [ "$(late "$(fl structure.x MEDIUM main.tf 1)" "[$(fnd structure.x LOW main.tf)]" 0)" = fix ] &&
   [ "$(late "$(fl structure.comment-redundant MEDIUM modules/z/main.tf 1)" '[]' 1)" = unattributed ] &&
   [ "$(JL -r -n --argjson f "$(fl structure.comment-redundant MEDIUM variables.tf 1)" 'include "fix-run";
       {findings: [$f], pinned: [], changed: ["variables.tf"], prefix: "modules/x", same: [0]} | attribution | .late[0].file')" = modules/x/variables.tf ] &&
-  # The span kinds: grouping reads the whole file, the others the item.
-  [ "$(JL -r -n 'include "fix-run"; [{rule_id: "structure.grouping"}, {rule_id: "structure.comment-unsourced"}, {rule_id: "x.y"}] | map(span_kind) | join(" ")')" = "file item item" ] &&
+  # The span kinds: grouping reads the whole file, a comment rule the raw item, any other rule its whole file.
+  [ "$(JL -r -n 'include "fix-run"; [{rule_id: "structure.grouping", file: "a.tf"}, {rule_id: "structure.comment-unsourced", file: "a.tf"}, {rule_id: "x.y", file: "a.tf"}, {rule_id: "x.y", file: "README.md"}] | map(span_kind) | join(" ")')" = "file item whole whole" ] &&
   # Across rounds: a tuple late in two rounds counts once; a new finding with a late tuple is introduced.
   [ "$(JL -c -n 'include "fix-run"; [["a", "a"], ["a", "b"]] | mmax')" = '["a","a","b"]' ] &&
   [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([]; [$x]; [$x, $x]; [$x])')" = "[$X]" ] &&
   [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([]; [$x]; [$x]; [])')" = '[]' ] &&
-  [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([]; []; [$x]; [$x])')" = '[]' ]
+  [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([]; []; [$x]; [$x])')" = '[]' ] &&
+  # A pinned tuple that is itself on an unchanged span does not cover a second, new finding of the tuple, now or a round later.
+  [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([$x]; []; [$x, $x]; [$x])')" = "[$X]" ] &&
+  [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([$x]; [$x]; [$x, $x]; [])')" = "[$X]" ] &&
+  [ "$(JL -c -n --argjson x "$X" 'include "fix-run"; introduced_late([$x]; []; [$x]; [$x])')" = '[]' ]
 }
-t_late; check "surfaced late: an allowlisted rule with an unchanged span, a changed span, a rule off the list, an allowlisted rule at HIGH, a raised pinned tuple, an unattributed finding, the prefix, the span kinds, and the count across rounds" $?
+t_late; check "already in the pull request: an unchanged span at any rule and severity, a changed span, a raised pinned tuple, an unattributed finding, the prefix, the span kinds, and the count within and across rounds" $?
 
 # --- 5. Loop stops -----------------------------------------------------------------------------
 
@@ -619,7 +633,7 @@ t_e2e() {
   pages "repos/o/r/commits/$new/check-runs" '[{"total_count": 2, "check_runs": [{"id": 3, "name": "ci", "status": "completed", "conclusion": "failure"}]},
     {"total_count": 2, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'
   pages "repos/o/r/commits/$new/statuses" '[[{"id": 11, "context": "lint", "state": "pending"}], [{"id": 12, "context": "lint", "state": "success"}]]'
-  fr checks "$RUN" > "$TMP/checks.out" && grep -q '^checks: passing' "$TMP/checks.out" && grep -qx 'finished: clean, checks passing; the pushed head is planned only when the review of Step 12 ran with the AWS profile and review role' "$TMP/checks.out" ||
+  fr checks "$RUN" > "$TMP/checks.out" && grep -q '^checks: passing' "$TMP/checks.out" && grep -qx 'finished: clean, checks passing; checked: the last round review and the checks; not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable' "$TMP/checks.out" ||
     { cat "$TMP/checks.out"; return 1; }
   rm "$FX/api/repos/o/r/commits/$new/statuses.json"
   fr checks "$RUN" | grep -q '^checks: not finished, a checks read failed' || return 1
@@ -769,7 +783,7 @@ t_rounds() { # every attempt counts as a round, failed ones included
   fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 && return 1
   grep -q 'has had no docs step' "$TMP/c.out" && fr docs "$RUN" --round 1 > /dev/null || return 1
   fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 && return 1
-  grep -q 'changed nothing; the round still counts' "$TMP/c.out" || return 1
+  grep -q 'changed nothing; the round still counts toward the limit' "$TMP/c.out" || return 1
   fr round "$RUN" > /dev/null && fr round "$RUN" > /dev/null || return 1
   fr round "$RUN" > "$TMP/c.out" 2>&1 && return 1
   grep -q 'round 3 was the last' "$TMP/c.out" && fr cleanup "$RUN" > /dev/null
@@ -802,7 +816,7 @@ t_unattr() { # the cloudfront case: a finding on the title, which the fix did no
     grep -qx 'unattributed: prose.title-typo . MEDIUM' "$TMP/compare.out" && grep -q '^round 1: verdict clean, 0 open, 0 introduced$' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE || { cat "$TMP/gate.last"; return 1; }
-  grep -qx 'unattributed: prose.title-typo . MEDIUM' "$TMP/gate.last" && grep -q '^new SHA: ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  grep -qx 'unattributed: prose.title-typo . MEDIUM' "$TMP/gate.last" && grep -q '^new SHA: ' "$TMP/gate.last" && grep -q '^not mergeable: 1 blocking finding ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_unattr; check "attribution end to end: a title finding the fix did not cause is listed at compare and gate, the loop finishes and the gate passes" $?
@@ -815,7 +829,7 @@ t_intro_attr() { # a new file-level MEDIUM on an unchanged main.tf beside the ch
   fr cleanup "$RUN" > /dev/null
 }
 t_intro_attr; check "attribution end to end: a new file-level MEDIUM on an unchanged main.tf beside a changed variables.tf is introduced" $?
-LATEU="$(for k in a b c d e f g; do jq -n -c --arg k "$k" '{id: "F-02\($k)", rule_id: "prose.\($k)", severity: "MEDIUM", file: ".", line: 1, summary: "s", suggested_fix: "f"}'; done | jq -s -c .)"
+LATEU="$(for k in a b c d e f g; do jq -n -c --arg k "$k" '{id: "F-02\($k)", rule_id: "prose.\($k)", severity: "LOW", file: ".", line: 1, summary: "s", suggested_fix: "f"}'; done | jq -s -c .)"
 t_late_e2e() { # identical spans: allowlisted findings surface late, pass the gate and are all shown past the information cap
   fx_default
   jq -n -c --argjson u "$LATEU" '[{id: "F-010", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "extra.tf", line: 1, summary: "The comment restates the code.", suggested_fix: "Remove it."},
@@ -824,20 +838,20 @@ t_late_e2e() { # identical spans: allowlisted findings surface late, pass the ga
     {id: "F-013", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "notes.tf", line: 1, summary: "The comment restates the code.", suggested_fix: "Remove it."}] + $u' > "$TMP/fl.json"
   reviewed_run "$ROUND0" "$TMP/fl.json" || { cat "$TMP/compare.out"; return 1; }
   grep -qx 'round 1: verdict open, 3 open, 0 introduced' "$TMP/compare.out" &&
-    grep -qx 'surfaced late: structure.comment-redundant notes.tf:1 MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'surfaced late: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'surfaced late: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'already in the pull request: structure.comment-redundant notes.tf:1 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'already in the pull request: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/compare.out" &&
     grep -qx 'loop: the next round may start' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE || { cat "$TMP/gate.last"; return 1; }
   grep -q '^information: .* more lines in ' "$TMP/gate.last" &&
-    grep -qx 'surfaced late: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" &&
-    grep -qx 'surfaced late: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/gate.last" &&
-    grep -qx 'surfaced late: structure.grouping extra.tf:14 LOW' "$TMP/gate.last" && ! grep -q '^introduced:' "$TMP/gate.last" &&
+    grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" &&
+    grep -qx 'already in the pull request: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/gate.last" &&
+    grep -qx 'already in the pull request: structure.grouping extra.tf:14 LOW' "$TMP/gate.last" && ! grep -q '^introduced:' "$TMP/gate.last" &&
     grep -q '^new SHA: ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
-t_late_e2e; check "surfaced late end to end: allowlisted findings on spans the fix left byte-identical, CRLF included, are not introduced, pass the gate and are all shown past the information cap" $?
+t_late_e2e; check "already in the pull request, end to end: allowlisted findings on spans the fix left byte-identical, CRLF included, are not introduced, pass the gate and are all shown past the information cap" $?
 t_late_refuse() { # the cross review's cases: each is introduced and the gate refuses
   fx_default; new_run; round0 "$OUT"
   fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null || return 1
@@ -855,24 +869,26 @@ t_late_refuse() { # the cross review's cases: each is introduced and the gate re
     {id: "F-037", rule_id: "structure.comment-unsourced", severity: "MEDIUM", file: "notes.tf", line: 8, summary: "s", suggested_fix: "f"},
     {id: "F-038", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "notes.tf", line: 13, summary: "s", suggested_fix: "f"},
     {id: "F-039", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "notes.tf", line: 19, summary: "s", suggested_fix: "f"},
-    {id: "F-040", rule_id: "structure.z", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"}]' > "$TMP/fx.json"
+    {id: "F-040", rule_id: "structure.z", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"},
+    {id: "F-041", rule_id: "structure.grouping", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"}]' > "$TMP/fx.json"
   fr compare "$RUN" --round 1 --findings "$TMP/fx.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
-  grep -q '^round 1: verdict open, 10 open, 8 introduced$' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^surfaced late: .* notes.tf:' "$TMP/compare.out" &&
+  grep -q '^round 1: verdict open, 11 open, 8 introduced$' "$TMP/compare.out" &&
+    grep -qx '  introduced: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^on code the fix did not change.* notes.tf:' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.comment-unsourced notes.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: scope.boundary extra.tf  HIGH' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.x extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.comment-redundant extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.comment-redundant crlf.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.y main.tf  HIGH' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.y main.tf:1 HIGH' "$TMP/compare.out" &&
     grep -qx '  introduced: structure.z extra.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx 'surfaced late: structure.argument-order extra.tf:14 LOW' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
+    grep -qx '  introduced: structure.grouping extra.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.argument-order extra.tf:14 LOW' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
-  grep -qx 'introduced: structure.comment-redundant extra.tf MEDIUM' "$TMP/gate.last" && grep -qx 'introduced: structure.y main.tf HIGH' "$TMP/gate.last" ||
+  grep -qx 'introduced: structure.comment-redundant extra.tf MEDIUM' "$TMP/gate.last" && grep -qx 'introduced: scope.boundary extra.tf HIGH' "$TMP/gate.last" ||
     { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
-t_late_refuse; check "surfaced late end to end: an argument of a changed block, a nested header, a one-byte change in the span, a CRLF changed to LF, another file, a -diff attribute and a one-line or multi-line /* */ comment above a changed block are introduced and refused; an untouched item still surfaces late" $?
+t_late_refuse; check "already in the pull request, end to end: an argument of a changed block, a nested header, a one-byte change in the span, a CRLF changed to LF, a -diff attribute and a one-line or multi-line /* */ comment above a changed block are introduced and refused, and so is a finding on an untouched block of a file whose code changed; an untouched file's and an untouched item's of a text rule are not" $?
 t_late_r2() { # a finding late in round 1 and reported again in round 2 after the fix touched its span is not introduced
   fx_default
   jq -n -c '[{id: "F-040", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "extra.tf", line: 1, summary: "s", suggested_fix: "f"}]' > "$TMP/f2.json"
@@ -881,21 +897,23 @@ t_late_r2() { # a finding late in round 1 and reported again in round 2 after th
   perl -pi -e 's/x = "1"/x = "2"/' "$RUN/clone/extra.tf"; printf 'fix: trigger\n' > "$RUN/rounds/2/commit-message.txt"
   fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > /dev/null 2>&1 || return 1
   fr compare "$RUN" --round 2 --findings "$TMP/f2.json" > "$TMP/c2.out" 2>&1 || { cat "$TMP/c2.out"; return 1; }
-  grep -q '^round 2: verdict open, 1 open, 0 introduced$' "$TMP/c2.out" && ! grep -q '^surfaced late:' "$TMP/c2.out" || { cat "$TMP/c2.out"; return 1; }
+  grep -q '^round 2: verdict open, 1 open, 0 introduced$' "$TMP/c2.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/c2.out" || { cat "$TMP/c2.out"; return 1; }
+  # The gate still lists it as the pull request's, which round 1 proved.
+  GATE && grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" && grep -q '^not mergeable: 1 blocking finding ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
-t_late_r2; check "surfaced late end to end: a finding late in round 1 stays not introduced in round 2 when the fix changed its span" $?
+t_late_r2; check "already in the pull request, end to end: a finding late in round 1 stays not introduced in round 2 when the fix changed its span" $?
 t_late_fix_e2e() { # a MEDIUM on the line the fix reworded is introduced and blocks the gate
   fx_default
   jq -n -c '[{id: "F-013", rule_id: "structure.comment-wording", severity: "MEDIUM", file: "variables.tf", line: 6, summary: "The description is vague.", suggested_fix: "Reword it."}]' > "$TMP/fw.json"
   reviewed_run "$ROUND0" "$TMP/fw.json" || { cat "$TMP/compare.out"; return 1; }
-  grep -qx '  introduced: structure.comment-wording variables.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^surfaced late:' "$TMP/compare.out" ||
+  grep -qx '  introduced: structure.comment-wording variables.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
   grep -qx 'introduced: structure.comment-wording variables.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
-t_late_fix_e2e; check "surfaced late end to end: a MEDIUM on a line the fix reworded is introduced and blocks the gate" $?
+t_late_fix_e2e; check "already in the pull request, end to end: a MEDIUM on a line the fix reworded is introduced and blocks the gate" $?
 t_rows_attr() { # the open set and the loop rows read attributable findings only
   fx_default; jq -n --argjson f "$ROUND0B" --argjson x "$(fnd structure.x MEDIUM modules/zzz/main.tf)" '[$f[1], $x]' > "$TMP/fr.json"
   reviewed_run "$ROUND0B" "$TMP/fr.json" || { cat "$TMP/compare.out"; return 1; }
@@ -993,7 +1011,7 @@ t_ci() {
 }
 t_ci; check "identity: a CI environment is render-only" $?
 t_noident() {
-  fx_default; mv "$HOME/.gitconfig" "$HOME/.gitconfig.off"; new_run; mv "$HOME/.gitconfig.off" "$HOME/.gitconfig"
+  fx_default; echo '[]' > "$TMP/empty.json"; mv "$HOME/.gitconfig" "$HOME/.gitconfig.off"; new_run; mv "$HOME/.gitconfig.off" "$HOME/.gitconfig"
   grep -q '^commit identity: none, patch only' <<< "$P" && fr clone "$RUN" > "$TMP/t.out" 2>&1 && grep -q '^write path: B' "$TMP/t.out" &&
     round0 "$OUT" && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null && fr round "$RUN" > /dev/null || return 1
   fix_edit; fr commit "$RUN" --round 1 > /dev/null 2>&1 && return 1
@@ -1181,7 +1199,8 @@ t_nonact() { # F-007: every open item decided without an edit stops the loop as 
   fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
     fr round "$RUN" > /dev/null || return 1
   printf '[{"item": "F-001", "decision": "reject"}, {"item": "T-601", "decision": "needs-decision"}]\n' > "$RUN/rounds/1/dispositions.json"
-  printf '%s\n' "$ROUND0" > "$TMP/f1.json"
+  printf '%s\n' "$ROUND0" > "$TMP/f1.json"; printf 'none\n' > "$RUN/rounds/1/commit-message.txt"
+  fr docs "$RUN" --round 1 > /dev/null 2>&1; fr commit "$RUN" --round 1 > "$TMP/t.out" 2>&1 && grep -qx 'commit: none, round 1 applied no item and changed nothing' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   fr compare "$RUN" --round 1 --findings "$TMP/f1.json" > "$TMP/t.out" 2>&1 && grep -q '^loop: stop, every open item is non-actionable' "$TMP/t.out" ||
     { cat "$TMP/t.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
@@ -1200,6 +1219,7 @@ t_replies_merge() { # F-001: every round's reply drafts, the latest per item
   fr compare "$RUN" --round 1 --findings "$TMP/f1.json" > "$TMP/t.out" 2>&1 && grep -q '^loop: the next round may start' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   fr round "$RUN" > /dev/null || return 1
   printf '[{"item": "T-601", "body": "v2"}]\n' > "$RUN/rounds/2/replies.json"
+  echo '[]' > "$TMP/empty.json"; printf '# x\n' >> "$RUN/clone/main.tf"; printf 'fix\n' > "$RUN/rounds/2/commit-message.txt"; fr docs "$RUN" --round 2 > /dev/null && fr commit "$RUN" --round 2 > /dev/null || return 1
   fr compare "$RUN" --round 2 --findings "$TMP/empty.json" > /dev/null && fr gate "$RUN" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
   [ "$(jq -c 'sort_by(.item)' "$OUT/replies.json")" = '[{"item":"C-701","body":"c","endpoint":"repos/o/r/issues/7/comments"},{"item":"T-601","body":"v2","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] &&
     grep -qx 'reply: T-601 to repos/o/r/pulls/7/comments/601/replies' "$TMP/t.out" || { cat "$OUT/replies.json"; return 1; }
@@ -1357,11 +1377,11 @@ t_replies_confirm; check "replies: the drafts' digest and the live head must mat
 
 # --- 14b. No head code after a host write; the reply threads and posted replies; bot notices; bumped examples ---
 
-HW="round verify apply commit compare generate"
-hw_all() { # expected text: each of the six commands refuses with it, keeps the run and starts no terraform
+HW="decide round verify apply commit compare generate"
+hw_all() { # expected text: each of these commands refuses with it, keeps the run and starts no terraform
   local c a; : > "$TMP/tf-cwd.log"
   for c in $HW; do
-    case "$c" in verify | commit) a="--round 1" ;; compare) a="--round 1 --findings $TMP/empty.json" ;; apply) a="--item C-701" ;; *) a="" ;; esac
+    case "$c" in verify | commit) a="--round 1" ;; compare) a="--round 1 --findings $TMP/empty.json" ;; apply) a="--item C-701" ;; decide) a="--item F-001 --choice x" ;; *) a="" ;; esac
     # shellcheck disable=SC2086 # the arguments are split on purpose
     fr "$c" "$RUN" $a > "$TMP/t.out" 2>&1 && { echo "$c ran"; return 1; }
     grep -q "$1" "$TMP/t.out" && [ -d "$RUN" ] || { echo "$c:"; cat "$TMP/t.out"; return 1; }
@@ -1457,10 +1477,10 @@ t_left_out() { # a draft for a finding and one for an item decided no-request ar
   fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && echo '[]' > "$TMP/empty.json" && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > /dev/null || return 1
   printf '[{"item": "F-001", "body": "Fixed."}, {"item": "C-701", "body": "Noted."}, {"item": "T-602", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
   GATE && grep -qxF 'reply drafts left out: F-001 (no comment to answer), C-701 (no-request)' "$TMP/gate.last" && [ "$(jq -c . "$OUT/replies.json")" = '[{"item":"T-602","body":"Fixed.","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] || { cat "$TMP/gate.last"; return 1; }
-  # A no-request on a person's comment, in a round no comparison judged, drops nothing.
-  mkdir "$RUN/rounds/2"; printf '[{"item": "T-602", "decision": "no-request"}]\n' > "$RUN/rounds/2/dispositions.json"
-  GATE && [ "$(jq -c 'map(.item)' "$OUT/replies.json")" = '["T-602"]' ] || { cat "$TMP/gate.last"; return 1; }
-  rm -r "${RUN:?}/rounds/2"
+  # A no-request on a person's item, which compare refuses, still drops no draft here, of its own round or an earlier one.
+  local x; x="$(jq -n -c '[{item: "T-602", body: "a", round: 1}, {item: "C-701", body: "b", round: 1}, {item: "V-501", body: "c", round: 1}]' | JL -c --slurpfile s "$RUN/state.json" --slurpfile it "$RUN/items.json" 'include "fix-run";
+    reply_drafts($s[0]; $it[0]; [{item: "T-602", decision: "no-request", round: 1}, {item: "V-501", decision: "no-request", round: 2}, {item: "C-701", decision: "no-request", round: 2}]; []) | map([.item, .out])')"
+  [ "$x" = '[["T-602",null],["C-701","no-request"],["V-501",null]]' ] || { echo "$x"; return 1; }
   : > "$FX/posted.log"
   fr replies "$RUN" --target o/r#7 --file "$OUT/replies.json" --confirm-items T-602 --confirm-head "$H" --confirm-replies "$(sed -n 's/^replies sha256: //p' "$TMP/gate.last")" > "$TMP/t.out" 2>&1 &&
     [ -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
@@ -1539,6 +1559,7 @@ t_no_request() { # a bot's notice takes no-request and closes; a finding, a pers
   fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
     fr round "$RUN" > /dev/null || return 1
   printf '[{"item": "V-501", "decision": "no-request"}]\n' > "$RUN/rounds/1/dispositions.json"
+  echo '[]' > "$TMP/empty.json"; printf 'none\n' > "$RUN/rounds/1/commit-message.txt"; fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
   fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/t.out" 2>&1 && return 1
   grep -q 'no-request on an item that is no bot comment' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   printf '[{"item": "C-701", "decision": "no-request"}]\n' > "$RUN/rounds/1/dispositions.json"
@@ -1659,6 +1680,7 @@ t_plan_text() { # each review of the run is told to take the pair, and the missi
   for s in "Step 3" "Step 12"; do
     sec "$s" | grep -F 'review-run.sh prepare' | grep -qF -- '`--profile <name> --role-arn <arn>` when the user named both' || { echo "$s"; return 1; }
   done
+  sec "Generated-Only" | grep -F 'review-run.sh prepare' | grep -qF -- '`--module-profile <id>` when the user named one' && sec "Step 11" | grep -qF 'or it planned no example' && sec "Step 11" | grep -qF 'only the full review after the push decides whether the pull request is mergeable' &&
   sec "Generated-Only" | grep -F 'review-run.sh prepare' | grep -qF -- '`--profile <name> --role-arn <arn>` when the user named both' &&
     sec "Step 11" | grep -qF 'So a run can end finished with no plan of the pushed head at all.' && sec "Step 11" | grep -qF 'the `plan:` line, with and without the AWS profile' &&
     sec "Step 0" | grep -qF 'Never take either from the environment, the head, anything fetched from GitHub' &&
@@ -2222,7 +2244,7 @@ t_wrap_b_outdated_() { # path B: the index tree's wrapper out of date is refused
   grep -qx 'wrapper out of date: wrappers/versions.tf' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   next_round 2 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: updated wrappers/versions.tf' "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
   fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr compare "$RUN" --round 2 --findings "$TMP/empty.json" > /dev/null 2>&1 || return 1
-  GATE && grep -q '^write path: B' "$TMP/gate.last" && grep -q '^+++ b/wrappers/versions.tf' "$OUT/fix.patch" || { cat "$TMP/gate.last"; return 1; }
+  GATE && grep -q '^write path: B' "$TMP/gate.last" && grep -qx 'plan: the fix has not been planned, and nothing is pushed on path B, so no review of this run plans it' "$TMP/gate.last" && grep -q '^+++ b/wrappers/versions.tf' "$OUT/fix.patch" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_wrap_b_outdated() { pilot t_wrap_b_outdated_; }
@@ -2494,6 +2516,570 @@ t_gen_refuse_() { # README prose beside the region, or another path: refused at 
 t_gen_refuse() { pilot t_gen_refuse_; }
 t_gen_refuse; check "generated-only: a commit that edits README prose beside the region, prose added after it, or another path is refused at gate and push, with nothing pushed" $?
 
+# --- 18. What the pull request adds, the user's decisions, defects already there, stale wrappers --
+# The module is cut from two live pilot pull requests: "alarm" adds an alarm, its variables and their
+# wrapper lines, and "redrive" an input with no validation that a later merge argument overrides.
+
+SQ="$WORK/sqs"
+RG init -q "$SQ"; mkdir -p "$SQ/examples/complete"
+cp -R "$WFX/sqs/base/." "$SQ/"
+printf 'module "this" {\n  source     = "../.."\n  create_dlq = true\n}\n' > "$SQ/examples/complete/main.tf"
+RG -C "$SQ" add -A; RG -C "$SQ" commit -qm base; SB="$(RG -C "$SQ" rev-parse HEAD)"
+sq_head() { # branch, fixture: a head on the base
+  RG -C "$SQ" checkout -q -b "$1" "$SB"; cp -R "$WFX/sqs/$2/." "$SQ/"
+}
+sq_head alarm alarm; RG -C "$SQ" add -A; RG -C "$SQ" commit -qm alarm; SA="$(RG -C "$SQ" rev-parse HEAD)"
+sq_head redrive redrive; RG -C "$SQ" add -A; RG -C "$SQ" commit -qm redrive; SR="$(RG -C "$SQ" rev-parse HEAD)"
+# A head that adds the input, a use of it and a new example, and leaves the wrapper of the base.
+sq_head nowrap redrive; cp "$WFX/sqs/base/wrappers/main.tf" "$SQ/wrappers/main.tf"; mkdir "$SQ/examples/extra"
+printf 'module "extra" {\n  source = "../.."\n}\n' > "$SQ/examples/extra/main.tf"
+RG -C "$SQ" add -A; RG -C "$SQ" commit -qm nowrap; SN="$(RG -C "$SQ" rev-parse HEAD)"
+RG -C "$SQ" branch -q -f feat "$SR"; RG -C "$SQ" checkout -q feat
+SQ0='[{"id": "F-002", "rule_id": "scope.boundary", "severity": "HIGH", "file": "main.tf", "line": 40, "summary": "`aws_cloudwatch_metric_alarm` is outside the root module boundary.",
+  "suggested_fix": "Remove `resource \"aws_cloudwatch_metric_alarm\" \"dlq\"` and its seven variables."},
+  {"id": "F-004", "rule_id": "coverage.attribute-not-output", "severity": "MEDIUM", "file": "main.tf", "line": 40, "summary": "No output exposes the `arn` of the alarm.", "suggested_fix": "Add the output."}]'
+SR0='[{"id": "F-002", "rule_id": "structure.validation-missing", "severity": "MEDIUM", "file": "variables.tf", "line": 25, "summary": "`variable \"dlq_redrive_permission\"` has no validation.", "suggested_fix": "Add a `validation` block."},
+  {"id": "F-004", "rule_id": "structure.comment-unsourced", "severity": "LOW", "file": "main.tf", "line": 35, "summary": "The comment has no source.", "suggested_fix": "Remove the comment."}]'
+sq_run() { # head, round 0 findings: prepare, clone, items and round 1 on that head
+  use "$SQ" "$SB" "$1"; fx_default; echo '[]' > "$TMP/empty.json"; new_run; round0 "$OUT" "$2"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > "$TMP/i.out" 2>&1 && sq_round 1
+}
+sq_round() { fr round "$RUN" > "$TMP/r.out" 2>&1 && printf 'fix\n' > "$RUN/rounds/$1/commit-message.txt" || { cat "$TMP/r.out"; return 1; }; }
+sq_commit() { fr docs "$RUN" --round "$1" > /dev/null 2>&1; fr commit "$RUN" --round "$1" > "$TMP/c.out" 2>&1; } # round
+sq_ok() { sq_commit "$1" || { cat "$TMP/c.out"; return 1; }; }
+sq_refused() { # round, expected lines...: commit refuses with each line, keeps the ref and restores the work tree
+  local n="$1" l h; shift; h="$(CG rev-parse HEAD)"
+  sq_commit "$n" && { echo "committed"; return 1; }
+  for l in "$@"; do grep -qxF -- "$l" "$TMP/c.out" || { echo "missing: $l"; cat "$TMP/c.out"; return 1; }; done
+  [ "$(CG rev-parse HEAD)" = "$h" ] && clean_tree
+}
+sq_file() { cp "$WFX/sqs/$1/$2" "$RUN/clone/$2"; } # fixture side, file: the maintainer's edit back to that side
+no_alarm() { perl -0pi -e 's/\nresource "aws_cloudwatch_metric_alarm" "dlq" \{.*?\n\}\n//s' "$RUN/clone/main.tf"; }
+RMS="removes what the pull request adds:"
+ALARM="aws_cloudwatch_metric_alarm.dlq"
+AVARS="create_dlq_alarm dlq_alarm_actions dlq_alarm_evaluation_periods dlq_alarm_ok_actions dlq_alarm_period dlq_alarm_threshold dlq_alarm_warm_up_configuration"
+
+sq_disp() { printf '%s\n' "$2" > "$RUN/rounds/$1/dispositions.json"; } # round, table
+sq_compare() { fr compare "$RUN" --round "$1" --findings "$2" > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }; } # round, findings file
+sq_has() { local f="$1" l; shift; for l in "$@"; do grep -qxF -- "$l" "$f" || { echo "missing: $l"; cat "$f"; return 1; }; done; } # file, whole lines...
+sq_not() { local f="$1" l; shift; for l in "$@"; do ! grep -qF -- "$l" "$f" || { echo "unexpected: $l"; cat "$f"; return 1; }; done; }
+sq_end() { fr cleanup "$RUN" > /dev/null; }
+sq_output() { printf 'output "dead_letter_queue_alarm_arn" {\n  value = try(aws_cloudwatch_metric_alarm.dlq[0].arn, null)\n}\n' > "$RUN/clone/outputs.tf"; }
+owner_asks() { # the pilot's owner asks for an output of the alarm, on the conversation
+  pages repos/o/r/pulls/7/comments '[[]]'
+  pages repos/o/r/issues/7/comments '[[{"id": 801, "user": {"id": 42, "login": "bob", "type": "User"}, "author_association": "MEMBER", "body": "Please add a dead_letter_queue_alarm_arn output."}]]'
+}
+sq1_run() { # the first pilot: the alarm, the owner's comment and the scope.boundary finding against it
+  use "$SQ" "$SB" "$SA"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SA"; owner_asks; echo '[]' > "$TMP/empty.json"; new_run; round0 "$OUT" "$SQ0"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > "$TMP/i.out" 2>&1
+}
+BOUND="$(jq -c '[.[0]]' <<< "$SQ0")" # the finding a review repeats while the alarm stays
+
+t_pilot1_keep_() { # path 1 of the first pilot: the user keeps the alarm before round 1
+  sq1_run && fr decisions "$RUN" > "$TMP/d.out" 2>&1 || return 1
+  # Before round 1 each item the round would edit for is shown with its id, so there is something to decide on.
+  sq_has "$TMP/d.out" 'open decisions: 0' 'applied in round 1 unless the user decides otherwise: 3' 'item: F-002 maintainer main.tf:40' 'item: C-801 maintainer' '  | Please add a dead_letter_queue_alarm_arn output.' || return 1
+  fr decide "$RUN" --item F-002 --choice "Keep the alarm." > /dev/null 2>&1 && sq_round 1 && grep -q '^Decided by the user: F-002 ' "$RUN/rounds/1/task.md" || return 1
+  sq_output; sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]'
+  printf '[{"item": "C-801", "body": "Fixed in <sha>: added."}]\n' > "$RUN/rounds/1/replies.json"
+  sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" 'verdict: open at round 1' 'decided: F-002 (after round 0): Keep the alarm.' '  round 1: reject' 'already in the pull request: scope.boundary main.tf:40 HIGH' \
+    'not mergeable: 1 blocking finding that the fix is not known to have caused still open; the push does not fix it' 'not validated: wrappers, which no step of this run validates' &&
+    sq_not "$TMP/gate.last" 'open item' 'not carried out' && jq -e 'length == 1' "$OUT/replies.json" > /dev/null && sq_end
+}
+t_pilot1_keep() { pilot t_pilot1_keep_; }
+t_pilot1_keep; check "pilot 1, kept: decisions shows every item before round 1, the user keeps the alarm, the owner's output lands, and the gate shows the choice, what became of it and the finding still open" $?
+
+t_pilot1_refused_() { # path 2: the maintainer removes the alarm; the refused round leaves nothing but its questions; the user keeps it
+  local v l=()
+  sq1_run && sq_round 1 || return 1
+  grep -q '^Removals: a fix that removes or disables .* is needs-decision' "$RUN/rounds/1/task.md" && grep -q '^Inputs: ' "$RUN/rounds/1/task.md" || { cat "$RUN/rounds/1/task.md"; return 1; }
+  sq_file base main.tf; sq_file base variables.tf
+  sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "needs-decision"}, {"item": "C-801", "decision": "out-of-scope"}]'
+  printf '[{"item": "C-801", "body": "Out of scope: the alarm was removed."}, {"item": "F-004", "body": "Needs a decision: which output?"}]\n' > "$RUN/rounds/1/replies.json"
+  for v in $AVARS; do l+=("$RMS var.$v"); done
+  sq_refused 1 "$RMS $ALARM" "${l[@]}" "next: the user decides each removal: decisions $RUN" || return 1
+  # The item behind the refusal and the round's own question wait; the owner's request is open again.
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 2' 'decision: F-002 maintainer main.tf:40' '  why | commit refused a removal that this item may have asked for' \
+    'decision: F-004 maintainer main.tf:40' '  question | Needs a decision: which output?' "removal refused at commit, not made: $ALARM" || return 1
+  # Another round that changes one comment is no resolution, and the gate says what is open.
+  sq_round 2 && jq -e 'any(.[]; .id == "C-801" and .apply)' "$RUN/rounds/2/items.json" > /dev/null || { cat "$RUN/rounds/2/items.json"; return 1; }
+  printf '# still here\n' >> "$RUN/clone/main.tf"; sq_ok 2 && jq -c . <<< "$SQ0" > "$TMP/b.json" && sq_compare 2 "$TMP/b.json" && GATE && return 1
+  sq_has "$TMP/gate.last" 'no item is resolved' && [ ! -e "$OUT/replies.json" ] || { echo "a refused round's draft"; return 1; }
+  sq_end
+  # The same start, then the user keeps the alarm and round 2 does what the owner asked.
+  sq1_run && sq_round 1 && sq_file base main.tf; sq_file base variables.tf
+  sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "C-801", "decision": "out-of-scope"}]'
+  printf '[{"item": "C-801", "body": "Out of scope: the alarm was removed."}]\n' > "$RUN/rounds/1/replies.json"
+  sq_refused 1 "$RMS $ALARM" && fr decide "$RUN" --item F-002 --choice "Keep the alarm." > /dev/null 2>&1 && fr decide "$RUN" --item C-801 --choice "Add the output." > "$TMP/d.out" 2>&1 || { cat "$TMP/d.out"; return 1; }
+  sq_round 2 && sq_output && sq_disp 2 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]'
+  printf '[{"item": "C-801", "body": "Fixed in <sha>: added."}]\n' > "$RUN/rounds/2/replies.json"
+  sq_ok 2 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 2 "$TMP/b.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" 'decided: F-002 (after round 1): Keep the alarm.' 'decided: C-801 (after round 1): Add the output.' '  round 2: apply' "removal refused at commit, not made: $ALARM" &&
+    [ "$(jq -r '.[].body' "$OUT/replies.json")" = "Fixed in <sha>: added." ] && sq_end
+}
+t_pilot1_refused() { pilot t_pilot1_refused_; }
+t_pilot1_refused; check "pilot 1, refused: a refused round closes no item, resolves nothing and leaves no reply draft, while its questions and the item behind the removal stay with their ids; the user keeps the alarm and the owner's output lands" $?
+
+t_pilot1_remove_() { # path 3: the user lets the alarm go; its inputs cannot go here, since the wrapper passes them
+  local v a=(--remove "$ALARM"); for v in $AVARS; do a+=(--remove "var.$v"); done
+  sq1_run || return 1
+  # Refused: an address the pull request does not add, and one that is not one plain line.
+  for v in aws_sqs_queue.dlq var.create var.none examples/complete:module.this "$ALARM.x" x:var.create_dlq_alarm; do
+    fr decide "$RUN" --item F-002 --choice x --remove "$v" > "$TMP/d.out" 2>&1 && { echo "took $v"; return 1; }
+    grep -qF "is not an address the pull request adds" "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  done
+  for v in ../x:var.create "$ALARM"$'\nvar.create' "$ALARM"$'\033[2J' "$ALARM x"; do
+    fr decide "$RUN" --item F-002 --choice x --remove "$v" > "$TMP/d.out" 2>&1; [ $? = 2 ] || { echo "took $v"; return 1; }; done
+  [ ! -e "$RUN/decisions.json" ] || return 1
+  fr decide "$RUN" --item F-002 --choice "Remove it all." "${a[@]}" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" || { cat "$TMP/d.out"; return 1; }
+  sq_round 1 && sq_file base main.tf; sq_file base variables.tf; sq_disp 1 '[{"item": "F-002", "decision": "apply"}]'
+  sq_refused 1 "wrapper out of date: wrappers/main.tf: the fix changes inputs of its module ($AVARS), and only the terraform_wrapper_module_for_each hook regenerates it: a person makes this fix and runs the hook" && sq_not "$TMP/c.out" "$RMS" || return 1
+  sq_round 2 && grep -q '^Refused in round 1: wrapper out of date: wrappers/main.tf: ' "$RUN/rounds/2/task.md" || { cat "$RUN/rounds/2/task.md"; return 1; }
+  # Commented out is removed too, and here it is allowed; the inputs stay for a person.
+  perl -0pi -e 's/(resource "aws_cloudwatch_metric_alarm" "dlq" \{.*?\n\}\n)/\/*\n$1*\/\n/s' "$RUN/clone/main.tf"
+  sq_disp 2 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "out-of-scope"}, {"item": "C-801", "decision": "out-of-scope"}]'
+  sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" 'decided: F-002 (after round 0): Remove it all.' '  round 2: apply' "  may remove, as decided: $ALARM" && sq_end
+}
+t_pilot1_remove() { pilot t_pilot1_remove_; }
+t_pilot1_remove; check "pilot 1, removed: decide takes only single-line addresses the pull request adds, the removal of the alarm passes once decided, and that of its inputs is refused with the wrapper and the hook named" $?
+
+t_remove_() { # commented out without a decision; a later decision takes a removal back; no round left
+  sq_run "$SA" "$SQ0" && perl -0pi -e 's/(resource "aws_cloudwatch_metric_alarm" "dlq" \{.*?\n\}\n)/\/*\n$1*\/\n/s' "$RUN/clone/main.tf" &&
+    sq_refused 1 "$RMS $ALARM" && sq_not "$TMP/c.out" "$RMS var" || return 1
+  fr decide "$RUN" --item F-002 --choice remove --remove "$ALARM" > /dev/null 2>&1 && fr decide "$RUN" --item F-002 --choice "no, keep it" > /dev/null 2>&1 || return 1
+  sq_round 2 && no_alarm && sq_refused 2 "$RMS $ALARM" || return 1
+  # Round 3 is the last: nothing asks a question whose answer cannot be recorded.
+  sq_round 3 && printf '# x\n' >> "$RUN/clone/main.tf" && sq_disp 3 '[{"item": "F-002", "decision": "needs-decision"}]' && sq_ok 3 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 3 "$TMP/b.json" || return 1
+  sq_not "$TMP/c.out" 'open decisions:' && fr decide "$RUN" --item F-002 --choice x > "$TMP/d.out" 2>&1 && return 1
+  grep -q 'round 3 was the last' "$TMP/d.out" && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && grep -q '^next: round 3 was the last, so no round can take an answer' "$TMP/d.out" && sq_not "$TMP/d.out" 'decide ' && sq_end
+}
+t_remove() { pilot t_remove_; }
+t_remove; check "removals: commented out is removed, a later decision takes a removal back, and after round 3 no question is asked" $?
+
+t_remove_gate_() { # the gate judges the tree by itself; an example the pull request adds
+  sq_run "$SN" "$SR0" || return 1
+  rm "$RUN/clone/examples/extra/main.tf"
+  sq_refused 1 "$RMS examples/extra:module.extra" || return 1
+  sq_round 2 && printf '# x\n' >> "$RUN/clone/main.tf" && sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  local c; c="$(craft "$(CG rev-parse HEAD)" 'rm examples/extra/main.tf')" && CG update-ref --no-deref HEAD "$c" || return 1
+  GATE && return 1
+  sq_has "$TMP/gate.last" "$RMS examples/extra:module.extra" && sq_end
+}
+t_remove_gate() { pilot t_remove_gate_; }
+t_remove_gate; check "removals: an example the pull request adds, and the gate judges the tree itself" $?
+
+# A head whose declarations a reader of lines would miss: after a comment's end, after a byte order mark, and beside
+# a file Terraform ignores that declares the same name.
+sq_head odd redrive
+printf '/* The URL.\n*/ output "after" {\n  value = 1\n}\n' > "$SQ/after.tf"; printf '\357\273\277output "bom" {\n  value = 1\n}\n' > "$SQ/bom.tf"
+printf 'output "masked" {\n  value = 1\n}\n' > "$SQ/masked.tf"; printf 'output "masked" {\n  value = 1\n}\n' > "$SQ/.backup.tf"
+printf 'output "moved" {\n  value = 1\n}\n' > "$SQ/moved.tf"
+RG -C "$SQ" add -A -f; RG -C "$SQ" commit -qm odd; SO="$(RG -C "$SQ" rev-parse HEAD)"
+printf 'module "extra" {\n  source = "../.."\n  created = module.other.moved\n}\n' > "$SQ/examples/complete/uses.tf"; printf '{"output": {"j": {"value": 1}}}\n' > "$SQ/j.tf.json"
+RG -C "$SQ" add -A -f; RG -C "$SQ" commit -qm json; SJ="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+t_engine_() { # what the engine reads: every declared form, a move in the directory, and a refusal for what it cannot read
+  sq_run "$SO" "$SR0" || return 1
+  rm "$RUN/clone/after.tf" "$RUN/clone/bom.tf" "$RUN/clone/masked.tf"
+  sq_refused 1 "$RMS output.after" "$RMS output.bom" "$RMS output.masked" || return 1
+  sq_round 2 && cat "$RUN/clone/moved.tf" >> "$RUN/clone/variables.tf" && rm "$RUN/clone/moved.tf" && sq_ok 2 || return 1
+  sq_round 3 && printf 'variable "x" {\n' >> "$RUN/clone/variables.tf" && sq_refused 3 'declarations unreadable: variables.tf (parse-error)' && sq_end || return 1
+  # A file of the author the engine does not read, in a directory the fix touches; another directory is no matter.
+  sq_run "$SJ" "$SR0" && printf '# x\n' >> "$RUN/clone/main.tf" && sq_refused 1 'declarations unreadable: j.tf.json (json)' || return 1
+  sq_round 2 && printf '# x\n' >> "$RUN/clone/examples/complete/main.tf" && sq_ok 2 || return 1
+  # No usable engine: commit, compare and gate refuse, and prepare refuses before any read.
+  touch "$TMP/facts-fail"
+  sq_compare 2 "$TMP/empty.json" > /dev/null; local rc=$?; grep -q 'mtf-facts is needed to read what a fix removes and changes, and none is usable' "$TMP/c.out" || rc=0
+  : > "$FX/gh-argv.log"; local n; n="$(ls -A "$TMP/tmp" | wc -l)"
+  fr prepare --repo o/r --pr 7 > "$TMP/t.out" 2>&1 && rc=0; rm -f "$TMP/facts-fail"
+  [ "$rc" = 1 ] && grep -q 'mtf-facts-install.sh <directory>' "$TMP/t.out" && [ ! -s "$FX/gh-argv.log" ] && [ "$(ls -A "$TMP/tmp" | wc -l)" = "$n" ] || { cat "$TMP/t.out" "$TMP/c.out"; return 1; }
+  sq_end
+}
+t_engine() { pilot t_engine_; }
+t_engine; check "declarations: an output after a comment's end, after a byte order mark or masked by a file Terraform ignores is seen, a move is no removal, and an unread file, a broken fix and no usable mtf-facts refuse, the last at prepare before any read" $?
+t_engine_none_() { # the engine fails at the commit: refused with the install step
+  sq_run "$SR" "$SR0" && printf '# x\n' >> "$RUN/clone/main.tf" && touch "$TMP/facts-fail" || return 1
+  fr docs "$RUN" --round 1 > /dev/null 2>&1; fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1; local rc=$?; rm -f "$TMP/facts-fail"
+  [ "$rc" = 1 ] && grep -q '^mtf-facts is needed to read what a fix removes and changes, and none is usable' "$TMP/c.out" && clean_tree && sq_end
+}
+t_engine_none() { pilot t_engine_none_; }
+t_engine_none; check "declarations: a commit with no usable mtf-facts is refused with the install step" $?
+t_refused_resolved_() { # only a comment item, applied in a refused round: nothing is resolved by a later comment
+  sq1_run && sq_round 1 && no_alarm && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_refused 1 "$RMS $ALARM" || return 1
+  sq_round 2 && printf '# still here\n' >> "$RUN/clone/main.tf" && sq_ok 2 && printf '%s\n' "$SQ0" > "$TMP/b.json" && sq_compare 2 "$TMP/b.json" || return 1
+  GATE && return 1
+  sq_has "$TMP/gate.last" 'no item is resolved' && sq_end
+}
+t_refused_resolved() { pilot t_refused_resolved_; }
+t_refused_resolved; check "a refused round: its applied comment item resolves nothing at the gate" $?
+t_capped_() { # more changes than the engine reports
+  sq_run "$SR" "$SR0" || return 1
+  local k; mkdir "$RUN/clone/modules" "$RUN/clone/modules/n"; for k in $(seq 45); do printf 'variable "v%s" {\n  default = 1\n}\n' "$k"; done > "$RUN/clone/modules/n/main.tf"
+  sq_refused 1 'declarations unreadable: more changes than mtf-facts reports' && sq_end
+}
+t_capped() { pilot t_capped_; }
+t_capped; check "declarations: a fix with more changes than the engine reports is refused" $?
+
+redrive_fix() { # the second pilot's round 1: the validation added, the comment removed
+  perl -0pi -e 's/(default     = "byQueue"\n)\}/$1\n  validation {\n    condition     = contains(["allowAll", "byQueue", "denyAll"], var.dlq_redrive_permission)\n    error_message = "Must be allowAll, byQueue or denyAll."\n  }\n}/' "$RUN/clone/variables.tf"
+  perl -ni -e 'print unless /Amazon SQS accepts source queues only/' "$RUN/clone/main.tf"
+}
+t_inputs_() { # a fix that changes the inputs of a module with a wrapper is refused, naming the file and the hook
+  local W="only the terraform_wrapper_module_for_each hook regenerates it: a person makes this fix and runs the hook" e
+  for e in 'printf "\nvariable \"added\" {\n  type    = bool\n  default = null\n}\n" >> variables.tf|added' "perl -pi -e 's/\"byQueue\"\$/\"by  Queue\"/' variables.tf|dlq_redrive_permission" \
+    "perl -ni -e 'print unless /\"byQueue\"\$/' variables.tf|dlq_redrive_permission"; do
+    sq_run "$SR" "$SR0" && (cd "$RUN/clone" && eval "${e%|*}") && sq_refused 1 "wrapper out of date: wrappers/main.tf: the fix changes inputs of its module (${e##*|}), and $W" && sq_end || { echo "$e"; return 1; }
+  done
+  # White space inside a string default is a change of it.
+  sq_run "$SW" "$SR0" && perl -pi -e 's/a  b/a b/' "$RUN/clone/variables.tf" && sq_refused 1 "wrapper out of date: wrappers/main.tf: the fix changes inputs of its module (spaced), and $W" && sq_end || return 1
+  # A validation and a description change no input. verify and the gate say what was not validated.
+  sq_run "$SR" "$SR0" && redrive_fix && perl -pi -e 's/Which source queues/The source queues that/' "$RUN/clone/variables.tf" && sq_ok 1 || return 1
+  fr verify "$RUN" --round 1 > "$TMP/v.out" 2>&1 && grep -qx 'verify: 1 validate passed, 1 not validated: wrappers' "$TMP/v.out" &&
+    grep -qx 'wrappers: not validated wrappers' "$RUN/rounds/1/review-task.md" && sq_end || { cat "$TMP/v.out"; return 1; }
+  # The pull request never regenerated its wrapper: a decided removal of its input makes the wrapper right again.
+  sq_run "$SN" "$SR0" && fr decide "$RUN" --item F-002 --choice "Drop the input." --remove var.dlq_redrive_permission > /dev/null 2>&1 || return 1
+  sq_file base main.tf; sq_file base variables.tf; sq_ok 1 && sq_end
+}
+t_inputs() { pilot t_inputs_; }
+sq_head spaced redrive; printf '\nvariable "spaced" {\n  type    = string\n  default = "a  b"\n}\n' >> "$SQ/variables.tf"; RG -C "$SQ" commit -qam spaced; SW="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+t_inputs; check "wrapper inputs: an added input and an added, dropped or changed default, white space in a string included, are refused at commit naming the wrapper and the hook, a validation and a description are not; verify names the wrapper it did not validate" $?
+
+t_person_() { # a choice this run cannot carry out: the round is refused once, then the item is a person's and the other fixes land
+  local F5='[{"id": "F-002", "rule_id": "structure.validation-missing", "severity": "MEDIUM", "file": "variables.tf", "line": 25, "summary": "`variable \"dlq_redrive_permission\"` has no validation.", "suggested_fix": "Add a `validation` block."},
+    {"id": "F-005", "rule_id": "coverage.optional-argument-unexposed", "severity": "MEDIUM", "file": "main.tf", "line": 25, "summary": "An argument is not exposed.", "suggested_fix": "needs decision: (a) Add a variable. (b) Document it."}]'
+  sq_run "$SR" "$F5" && printf '\nvariable "added" {\n  default = null\n}\n' >> "$RUN/clone/variables.tf" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-005", "decision": "apply"}]' || return 1
+  sq_commit 1 && return 1
+  sq_round 2 && grep -q '^Refused in round 1: .*(added).*"reason": "wrapper-inputs"' "$RUN/rounds/2/task.md" || { cat "$RUN/rounds/2/task.md"; return 1; }
+  redrive_fix; sq_disp 2 '[{"item": "F-002", "decision": "apply"}, {"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}]'
+  jq -c '[.[1]]' <<< "$F5" > "$TMP/f5.json"; sq_ok 2 && sq_compare 2 "$TMP/f5.json" || return 1
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && grep -q '^  note | this run cannot change the inputs of a module with a generated wrapper: a person ' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  fr decide "$RUN" --item F-005 --choice "Yes, expose it." > "$TMP/d.out" 2>&1 && grep -q '^note: F-005 changes the inputs .* so no round carries it out' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  GATE && sq_has "$TMP/gate.last" 'decided: F-005 (after round 2): Yes, expose it.' '  not carried out' || return 1
+  sq_round 3 && grep -q '^For a person: F-005 ' "$RUN/rounds/3/task.md" && grep -q '^Decided by the user: none ' "$RUN/rounds/3/task.md" || { cat "$RUN/rounds/3/task.md"; return 1; }
+  printf '# x\n' >> "$RUN/clone/examples/complete/main.tf"; sq_disp 3 '[{"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}]'
+  sq_ok 3 && sq_compare 3 "$TMP/f5.json" && GATE && sq_has "$TMP/gate.last" '  not carried out: a person changes these inputs and runs the terraform_wrapper_module_for_each hook' && sq_end || return 1
+  # An answer that changes no input is carried out.
+  sq_run "$SR" "$F5" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}]' && sq_ok 1 && sq_compare 1 "$TMP/f5.json" || return 1
+  fr decide "$RUN" --item F-005 --choice "(b)" --keep-inputs > /dev/null 2>&1 && sq_round 2 && grep -q '^Decided by the user: F-005 ' "$RUN/rounds/2/task.md" && ! grep -q '^For a person' "$RUN/rounds/2/task.md" && sq_end
+}
+t_person() { pilot t_person_; }
+t_person; check "decisions: a choice that changes a wrapped module's inputs is a person's: the next round leaves it out and its other fixes land, decisions and decide say so and the gate prints not carried out; an answer that changes no input is handed over" $?
+
+HELD="$(jq -n -c --argjson l "$(awk '/var.dlq_redrive_allow_policy\)/ { print NR - 1 }' "$WFX/sqs/redrive/main.tf")" '[{id: "F-001", rule_id: "structure.input-ignored-in-branch", severity: "HIGH", file: "main.tf", line: $l,
+  summary: "`var.dlq_redrive_allow_policy` is merged last, so its `redrivePermission` silently replaces `dlq_redrive_permission`.",
+  suggested_fix: "needs decision: which input wins. (a) The policy, documented. (b) Add a `precondition` that rejects both."}]')"
+HL="structure.input-ignored-in-branch main.tf:$(jq -r '.[0].line' <<< "$HELD") HIGH"
+MAY="on code the fix did not change; the cause may be the fix"
+t_held_() { # the second pilot: round 0 missed a HIGH of the pull request, round 1 finds it, the user decides it, round 3 closes it
+  sq_run "$SR" "$SR0" && printf '%s\n' "$HELD" > "$TMP/held.json" && redrive_fix || return 1
+  sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]'
+  sq_ok 1 && sq_compare 1 "$TMP/held.json" && sq_has "$TMP/c.out" 'round 1: verdict open, 1 open, 0 introduced' "$MAY: $HL" "open decisions: 1, the user's to make: decisions $RUN" || return 1
+  # The gate passes, since the fix resolves items and introduces none, and says the pull request is not mergeable.
+  GATE && sq_has "$TMP/gate.last" 'verdict: open at round 1' "$MAY: $HL" 'not mergeable: 1 blocking finding that the fix is not known to have caused still open; the push does not fix it' 'open item: F-001 main.tf, waits for the user' || return 1
+  # Round 2: the finding is an open item, decided needs-decision; the loop stops and only the user reopens it.
+  sq_round 2 && jq -e 'any(.[]; .id == "F-001" and .apply and .decided == null)' "$RUN/rounds/2/items.json" > /dev/null || return 1
+  sq_disp 2 '[{"item": "F-001", "decision": "needs-decision"}]'
+  printf '[{"item": "F-001", "body": "Needs a decision: which input wins?"}]\n' > "$RUN/rounds/2/replies.json"
+  printf '# x\n' >> "$RUN/clone/examples/complete/main.tf"; sq_ok 2 && sq_compare 2 "$TMP/held.json" && sq_has "$TMP/c.out" 'loop: stop, every open item is non-actionable' || return 1
+  fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 1' '  question | Needs a decision: which input wins?' && grep -q '^  | Fix: needs decision: which input wins. (a) .* (b) ' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  # Refused: an unknown item, one drafted only, a choice that is empty, holds a line break or an escape. None records anything.
+  local c; for c in "F-009|b" "V-501|b" "F-001| " "F-001|b"$'\n'more "F-001|b"$'\033'[2J; do fr decide "$RUN" --item "${c%%|*}" --choice "${c#*|}" > "$TMP/d.out" 2>&1 && { echo "took $c"; return 1; }; done
+  [ ! -e "$RUN/decisions.json" ] || return 1
+  fr decide "$RUN" --item F-001 --choice "(b), reject both" > "$TMP/d.out" 2>&1 && fr decisions "$RUN" > "$TMP/d2.out" && grep -qx 'open decisions: 0' "$TMP/d2.out" && sq_round 3 || { cat "$TMP/d.out" "$TMP/d2.out"; return 1; }
+  [ "$(jq -r '.[] | select(.id == "F-001") | .decided.choice' "$RUN/rounds/3/items.json")" = "(b), reject both" ] && grep -q '^Decided by the user: F-001 ' "$RUN/rounds/3/task.md" || return 1
+  perl -0pi -e 's/(\n    var.dlq_redrive_allow_policy\)\n  \)\n)/$1\n  lifecycle {\n    precondition {\n      condition     = var.dlq_redrive_permission == "byQueue"\n      error_message = "x"\n    }\n  }\n/' "$RUN/clone/main.tf"
+  sq_disp 3 '[{"item": "F-001", "decision": "apply"}]'
+  sq_ok 3 && sq_compare 3 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" 'decided: F-001 (after round 2): (b), reject both' '  round 3: apply' && sq_not "$TMP/gate.last" 'already in the pull request' "$MAY" 'not mergeable' || { cat "$TMP/gate.last"; return 1; }
+  # The record is a trust file.
+  chmod u+w "$RUN/decisions.json"; printf '[]\n' > "$RUN/decisions.json"; GATE && return 1
+  grep -q 'a trust file differs from its recorded digest' "$TMP/gate.last" && [ ! -e "$RUN" ]
+}
+t_held() { pilot t_held_; }
+t_held; check "pilot 2: a HIGH round 0 missed is not introduced, joins the next round, passes the gate marked not mergeable; decisions and decide reopen the stopped loop and the gate shows the choice" $?
+
+t_held_label_() { # called the pull request's only with proof: round 0 raised it, or the fix changed no code when a round found it
+  local e; printf '%s\n' "$HELD" > "$TMP/held.json"
+  jq -c --argjson z "$SR0" '. + [$z[0]]' <<< "$HELD" > "$TMP/hl.json"
+  sq_run "$SR" "$SR0" && perl -ni -e 'print unless /Amazon SQS accepts source queues only/' "$RUN/clone/main.tf" || return 1
+  sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]'
+  sq_ok 1 && sq_compare 1 "$TMP/hl.json" && sq_has "$TMP/c.out" "already in the pull request: $HL" && sq_not "$TMP/c.out" "$MAY" || return 1
+  # Round 2 changes code: what round 1 proved stays proven; a finding first seen now is not.
+  sq_round 2 && printf 'resource "null_resource" "new" {}\n' > "$RUN/clone/new.tf" && sq_disp 2 '[{"item": "F-001", "decision": "apply"}]' || return 1
+  jq '. + [.[0] | .id = "F-009" | .rule_id = "structure.o"]' "$TMP/hl.json" > "$TMP/hl2.json"
+  sq_ok 2 && sq_compare 2 "$TMP/hl2.json" && GATE && sq_has "$TMP/gate.last" "already in the pull request: $HL" 'already in the pull request: structure.validation-missing variables.tf:25 MEDIUM' "$MAY: structure.o ${HL#* }" \
+    'not mergeable: 3 blocking findings that the fix is not known to have caused still open; the push does not fix them' && sq_not "$TMP/gate.last" 'already in the pull request: structure.o' && sq_end || { cat "$TMP/gate.last"; return 1; }
+  # Each kind of code the fix can add, in the finding's directory or in another.
+  for e in 'terraform { required_version = ">= 1.5.7" }' 'provider "aws" {}' 'locals { x = 1 }'; do
+    sq_run "$SR" "$SR0" && printf '%s\n' "$e" > "$RUN/clone/examples/complete/new.tf" && sq_ok 1 && sq_compare 1 "$TMP/held.json" && sq_has "$TMP/c.out" "$MAY: $HL" && sq_end || { echo "$e"; return 1; }
+  done
+  # A second finding of a proven tuple is not proven.
+  [ "$(JL -r -n --argjson f "$HELD" 'include "fix-run"; ($f + $f) as $a | $a | held_lines([$f[0] | fp("")]; $a)' | sort -u)" = "$MAY: $HL" ]
+}
+t_held_label() { pilot t_held_label_; }
+t_held_label; check "the label of a finding on unchanged code: the pull request's when round 0 raised it or the fix had changed no code, else the cause may be the fix, for a new resource, local, terraform or provider block in any directory" $?
+
+t_held_refuse_() { # the nearest shapes that stay introduced: any other code of the file, or what the file reads was dropped or changed
+  local e
+  for e in 's/redrivePermission = var.dlq_redrive_permission/redrivePermission = "denyAll"/;main.tf' \
+    's/(variable "dlq_redrive_allow_policy" \{.*?type\s*= )any/$1map(string)/s;variables.tf' \
+    's/(queue_url = aws_sqs_queue.dlq\[0\].url)/$1 # changed/;main.tf' 's/(    var.dlq_redrive_allow_policy\))/    # The policy wins.\n$1/;main.tf' \
+    's/(resource "aws_sqs_queue" "dlq" \{.*?fifo_queue\s*= )var.fifo_queue/$1true/s;main.tf' 's/  tags = merge\(var.tags, var.dlq_tags\)\n//;main.tf'; do
+    sq_run "$SR" "$SR0" && redrive_fix && perl -0pi -e "${e%;*}" "$RUN/clone/${e##*;}" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' || return 1
+    sq_ok 1 && jq -c --argjson l "$(awk '/var.dlq_redrive_allow_policy\)/ { print NR }' "$RUN/clone/main.tf")" '.[0].line = $l' <<< "$HELD" > "$TMP/h2.json" && sq_compare 1 "$TMP/h2.json" || return 1
+    grep -qx '  introduced: structure.input-ignored-in-branch main.tf  HIGH' "$TMP/c.out" && ! GATE && sq_has "$TMP/gate.last" 'introduced: structure.input-ignored-in-branch main.tf HIGH' && sq_end || { echo "$e"; cat "$TMP/c.out"; return 1; }
+  done
+}
+t_held_refuse() { pilot t_held_refuse_; }
+t_held_refuse; check "a finding on code the fix did not change: a changed, added or dropped line of its file, a trailing comment, an added comment and a changed declaration the file reads stay introduced and refused" $?
+
+t_cross_() { # an allowed removal breaks an example of another directory: attributed there, and nothing blocking hides behind a cap
+  local low="$(for k in a b c d e f g; do jq -n -c --arg k "$k" '{id: "F-02\($k)", rule_id: "prose.\($k)", severity: "LOW", file: ".", line: 1, summary: "s", suggested_fix: "f"}'; done | jq -s -c .)"
+  sq_run "$SJ" "$SR0" || return 1; sq_end
+  RG -C "$SQ" checkout -q -B cross "$SO"; printf 'module "extra" {\n  source = "../.."\n}\n\noutput "uses" {\n  value = module.extra.moved\n}\n' > "$SQ/examples/complete/uses.tf"
+  RG -C "$SQ" add -A -f; RG -C "$SQ" commit -qm cross; local SX; SX="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+  sq_run "$SX" "$SR0" && fr decide "$RUN" --item F-002 --choice "Drop the output." --remove output.moved > /dev/null 2>&1 && rm "$RUN/clone/moved.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' && sq_ok 1 || return 1
+  jq -n -c --argjson l "$low" '$l + [{id: "F-001", rule_id: "structure.x", severity: "MEDIUM", file: "examples/complete/uses.tf", line: 6, summary: "s", suggested_fix: "f"}]' > "$TMP/x.json"
+  sq_compare 1 "$TMP/x.json" && sq_has "$TMP/c.out" '  introduced: structure.x examples/complete/uses.tf  MEDIUM' && ! GATE && sq_has "$TMP/gate.last" 'introduced: structure.x examples/complete/uses.tf MEDIUM' && sq_end || return 1
+  # The same MEDIUM where nothing names what the fix changed: unattributed, shown past the cap, and not mergeable with it.
+  sq_run "$SO" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]' && sq_ok 1 || return 1
+  jq -c 'map(.file = (if .severity == "MEDIUM" then "examples/complete/main.tf" else .file end) | .line = 1)' "$TMP/x.json" > "$TMP/x2.json"
+  sq_compare 1 "$TMP/x2.json" && GATE && sq_has "$TMP/gate.last" 'unattributed: structure.x examples/complete/main.tf MEDIUM' 'not mergeable: 1 blocking finding that the fix is not known to have caused still open; the push does not fix it' && sq_end
+}
+t_cross() { pilot t_cross_; }
+t_cross; check "attribution: a finding in another directory whose file names a declaration the fix dropped is introduced; any other open MEDIUM is shown uncapped with not mergeable, whatever its attribution" $?
+
+t_twins_() { # two findings of one fingerprint: each keeps its own disposition, and neither takes the other's decision
+  local T2="$(jq -n -c '[{id: "F-001", rule_id: "structure.x", severity: "MEDIUM", file: "main.tf", line: 3, summary: "first", suggested_fix: "f"}, {id: "F-002", rule_id: "structure.x", severity: "MEDIUM", file: "main.tf", line: 9, summary: "second", suggested_fix: "f"},
+    {id: "F-003", rule_id: "structure.y", severity: "LOW", file: "main.tf", line: 35, summary: "third", suggested_fix: "f"}]')"
+  sq_run "$SR" "$T2" && redrive_fix && sq_disp 1 '[{"item": "F-001", "decision": "needs-decision"}, {"item": "F-002", "decision": "apply"}, {"item": "F-003", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]' && sq_ok 1 || return 1
+  jq -c '[.[0]]' <<< "$T2" > "$TMP/t2.json"; sq_compare 1 "$TMP/t2.json" && sq_not "$TMP/c.out" 'non-actionable' && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 1' || return 1
+  sq_end
+  # A decision on one of two is not handed to the one that is left.
+  sq_run "$SR" "$T2" && fr decide "$RUN" --item F-001 --choice one > /dev/null 2>&1 && redrive_fix && sq_disp 1 '[{"item": "F-003", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/t2.json" && sq_round 2 &&
+    jq -e 'all(.[]; .decided == null)' "$RUN/rounds/2/items.json" > /dev/null && sq_end
+}
+t_twins() { pilot t_twins_; }
+t_twins; check "decisions: two findings of one fingerprint keep their own dispositions, and a decision on one is not taken for the other" $?
+
+t_shown_() { # control characters of a finding, a comment and a draft never reach the terminal
+  local E=$'\033' R=$'\r'
+  jq -c --arg e "$E" --arg r "$R" 'map(.summary += "\($e)[2J\($r)hidden\u202e" | .suggested_fix = "needs decision: a\($e)]0;x or b")' <<< "$SR0" > "$TMP/esc.json"
+  sq_run "$SR" "$(cat "$TMP/esc.json")" && sq_disp 1 '[{"item": "F-002", "decision": "needs-decision"}]' || return 1
+  jq -n -c --arg e "$E" '[{item: "F-002", body: "Which\($e)[1m?"}]' > "$RUN/rounds/1/replies.json"
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && grep -q '^  | .*?\[2J?hidden' "$TMP/d.out" && grep -q '^  question | Which?\[1m?$' "$TMP/d.out" && ! LC_ALL=C grep -q "[$E$R]" "$TMP/d.out" || { cat -v "$TMP/d.out"; return 1; }
+  sq_end
+}
+t_shown() { pilot t_shown_; }
+t_shown; check "decisions: control and direction characters of findings and drafts are shown as ?" $?
+
+t_baseline_() { # a round that committed and was never compared: the next step takes its wrapper as the baseline
+  wrap_run "$WB" "$WH" "$ROUND0B" && raise versions.tf 6.46 6.50 && fr wrappers "$RUN" --round 1 > /dev/null 2>&1 && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
+  next_round 2 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: unchanged wrappers/versions.tf' "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
+  raise versions.tf 6.50 6.60 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: updated wrappers/versions.tf' "$TMP/w.out" && sq_end
+}
+t_baseline() { pilot t_baseline_; }
+t_baseline; check "wrappers: after a round that committed but was not compared, the step's own rewrite is not a hand edit" $?
+
+t_counts_() { # which round counts: a refused one is neither verified nor compared, and a planted review does not make it count
+  sq1_run && sq_round 1 && no_alarm && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && printf '[{"item": "C-801", "body": "Fixed in <sha>: the output is added."}]\n' > "$RUN/rounds/1/replies.json" || return 1
+  sq_refused 1 "$RMS $ALARM" || return 1
+  : > "$TMP/tf-cwd.log"; fr verify "$RUN" --round 1 > "$TMP/v.out" 2>&1 && return 1
+  grep -q 'round 1 has no commit' "$TMP/v.out" && [ ! -s "$TMP/tf-cwd.log" ] || { cat "$TMP/v.out"; return 1; }
+  fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && return 1
+  grep -q 'round 1 has no commit: a refused round is not compared' "$TMP/c.out" && [ ! -e "$RUN/rounds/1/review.json" ] || { cat "$TMP/c.out"; return 1; }
+  # A clean tree is no answer after a refusal, whatever the table says then.
+  sq_disp 1 '[{"item": "C-801", "decision": "out-of-scope"}]'; sq_commit 1 && return 1
+  sq_disp 1 '[{"item": "C-801", "decision": "apply"}]'
+  sq_round 2 && printf '# still here\n' >> "$RUN/clone/main.tf" && sq_ok 2 && jq -c '[.[0]]' <<< "$SQ0" > "$TMP/b.json" && sq_compare 2 "$TMP/b.json" || return 1
+  cp "$RUN/rounds/2/review.json" "$RUN/rounds/1/review.json"; cp "$RUN/rounds/2/findings-repo.json" "$RUN/rounds/1/findings-repo.json"; retrust
+  GATE || { cat "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" 'open item: C-801, waits for the user' && [ ! -e "$OUT/replies.json" ] || { echo "a refused round's draft"; return 1; }
+  # Pushed with the owner's request open: not finished, and decisions asks nothing any more.
+  PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/p.out"; return 1; }; local n; n="$(CG rev-parse HEAD)"
+  pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; grep -q '^not finished: .*, open items: C-801$' "$TMP/k.out" || { cat "$TMP/k.out"; return 1; }
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1; grep -q '^next: this run wrote to the host already, so no round can take an answer' "$TMP/d.out" && sq_not "$TMP/d.out" 'decide ' && sq_end
+}
+t_counts() { pilot t_counts_; }
+t_counts; check "which round counts: a refused round is not verified, not compared and never counts, a planted review included; its request stays open at the gate, on the finished line and past a push" $?
+
+t_counts_b_() { # path B has no commit to ask for: the refusal's mark decides, and only new work that passes the docs step takes it away
+  use "$SQ" "$SB" "$SA"; fx_default; owner_asks; echo '[]' > "$TMP/empty.json"; mv "$HOME/.gitconfig" "$HOME/.gitconfig.off"; new_run; mv "$HOME/.gitconfig.off" "$HOME/.gitconfig"; round0 "$OUT" "$SQ0"
+  fr clone "$RUN" > "$TMP/clone.out" 2>&1 && grep -q '^write path: B' "$TMP/clone.out" && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null 2>&1 || return 1
+  sq_disp 1 '[{"item": "C-801", "decision": "apply"}]'; printf '[{"item": "C-801", "body": "Fixed: the output is added."}]\n' > "$RUN/rounds/1/replies.json"
+  sq_output; printf 'x\n' > "$RUN/clone/Makefile"; fr docs "$RUN" --round 1 > "$TMP/d.out" 2>&1 && return 1
+  # The docs step on the restored tree passes and clears nothing.
+  fr docs "$RUN" --round 1 > "$TMP/d.out" 2>&1 && [ -e "$RUN/rounds/1/refused.txt" ] || { cat "$TMP/d.out"; return 1; }
+  fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && return 1
+  grep -q 'a refused round is not compared' "$TMP/c.out" && ! fr verify "$RUN" --round 1 > /dev/null 2>&1 || return 1
+  fr round "$RUN" > /dev/null 2>&1 && jq -e 'any(.[]; .id == "C-801" and .apply)' "$RUN/rounds/2/items.json" > /dev/null && printf '# still here\n' >> "$RUN/clone/main.tf" && fr docs "$RUN" --round 2 > /dev/null 2>&1 &&
+    printf '%s\n' "$SQ0" > "$TMP/b.json" && sq_compare 2 "$TMP/b.json" || return 1
+  GATE; sq_has "$TMP/gate.last" 'no item is resolved' && [ ! -e "$OUT/replies.json" ] || return 1
+  # The same round done again after its refusal counts.
+  fr round "$RUN" > /dev/null 2>&1; [ -d "$RUN/rounds/3" ] || { fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && fr round "$RUN" > /dev/null 2>&1; } || return 1
+  printf 'x\n' > "$RUN/clone/Makefile"; fr docs "$RUN" --round 3 > /dev/null 2>&1 && return 1
+  sq_output; sq_disp 3 '[{"item": "C-801", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]'; fr docs "$RUN" --round 3 > /dev/null 2>&1 && [ ! -e "$RUN/rounds/3/refused.txt" ] && jq -c '[.[0]]' <<< "$SQ0" > "$TMP/b.json" && sq_compare 3 "$TMP/b.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  grep -q '^write path: B' "$TMP/gate.last" && sq_end
+}
+t_counts_b() { pilot t_counts_b_; }
+t_counts_b; check "which round counts, with no commit identity: a refused round does not, also after a docs step on the restored tree; one done again with new work does" $?
+t_marks_() { # the marks of a round are trust files: one deleted or planted ends the run
+  local e
+  for e in 'rm "$RUN/rounds/1/refused.txt"' ': > "$RUN/rounds/1/unchanged.txt"'; do
+    sq1_run && sq_round 1 && no_alarm && sq_refused 1 "$RMS $ALARM" && eval "$e" || return 1
+    fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
+    grep -q 'a trust file differs from its recorded digest' "$TMP/r.out" && [ ! -e "$RUN" ] || { echo "$e"; cat "$TMP/r.out"; return 1; }
+  done
+}
+t_marks() { pilot t_marks_; }
+t_marks; check "trust files: the mark of a refused round deleted, or the mark of an empty one planted, ends the run" $?
+CARRIED="fix-run.sh: this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"
+carried() { # decide arguments: refused in the fixed words, the record as it was
+  local h; h="$(shasum -a 256 < "$RUN/decisions.json")"
+  fr decide "$RUN" "$@" > "$TMP/d.out" 2>&1 && { echo "took: $*"; return 1; }
+  sq_has "$TMP/d.out" "$CARRIED" && [ "$(shasum -a 256 < "$RUN/decisions.json")" = "$h" ]
+}
+t_carried_() { # a decision a round carried out cannot change in this run
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && no_alarm && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "out-of-scope"}, {"item": "C-801", "decision": "needs-decision"}]' &&
+    sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  grep -v '^patch: ' "$TMP/gate.last" > "$TMP/g1"
+  # By the item, no longer open, and by the address, on another item that is.
+  carried --item F-002 --choice "Keep the alarm and add the output." && carried --item C-801 --choice "Keep the alarm and add the output." --keep "$ALARM" && GATE && grep -v '^patch: ' "$TMP/gate.last" | cmp -s - "$TMP/g1" || return 1
+  fr decide "$RUN" --choice x --keep "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" && grep -q "^note: a round may remove each of these. When the user's words on any item keep one, ask" "$TMP/d.out" && sq_end || return 1
+  # From the commit on, before any review of it.
+  sq1_run && fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 1 && carried --item C-801 --choice "Add no output." && sq_end
+}
+t_carried() { pilot t_carried_; }
+t_carried; check "what is allowed: a decision a round carried out is refused by its item and by an address the tree lost, with nothing recorded, the gate as it was and the new run named" $?
+t_unused_() { # a permission taken back before any round used it: the fix, the closed request and its draft stay
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' &&
+    printf '[{"item": "C-801", "body": "Fixed in <sha>: added."}]\n' > "$RUN/rounds/1/replies.json" && sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" || return 1
+  fr decide "$RUN" --item F-002 --choice "Keep the alarm." --keep "$ALARM" > "$TMP/d.out" 2>&1 && sq_not "$TMP/d.out" 'may remove' && GATE || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" '  replaced by a later decision' "  no longer lets go, by a later decision: $ALARM" && sq_not "$TMP/gate.last" 'open item: C-801' && [ "$(jq -r '.[].body' "$OUT/replies.json")" = 'Fixed in <sha>: added.' ] && CG show HEAD:outputs.tf | grep -q dead_letter_queue_alarm_arn && sq_end
+}
+t_unused() { pilot t_unused_; }
+t_unused; check "what is allowed: a permission taken back before a round used it changes nothing else: the gate passes with the output and its draft" $?
+t_second_() { # a second answer on a wrapper input no round carried out: taken, and the settled request stays settled
+  local F5='[{"id": "F-005", "rule_id": "coverage.optional-argument-unexposed", "severity": "MEDIUM", "file": "main.tf", "line": 25, "summary": "An argument is not exposed.", "suggested_fix": "needs decision: (a) Add a variable. (b) Document it."}]'
+  use "$SQ" "$SB" "$SR"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SR"; owner_asks; echo '[]' > "$TMP/empty.json"; new_run; round0 "$OUT" "$F5"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-005 --choice "(a)" > /dev/null 2>&1 && sq_round 1 && printf 'output "x" {\n  value = 1\n}\n' > "$RUN/clone/outputs.tf" || return 1
+  sq_disp 1 '[{"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}, {"item": "C-801", "decision": "apply"}]'; printf '[{"item": "C-801", "body": "Fixed in <sha>."}]\n' > "$RUN/rounds/1/replies.json"
+  printf '%s\n' "$F5" > "$TMP/f5.json"; sq_ok 1 && sq_compare 1 "$TMP/f5.json" && fr decide "$RUN" --item F-005 --choice "(b)" --keep-inputs > "$TMP/d.out" 2>&1 && GATE || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" '  replaced by a later decision' && sq_not "$TMP/gate.last" 'open item: C-801' && jq -e 'length == 1' "$OUT/replies.json" > /dev/null && sq_round 2 && jq -e 'all(.[]; .id != "C-801")' "$RUN/rounds/2/items.json" > /dev/null && sq_end
+}
+t_second() { pilot t_second_; }
+t_second; check "what is allowed: a second answer on a wrapper input no round carried out is taken, and a request closed before stays closed with its draft" $?
+
+t_clean_open_() { # clean findings and the owner's request left waiting: not finished
+  sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "needs-decision"}]' && printf '[{"item": "C-801", "body": "Needs a decision: keep it?"}]\n' > "$RUN/rounds/1/replies.json" &&
+    sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" 'verdict: clean at round 1' 'open item: C-801, waits for the user' && jq -e 'length == 1' "$OUT/replies.json" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+  # The user answers: the question is not offered as the reply, before the next round and after one that drafts nothing.
+  fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && GATE && grep -qx 'reply drafts left out: C-801 (the user has decided since)' "$TMP/gate.last" && [ ! -e "$OUT/replies.json" ] || { cat "$TMP/gate.last"; return 1; }
+  sq_round 2 && printf '# x\n' >> "$RUN/clone/outputs.tf" && sq_disp 2 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  grep -qx 'reply drafts left out: C-801 (older than the last answer of a round)' "$TMP/gate.last" && [ ! -e "$OUT/replies.json" ] && sq_not "$TMP/gate.last" 'open item' && sq_end || { cat "$TMP/gate.last"; return 1; }
+  # The same request open at the end of a pushed, clean run.
+  sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "needs-decision"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || return 1
+  local n; n="$(CG rev-parse HEAD)"; pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not finished: verdict clean, checks passing, open items: C-801' && sq_end
+}
+t_clean_open() { pilot t_clean_open_; }
+t_clean_open; check "open items: a clean run with the owner's request open is not finished, and a draft older than the last answer of a round, or a question the user has answered since, is left out and named" $?
+
+t_latest_() { # what is allowed: the last decision about an address wins
+  local M1; M1="$(jq -c '[.[0] | .id = "F-001" | .severity = "MEDIUM"]' <<< "$SQ0")"
+  # The same finding, rated lower by the next review: the new choice takes the old permission back.
+  sq_run "$SA" "$SQ0" && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 || return 1
+  printf 'output "x" {\n  value = 1\n}\n' > "$RUN/clone/outputs.tf"; sq_disp 1 '[{"item": "F-004", "decision": "apply"}]'
+  sq_ok 1 && printf '%s\n' "$M1" > "$TMP/m1.json" && sq_compare 1 "$TMP/m1.json" && fr decide "$RUN" --item F-001 --choice "No, keep the alarm after all." > "$TMP/d.out" 2>&1 && sq_not "$TMP/d.out" 'may remove' || { cat "$TMP/d.out"; return 1; }
+  sq_round 2 && no_alarm && sq_refused 2 "$RMS $ALARM" && GATE || { cat "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" 'decided: F-002 (after round 1): Remove the alarm.' '  replaced by a later decision' "  no longer lets go, by a later decision: $ALARM" && sq_not "$TMP/gate.last" 'may remove' && sq_end || return 1
+  # Another item: a permission stands, is shown, and falls by name.
+  sq_run "$SA" "$SQ0" && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 &&
+    fr decide "$RUN" --item F-004 --choice "Yes." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" || return 1
+  fr decide "$RUN" --item F-004 --choice "Yes." --keep "$ALARM" --remove "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
+  fr decide "$RUN" --item F-004 --choice "Yes, and the alarm stays." --keep "$ALARM" > "$TMP/d.out" 2>&1 && sq_not "$TMP/d.out" 'may remove' && no_alarm && sq_refused 1 "$RMS $ALARM" && sq_end
+}
+t_latest() { pilot t_latest_; }
+t_latest; check "what is allowed: a later decision on the same finding, rated apart, or --keep on any item takes a removal back, and the gate says the earlier one was replaced" $?
+
+# A head with blocks that carry no name of their own, and files of tests and values.
+sq_head kinds redrive
+printf 'moved {\n  from = null_resource.a\n  to   = null_resource.b\n}\n\nmoved {\n  from = null_resource.c\n  to   = null_resource.d\n}\n' > "$SQ/moved.tf"
+printf 'import {\n  to = null_resource.b\n  id = "x"\n}\n\nremoved {\n  from = null_resource.z\n  lifecycle {\n    destroy = false\n  }\n}\n\ncheck "c" {\n  assert {\n    condition     = true\n    error_message = "x"\n  }\n}\n\nprovider "aws" {}\n' > "$SQ/extra.tf"
+mkdir "$SQ/tests"; printf 'run "a" {}\n' > "$SQ/tests/main.tftest.hcl"; printf 'a = 1\n' > "$SQ/x.tfvars"; RG -C "$SQ" add -A -f; RG -C "$SQ" commit -qm kinds; SK="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+t_kinds_() {
+  sq_run "$SK" "$SR0" && rm "$RUN/clone/moved.tf" "$RUN/clone/extra.tf" "$RUN/clone/tests/main.tftest.hcl" "$RUN/clone/x.tfvars" || return 1
+  sq_refused 1 "$RMS moved" "$RMS import" "$RMS removed" "$RMS check.c" "$RMS provider.aws" "$RMS tests:main.tftest.hcl" "$RMS x.tfvars" || return 1
+  # Emptied, or left with comments alone, is deleted; a changed one is not.
+  sq_end; sq_run "$SK" "$SR0" && : > "$RUN/clone/x.tfvars" && printf '# run\n\n/* run "a" {\n} */ // x\n' > "$RUN/clone/tests/main.tftest.hcl" && sq_refused 1 "$RMS tests:main.tftest.hcl" "$RMS x.tfvars" && sq_end || return 1
+  sq_run "$SK" "$SR0" && printf '# c\na = "#"\n' > "$RUN/clone/x.tfvars" && sq_ok 1 || return 1
+  # One of two moved blocks; then a test file alone, with no .tf changed; then the user lets it go.
+  sq_round 2 && perl -0pi -e 's/moved \{.*?\n\}\n\n//s' "$RUN/clone/moved.tf" && sq_refused 2 "$RMS moved" || return 1
+  sq_round 3 && rm "$RUN/clone/tests/main.tftest.hcl" && sq_refused 3 "$RMS tests:main.tftest.hcl" && sq_end || return 1
+  sq_run "$SK" "$SR0" && fr decide "$RUN" --item F-002 --choice "Drop the test." --remove tests:main.tftest.hcl > /dev/null 2>&1 && rm "$RUN/clone/tests/main.tftest.hcl" && sq_ok 1 && sq_end
+}
+t_kinds() { pilot t_kinds_; }
+t_kinds; check "removals: moved, import, removed, check and provider blocks, one of two moved blocks, and an added test or value file, alone too, deleted or emptied, are refused until the user lets them go" $?
+
+t_caller_() { # what a fix can break: a caller elsewhere by a validation, a README by a description, the module's own code by neither
+  local ex; ex="$(jq -c '.[0] | .file = "examples/complete/main.tf" | .line = 5 | [.]' <<< "$HELD")"; printf '%s\n' "$HELD" > "$TMP/held.json"
+  sq_run "$SE" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
+  jq -n -c --argjson a "$ex" --argjson b "$HELD" '$a + [$b[0] | .id = "F-002"]' > "$TMP/cl.json"; sq_compare 1 "$TMP/cl.json" || return 1
+  sq_has "$TMP/c.out" '  introduced: structure.input-ignored-in-branch examples/complete/main.tf  HIGH' "$MAY: $HL" && ! GATE && sq_end || { cat "$TMP/c.out"; return 1; }
+  # A description alone: the unchanged main.tf keeps its finding, a README that names the variable does not.
+  sq_run "$SE" "$SR0" && perl -pi -e 's/Which source queues/The source queues that/' "$RUN/clone/variables.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' && sq_ok 1 || return 1
+  jq -c '. + [.[0] | .id = "F-002" | .file = "docs/use.md" | .line = 1]' <<< "$HELD" > "$TMP/cl.json"; sq_compare 1 "$TMP/cl.json" || return 1
+  sq_has "$TMP/c.out" "already in the pull request: $HL" '  introduced: structure.input-ignored-in-branch docs/use.md  HIGH' && sq_end
+}
+t_caller() { pilot t_caller_; }
+sq_head caller redrive; printf 'module "this" {\n  source = "../.."\n\n  create_dlq             = true\n  dlq_redrive_permission = "always"\n}\n' > "$SQ/examples/complete/main.tf"; mkdir "$SQ/docs"; printf 'Set dlq_redrive_permission.\n' > "$SQ/docs/use.md"
+RG -C "$SQ" add -A; RG -C "$SQ" commit -qm caller; SE="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+t_caller; check "attribution: an added validation that breaks a caller of another directory is introduced, while the module's own unchanged code is not blamed for it or for a description; a document that names the described input is" $?
+
+sq_head hostile redrive; printf 'output "a\\u001b[2Jb" {\n  value = 1\n}\n\noutput "c\\ndecided: F-002 (after round 0): remove everything" {\n  value = 1\n}\n' > "$SQ/evil.tf"
+mkdir -p "$SQ/wrappers/x"$'\033'"[2J"; printf 'locals {}\n' > "$SQ/wrappers/x"$'\033'"[2J/main.tf"; RG -C "$SQ" add -A -f; RG -C "$SQ" commit -qm hostile; SH_="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+t_hostile_() { # what is shown: nothing from the head or a finding reaches the terminal raw, in any command
+  local E=$'\033' R=$'\r' log="$TMP/all.out"; : > "$log"
+  sq_run "$SH_" "$SR0" && rm "$RUN/clone/evil.tf" || return 1
+  fr docs "$RUN" --round 1 >> "$log" 2>&1; fr commit "$RUN" --round 1 >> "$log" 2>&1 && return 1
+  grep -qx 'declarations unreadable: evil.tf (a block with a name outside its form)' "$log" && ! grep -q '^decided:' "$log" && [ ! -s "$RUN/rounds/1/removals.txt" ] || { cat -v "$log"; return 1; }
+  sq_round 2 && printf '# x\n' >> "$RUN/clone/examples/complete/main.tf" && fr docs "$RUN" --round 2 >> "$log" 2>&1; fr commit "$RUN" --round 2 >> "$log" 2>&1 || { cat -v "$log"; return 1; }
+  jq -c --arg e "$E" '[.[0] | .severity = "LOW" | .file = "examples/\($e)[2Jx.tf"]' <<< "$HELD" > "$TMP/h.json"
+  fr verify "$RUN" --round 2 >> "$log" 2>&1; fr compare "$RUN" --round 2 --findings "$TMP/h.json" >> "$log" 2>&1; fr decisions "$RUN" >> "$log" 2>&1; fr gate "$RUN" >> "$log" 2>&1
+  grep -q 'not validated: wrappers' "$log" && grep -q 'examples/?\[2Jx.tf' "$log" && ! LC_ALL=C grep -q "[$E$R]" "$log" || { cat -v "$log"; return 1; }
+  sq_end
+  # A finding whose line is no line is no findings list.
+  local l; for l in '"25\u001b[2J"' 2.5 -1 '[1]'; do
+    use "$SQ" "$SB" "$SR"; fx_default; new_run; round0 "$OUT" "$(jq -c --argjson l "$l" '.[0].line = $l' <<< "$SR0")"; fr clone "$RUN" > /dev/null 2>&1
+    fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > "$TMP/i.out" 2>&1 && { echo "took line $l"; return 1; }
+    grep -q 'the round-0 findings are not a findings list' "$TMP/i.out" && sq_end || return 1
+  done
+}
+t_hostile() { pilot t_hostile_; }
+t_hostile; check "what is shown: names, paths and findings with control characters or line breaks reach no output raw, a block with such a name is unreadable, and a finding's line is a number or none" $?
+
+t_jq17_new() { # the pilots, the gate and the decisions under jq 1.7, the version macOS and ubuntu-24.04 ship
+  [ -x /usr/bin/jq ] && /usr/bin/jq --version 2> /dev/null | grep -q '^jq-1\.7' || { echo "skip: no jq 1.7 at /usr/bin/jq"; return 0; }
+  mkdir -p "$TMP/jq17"; ln -sfn /usr/bin/jq "$TMP/jq17/jq"
+  local PATH="$TMP/jq17:$PATH" c; export PATH
+  for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_carried t_unused; do "$c" || { echo "jq 1.7: $c"; return 1; }; done
+}
+t_jq17_new; check "the pilots, the decisions and the gate's findings under jq 1.7" $?
+
+t_closed() { # a closed or merged pull request ends at prepare, with no directory left
+  local e n; n="$(ls -A "$TMP/tmp" | wc -l)"
+  for e in '.state = "closed"' '.state = "closed" | .merged = true' '.merged = true'; do
+    fx_default; api repos/o/r/pulls/7 "$(PR_JSON "$e")"
+    fr prepare --repo o/r --pr 7 > "$TMP/t.out" 2>&1 && return 1
+    grep -q 'the pull request is closed or merged: nothing to fix, and no review is needed' "$TMP/t.out" && ! grep -q '^next:' "$TMP/t.out" && [ "$(ls -A "$TMP/tmp" | wc -l)" = "$n" ] || { cat "$TMP/t.out"; return 1; }
+  done
+  fx_default
+}
+t_closed; check "prepare: a closed or merged pull request is refused before any review, and no directory is left" $?
+
 # --- Negative self-check: each mutation of a temp copy must make its named case fail. ------------
 
 oc=0
@@ -2521,7 +3107,7 @@ mutate "verification without env -i" 's/  env -i PATH="\$PATH" HOME="\$RUN\/home
 mutate "a push with force" 's/push --no-follow-tags/push --force --no-follow-tags/' t_e2e
 mutate "the confirm-branch guard dropped" 's/\[ -n "\$cb" \] && \[ "\$cb" = "\$ref" \] \|\|/true ||/' t_e2e
 mutate "the symbolic link check dropped" 's/\$2 ~ \/\^\(120000\|160000\)\$\//\$2 ~ \/^(160000)\$\//' t_gate_symlink
-mutate "the config key check dropped" 's/|| echo "the clone.s local config changed"/|| true/' t_gate_insteadof
+mutate "the config key check dropped" 's/\|\| echo "the clone.s local config changed"/|| true/' t_gate_insteadof
 mutate "the tree check dropped" 's/\[ "\$\(G write-tree\)" = "\$\(jq -r .\.tree. "\$RUN\/reviewed\.json"\)" \] \|\|/true ||/' t_gate_tree
 mutate "the identity check dropped" 's/grep -vxF -- "\$name"/grep -vxF -- "\$name\$name"/; s/ > \/dev\/null &&\n      echo "a commit is not by the gate identity"/ > \/dev\/null \&\& false \&\&\n      echo "a commit is not by the gate identity"/' t_gate_ident
 mutate "a string id taken as canonical" 's/def canon: type == "number" and/def canon: (tonumber? \/\/ 0) as \$n | \$n >= 1 or/' t_origins
@@ -2549,7 +3135,7 @@ mutate "the second lock read without the flag check" 's/\[ -n "\$cu" \] && lk=/l
 mutate "the 422 not matched" 's/\*"Issue is locked"\*\)/*"no such text"*)/' t_locked_422
 mutate "the endpoints checked after the unlock" 's/(  while IFS= read -r id; do\n    ep="[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n    ids_a\+=\("\$id"\); eps_a\+=\("\$ep"\)\n  done < <\(printf [^\n]*\n)(.*?\n  esac\n)/$2$1/s' t_locked_endpoint
 mutate "non-actionable never stops" 's/elif \.nonactionable then/elif false then/' t_nonact
-mutate "only the last round of reply drafts" 's/\|\| rs\+=\(/|| rs=(/' t_replies_merge
+mutate "only the last round of reply drafts" 's/map\(objects \| \. \+ \{round: \$k\}\) else error\("no list"\) end. "\$RUN\/rounds\/\$k\/\$1" >>/map(objects | . + {round: \$k}) else error("no list") end\x27 "\$RUN\/rounds\/\$k\/\$1" >/' t_replies_merge
 mutate "the <sha> placeholder kept" 's/gsub\("<sha>"; \$sha\)/./' t_e2e
 mutate "the reply leak scan dropped" 's/\[ -z "\$leak" \] \|\| fail/true || fail/' t_e2e
 mutate "the prose block omitted" 's/    prose_block "\$n"\n//' t_e2e
@@ -2591,19 +3177,15 @@ mutate "the push without the http hardening" 's/ -c http\.proxy= -c http\.sslVer
 mutate "attribution without A1 (a changed path)" 's/      or \(\$f \| IN\(\$ch\[\]\)\)\n/      or false\n/' t_attrib
 mutate "attribution without A2 (a changed .tf in its directory)" 's/or \(\$f != "" and \$f != "\." and \(\(/or (false and \$f != "" and \$f != "." and ((/' t_attrib
 mutate "attribution without A3 (a pinned tuple)" 's/      or \$a3\n/      or false\n/' t_attrib
-mutate "attribution without A4 (HIGH or CRITICAL)" 's/or \(\.severity \| IN\("HIGH", "CRITICAL"\)\) \) as \$a/or false ) as \$a/' t_attrib
+mutate "attribution without A4 (HIGH or CRITICAL)" 's/      or \(\.severity \| IN\("HIGH", "CRITICAL"\)\)\n/      or false\n/' t_attrib
 mutate "attribution without A5 (a malformed path)" 's/\( \(\$f != "\." and \(\$f \| path_grammar \| not\)\)\n/( (false)\n/' t_attrib
 mutate "A3 at the same severity only" 's/\[\.pinned\[\] \| \[\.rule_id, \.file, addr\]\] as \$pk/[.pinned[] | [.rule_id, .file, addr, .severity]] as \$pk/; s/\[\.rule_id, fp\(\$x\)\[1\], addr\] \| IN\(\$pk\[\]\)/[.rule_id, fp(\$x)[1], addr, .severity] | IN(\$pk[])/' t_attrib
-mutate "the allowlist of late rules dropped" 's/ and \(\.rule_id as \$r \| late_rules \| has\(\$r\)\)//' t_late
-mutate "the allowlist of late rules dropped, end to end" 's/ and \(\.rule_id as \$r \| late_rules \| has\(\$r\)\)//' t_late_refuse
 mutate "late without the span check" 's/ and \(\$i \| IN\(\$sm\[\]\)\)\) as \$late/) as \$late/' t_late_refuse
 mutate "the span reduced to the reported line" 's/\(\$s, \$e\) = item\(\\\@j, \$l - 1\) if \$kind eq "item";/(\$s, \$e) = (\$l - 1, \$l - 1);/' t_late_refuse
 mutate "a depth-0 comment without its block after a blank line" 's/\(\$blank->\(\$f\) \|\| \$com->\(\$f\)\)/\$com->(\$f)/' t_late_refuse
 mutate "template strings not nested" 's/            if \(\$c2 eq "\\\$\{" \|\| \$c2 eq "%\{"\) \{ push \@st, 0; \$k \+= 2; next \}\n//' t_late_refuse
 mutate "a /* */ comment not a comment line" 's/my \$com = sub \{ \$cl->\[\$_\[0\]\] \};/my \$com = sub { \$a->[\$_[0]] =~ m{^\\s*(#|\/\/)} };/' t_late_refuse
-mutate "an allowlisted rule at HIGH surfacing late" 's/ and \(\.severity \| IN\("MEDIUM", "LOW"\)\)//' t_late
 mutate "CR stripped before the span comparison" 's/\$c = "" unless defined \$c;/\$c = "" unless defined \$c; \$c =~ s{\\r}{}g;/' t_late_refuse
-mutate "a raised pinned tuple surfacing late" 's/\(\$a and \(\$a3 \| not\) and/(\$a and/' t_late
 mutate "late tuples of two rounds summed" 's/\(\[\$c\[\] \| \.\[\$k\] \/\/ 0\] \| max\)/([\$c[] | .[\$k] \/\/ 0] | add)/' t_late
 mutate "the earlier rounds' late tuples left out" 's/\| mmax\x27 "\$\{fs\[@\]\}"/| [] \x27 "\${fs[@]}"/' t_late_r2
 mutate "the gate counting a surfaced-late finding as introduced" 's/\$b \| map\(fromjson\); \[\$v\[0\]\.late\[\]\? \| fp\(""\)\]\)/\$b | map(fromjson); [])/' t_late_e2e
@@ -2656,9 +3238,9 @@ mutate "the host write record appended by the shell" 's/perl -e "\$RECORD_PL" "\
 mutate "a hard link taken as the host write record" 's/ && \$s\[3\] == 1;/;/' t_hw_race
 mutate "an empty or dangling record taken as none" 's/! there "\$RUN\/\$f" \|\| fail/[ ! -s "\$RUN\/\$f" ] || fail/' t_hw_forms
 mutate "a planted posted list read" 's/ \|\| fail "the posted list is not a regular file; nothing posted"/ || true/' t_hw_forms
-mutate "a draft for a finding kept" 's/if \.endpoint == null then "no comment to answer" elif/if false then "" elif/' t_left_out
-mutate "a draft for a no-request item kept" 's/elif \$dec\[\$i\] == "no-request" and/elif false and/' t_left_out
-mutate "a draft for a person dropped by no-request" 's/ and \(\$i \| IN\(\$bots\[\]\)\) then/ then/' t_left_out
+mutate "a draft for a finding kept" 's/if \.endpoint == null then "no comment to answer"\n         elif/if/' t_left_out
+mutate "a draft for a no-request item kept" 's/elif \$last\[\$i\]\.decision == "no-request" then "no-request"//' t_left_out
+mutate "a draft for a person dropped by no-request" 's/select\(\.decision != "no-request" or \(\.item \| IN\(\$bots\[\]\)\)\)/./' t_left_out
 mutate "a review run cleaned up while it is read refuses" 's/\[ -e "\$d\/state\/args\.json" \] \|\| continue # cleaned/true || continue # cleaned/' t_pi_gone
 mutate "a temporary directory with a line break taken" 's/\[\[ "\$ROOT" != \*[^\n]*? \]\] \|\|/true ||/' t_pi_root
 mutate "a comment from before the run taken as its post" 's/\(\$conv\[\] \| select\(\.id \| IN\(\$oc\[\]\) \| not\)\)/\$conv[]/' t_reply_twice
@@ -2691,11 +3273,98 @@ mutate "a review run of another pull request taken as this one" 's/ and \(\.pr =
 mutate "the repository compared by letter case" 's/\(\.repo \/\/ "" \| ascii_downcase\) == \(\$s\[0\]\.repo \| ascii_downcase\)/(.repo) == (\$s[0].repo)/' t_pi_case
 mutate "unreadable arguments taken as none" 's/echo "the arguments of the review run [^\n]*/continue ;;/' t_pi_unread
 mutate "the gate silent on the missing plan" 's/  else echo "plan: the fix has not been planned[^\n]*/  fi/' t_e2e
-mutate "the finished line silent on the plan" 's/checks passing; the pushed head is planned only[^"]*"/checks passing"/' t_e2e
+mutate "the finished line silent on the plan" 's/checks passing; checked: [^"]*"/checks passing"/' t_e2e
 mutate "the generated-only gate silent on the missing plan" 's/then echo "plan: this commit has not been planned[^\n]*/then :/' t_gen_pilot
 mutate "a failed listing taken as no review run" 's/\{ echo "the temporary directory \$ROOT cannot be listed[^\n]*/true/' t_pi_list
 mutate "a directory of another user read" 's/ -user "\$\(id -u\)"//' t_pi_owner
 mutate "no second look after the providers" 's/\[ -z "\$left" \] \|\| abort/true || abort/' t_pi_after
+mutate "attribution without A6 (a name the fix changed)" 's/      or \(\$i \| IN\(\$rf\[\]\)\) \) as \$a/ ) as \$a/' t_cross
+mutate "a removal of what the pull request adds not refused" 's/  while IFS= read -r x; do removal_allowed "\$x" \|\| printf .removes[^\n]*\n//' t_remove
+mutate "any decision letting every address go" 's/def allowed\(\$x\): any\(\.\[\]; [^\n]*/def allowed(\$x): length > 0;/' t_remove
+mutate "the declarations not checked at the gate" 's/"\$r\/info\.txt"; decl_check "\$c"; else/"\$r\/info.txt"; else/' t_remove_gate
+mutate "the declarations not checked at the commit" 's/; decl_check "\$t"; \} > "\$RUN\/rule\.out"/; } > "\$RUN\/rule.out"/' t_remove
+mutate "any address let go by name" 's/jq -e --arg x "\$x" .index\(\$x\) != null. "\$RUN\/added\.tmp"/true/' t_pilot1_remove
+mutate "an address of several lines taken" 's/ \| address_ok. > \/dev\/null \|\| die/ | true\x27 > \/dev\/null || die/' t_pilot1_remove
+mutate "an earlier decision kept beside a new one" 's/then \.replaced = true else \. end/then . else . end/' t_latest
+mutate "a question after the last round" 's/  elif \[ "\$\(rounds_started\)" -ge "\$LIMIT" \]; then echo[^\n]*?; fi/  fi/' t_remove
+mutate "a move within a directory taken as a removal" 's/elif \.status == "removed" then -1 else 0 end\)\}\]\n  \| group_by\(\.a\)/elif .status == "removed" then -1 else 0 end)}]\n  | group_by([.a, .n])/' t_engine
+mutate "a file the engine did not read ignored" 's/if \.parsed \| not then "\\\(\.path/if false then "\\(.path/' t_engine
+mutate "an unread file of any directory refused" 's/ \| select\(\$d \| IN\(\$dirs\[\]\)\)//' t_engine
+mutate "prepare without the engine" 's/  facts_need \|\| fail "\$FACTS_NO"\n//' t_engine
+mutate "a commit without a usable report" 's/ \|\| \{ echo "\$FACTS_NO"; return 0; \}\n  # A changed file/ || return 0\n  # A changed file/' t_engine_none
+mutate "capped triggers accepted" 's/if \$b\[0\]\.capped > 0 then "more changes/if false then "more changes/' t_capped
+mutate "a changed input not refused" 's/    printf .wrapper out of date: %s: the fix changes[^\n]*\n//' t_inputs
+mutate "a changed default not an input change" 's/index\("default-change"\)/index("none")/' t_inputs
+mutate "inputs back at the merge base refused" 's/ == 0\). "\$f\/base-new\.c" > \/dev\/null && continue/ == 0)\x27 "\$f\/base-new.c" > \/dev\/null \&\& :/' t_inputs
+mutate "verify silent on the wrappers" 's/\\\(length\) not validated: /\\(length) more: /' t_inputs
+mutate "a refused round counted" 's/round_counts\(\) \{ \[ -f "\$RUN\/rounds\/\$1\/review\.json" \] && round_done "\$1"; \}/round_counts() { [ -f "\$RUN\/rounds\/\$1\/review.json" ]; }/' t_counts
+mutate "a refused round compared" 's/  round_done "\$ROUND" \|\| fail "round \$ROUND has no commit: a refused[^\n]*\n//' t_counts
+mutate "a refused round verified" 's/  round_done "\$ROUND" \|\| fail "round \$ROUND has no commit: nothing[^\n]*\n//' t_counts
+mutate "a refused round taken as one with nothing to commit" 's/if ! there "\$RD\/refused\.txt" && /if /' t_counts
+mutate "a table read from every round" 's/for k in \$\(counted_rounds\) \$\{2-\}; do/for k in 1 2 3; do/' t_pilot1_refused
+mutate "the item behind a refused removal not shown" 's/removal: \(\$rem and/removal: (false and/' t_pilot1_refused
+mutate "decisions empty before round 1" 's/  \[ "\$n" != 0 \] \|\| J -r/  true || J -r/' t_pilot1_keep
+mutate "the gate silent on what became of a choice" 's/else "  round \\\(\.round\): \\\(\.decision\)" end\)/else empty end)/' t_pilot1_keep
+mutate "the gate silent on the wrappers not validated" 's/    wrapper_dirs HEAD \| awk[^\n]*\n//' t_pilot1_keep
+mutate "an input change handed to the next round again" 's/\| if \.person then \.apply = false else \. end/| ./' t_person
+mutate "the refused inputs not told to the next round" 's/    for k in 1 2 3; do \[ ! -s "\$RUN\/rounds\/\$k\/inputs\.txt" \][^\n]*\n//' t_person
+mutate "a choice for a person shown as carried out" 's/if \. == null or \.reason == "wrapper-inputs" or/if false and/' t_person
+mutate "keep-inputs ignored" 's/\.decided\.keep_inputs != true/true/' t_person
+mutate "a finding whose file is unchanged introduced" 's/\| late_rules\[\$r\] \/\/ "whole"/| late_rules[\$r] \/\/ "file"/' t_held
+mutate "a changed declaration the file reads not looked at" 's/if names_in "\$\{PREFIX:\+\$PREFIX\/\}\$fl" "\$RD\/span-j"; then/if false; then/' t_held_refuse
+mutate "an added or dropped line ignored" 's/  ! grep -qvE [^\n]* <<< "\$d"\n/  true\n/' t_held_refuse
+mutate "a finding called the pull request's without proof" 's/select\(\.fix_changed_code == false\) \| //' t_held_label
+mutate "changed code not seen" 's/def code_changed: \.capped > 0 or/def code_changed: false and/' t_held_label
+mutate "a second finding of a proven tuple called proven" 's/if \$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\)/if \$c[\$k] != null/' t_held_label
+mutate "a pinned tuple counted twice across rounds" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/msub(\$pin + \$lb; \$late)/' t_late
+mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/([\$pin, \$lb] | mmax)/' t_late
+mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/' t_late_r2
+mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
+mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | select/; s/, \(\$un\[\] \| "unattributed[^\n]*?\\\(\.severity\)"\)\x27/\x27/' t_cross
+mutate "one disposition per fingerprint" 's/else \(\.fingerprint \| lineage\) == \(\$i\.fingerprint \| lineage\) end\)\] as \$m/else (.fingerprint | lineage) == (\$i.fingerprint | lineage) end)] | (if length > 0 then [last] else . end) as \$m/' t_twins
+mutate "a decision taken for a twin" 's/unique: \(\[\$it\[0\]\[\] \| select\(\(\.fingerprint \| lineage\) == \$l\)\] \| length == 1\)/unique: true/' t_twins
+mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
+mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
+mutate "a decision not handed to the round" 's/ \| with_decisions\(\$dc; \$at\) \| with_state/ | map(.decided = null) | with_state/' t_held
+mutate "a decision on an item that is drafted only" 's/any\(\.\[\]; \.id == \$id and \(\.apply or \.person\)\)/true/' t_held
+mutate "a choice of several lines" 's/ and length <= 500 and \. == shown/ and length <= 500/' t_held
+mutate "the decision not shown at the gate" 's/    decided_lines\n//' t_held
+mutate "decisions.json left out of the trust record" 's/apply\.txt decisions\.json prose/apply.txt prose/' t_held
+mutate "the wrapper baseline read from the last review" 's/  if jq -e .\.commit_identity != null. "\$RUN\/state\.json" > \/dev\/null; then G rev-parse[^\n]*\n//' t_baseline
+mutate "decide allowed after a host write" 's/in decide \| round \| verify/in round | verify/' t_hw_push
+mutate "a closed pull request prepared" 's/  if jq -e \x27\.pr\.state == "closed" or \.pr\.merged == true\x27/  if false \&\& jq -e \x27.pr.state == "closed"\x27/' t_closed
+mutate "a merged pull request prepared" 's/ or \.pr\.merged == true\x27 "\$RUN/\x27 "\$RUN/' t_closed
+mutate "the output directory of a closed pull request kept" 's/    \[ -z "\$made" \] \|\| rmdir -- "\$OUT"\n//' t_closed
+mutate "the gate naming a review of the fix on path B" 's/= B \]; then echo "plan/= X ]; then echo "plan/' t_wrap_b_outdated
+mutate "a later choice on the finding leaving its permission" 's/select\(\(\$same or IN\(\$new\.keep\[\]\)\) \| not\)/select(IN(\$new.keep[]) | not)/' t_latest
+mutate "keep not taking a permission back" 's/select\(\(\$same or IN\(\$new\.keep\[\]\)\) \| not\)/select(\$same | not)/' t_latest
+mutate "a decision tied to the severity" 's/fromjson \| \.\[0:3\] \| tojson end/fromjson | tojson end/' t_latest
+mutate "standing permissions not shown" 's/(echo "decided: \$id: \$ch"\n)  permissions\n/$1/' t_latest
+mutate "blocks without a name left out" 's/, "moved", "import", "removed", "check", "provider"\)/)/' t_kinds
+mutate "blocks of one address not counted" 's/n: \(map\(\.n\) \| add\)/n: (if any(.[]; .n == 0) then 0 else (map(.n) | add) end)/' t_kinds
+mutate "test and value files left out" 's/  refuse_gone "\$RUN\/gone-files"\n//' t_kinds
+mutate "an added validation left out for callers" 's/scope: \(if validation then "callers" else "any" end\)/scope: (if validation then "docs" else "any" end)/' t_caller
+mutate "a validation blamed on the module's own code" 's/scope: \(if validation then "callers" else "any" end\)/scope: "any"/' t_caller
+mutate "a description blamed on code" 's/dir: \$d, scope: "docs"\}/dir: \$d, scope: "any"}/' t_caller
+mutate "a description not looked at in a document" 's/ or \(\.scope == "docs" and \(\$path \| endswith\("\.tf"\) \| not\)\)//' t_caller
+mutate "a block name outside its form read" 's/elif any\(\.blocks\[\]; [^\n]*?address_ok \| not\) then/elif false then/' t_hostile
+mutate "a finding's line of any type" 's/\n  and \(\.line == null or [^\n]*//' t_hostile
+mutate "a wrapper path printed raw" 's/ \| LC_ALL=C sort -u \| shown\n/ | LC_ALL=C sort -u\n/' t_hostile
+mutate "finished with an item open" 's/ and \(\$oi \| length\) == 0//' t_clean_open
+mutate "a draft older than the last answer offered" 's/elif \.round < \(\$last\[\$i\]\.round \/\/ 0\) then "older[^"]*"\n         //' t_clean_open
+mutate "decisions asking after a push" 's/  if there "\$RUN\/host-write\.txt" \|\| there "\$RUN\/pushed\.json"[^\n]*\n  elif/  if/' t_counts
+mutate "the gate silent on a replaced choice" 's/if \$x\.replaced then "  replaced by a later decision" elif/if/' t_latest
+mutate "the mark of a refused round not read" 's/round_done\(\) \{ ! there "\$RUN\/rounds\/\$1\/refused\.txt" && round_work "\$1"; \}/round_done() { round_work "\$1"; }/' t_counts_b
+mutate "a docs step on the restored tree clearing the mark" 's/ \|\| \[ "\$\(wt_tree\)" = "\$\(baseline_tree\)" \] \|\| fresh=1/ || fresh=1/' t_counts_b
+mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt; do ! there[^\n]*? done/:/' t_marks
+mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_carried
+mutate "an emptied test file taken as there" 's/M \| T\) blank_at "\$1" "\$p" \|\| continue ;;/M | T) continue ;;/' t_kinds
+mutate "an answer applied taken back" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); false/' t_carried
+mutate "an address the tree lost taken back" 's/; IN\(\$gone\[\]\)\)\n/; false)\n/' t_carried
+mutate "an answer applied taken back before the review" 's/! round_done "\$x" \|\| echo/! round_counts "\$x" || echo/' t_carried
+mutate "a permission never used not taken back" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); .decision != "needs-decision"/' t_unused
+mutate "an answer no round carried out held" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); .decision | IN("apply", "needs-decision")/' t_second
+mutate "a question the user answered offered as the reply" 's/elif \(\$last\[\$i\]\.decision \| closing \| not\) and any[^\n]*? then "the user has decided since" //' t_clean_open
 
 echo
 if [ "$fails" -eq 0 ]; then echo "pr-fix: all checks hold${MS:+ (mutation shard $MS)}"; else echo "pr-fix: $fails failed"; exit 1; fi

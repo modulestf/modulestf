@@ -280,7 +280,7 @@ c_ci_runid() { go GITHUB_RUN_ID=1; [ "$RC" = 0 ] && hasre '^note ci: '; }
 c_ci() { go CI=true; [ "$RC" = 0 ] && fixafter "note ci: CI, GITHUB_ACTIONS or GITHUB_RUN_ID is set; reviews render and are never posted" "unset CI GITHUB_ACTIONS GITHUB_RUN_ID"; }
 c_facts_absent() {
   local fix
-  go hide=mtf-facts; [ "$RC" = 1 ] && has "FAIL mtf-facts: not installed, the pin is $PINV" &&
+  go hide=mtf-facts; [ "$RC" = 1 ] && has "FAIL mtf-facts: not installed, the pin is $PINV; terraform-module-pr-fix does not start without it" &&
     fix="$(grep -A1 '^FAIL mtf-facts' "$TMP/out" | tail -n 1 | sed 's/^  fix: //')" &&
     printf '%s\n' "$fix" | grep -qF "bash '$TMP/skill/mtf-facts-install.sh' ~/.local/bin" &&
     bash -n <<< "$fix" && ! grep -q '^install' "$TMP/log"

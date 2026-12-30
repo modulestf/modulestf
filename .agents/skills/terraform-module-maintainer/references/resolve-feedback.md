@@ -21,6 +21,7 @@
 | `file`, `line` | no | Where the item is anchored, when it is |
 | `replied` | no | `true` when a reply to this item already exists |
 | `reopened` | no | `true` when the item has new text after that reply |
+| `decided` | no | The person's own choice on this item, set by the caller: `choice`, their words, and `remove`, what they agreed to lose |
 
 Sources:
 
@@ -114,9 +115,18 @@ Each item gets exactly one decision:
 | `already-addressed` | The workspace already does what the item asks | `Already addressed in <sha or path:line>:` |
 | `duplicate` | Same claim as another item in the set | `Duplicate of <item>:` |
 | `out-of-scope` | Verified, but the fix is an addition the scope rules ban | `Out of scope:` |
-| `needs-decision` | Verified, and more than one fix is defensible with nothing in the evidence to choose between them, or the item asks for a design choice | `Needs a decision:` |
+| `needs-decision` | Verified, and more than one fix is defensible with nothing in the evidence to choose between them, or the item asks for a design choice, or its fix is one of the two below | `Needs a decision:` |
 | `unclear` | What the item asks cannot be determined | `Question:` |
 | `no-request` | An item of origin `bot` that only reports a status, such as a passed check or a stale notice, and asks for nothing | No reply is drafted |
+
+Two fixes are never `apply`, whoever filed the item, a finding of any severity included, until the
+person decides: one that removes or disables a resource, variable, output or example the change under
+review adds, and one that contradicts another item of the set, such as a finding that wants a
+resource gone beside a request for an output of it. Each such item is `needs-decision`, its question names what would go,
+and the items about the same thing wait with it. When an item carries `decided`, the person has
+chosen: carry out `decided.choice` and nothing beyond it, and remove only what it names. The decision is `apply` when the choice asks for an
+edit, else `reject` with the choice as evidence. An item the task lists as `For a person:` edits nothing,
+whatever its `decided` says: it stays `needs-decision`, with the `reason` the task names in its row.
 
 Every decision carries evidence: a `path:line` in the workspace, a provider document and
 version from the MCP tools, or a scope rule with its base fact. `out-of-scope` names the rule

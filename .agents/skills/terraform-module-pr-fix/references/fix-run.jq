@@ -6,6 +6,9 @@
 
 include "stage-contract";
 
+# Text from the host or a model on its way to a terminal: control and direction characters become "?".
+def shown: gsub("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"; "?");
+
 # --- Identity --------------------------------------------------------------------------------
 
 # A canonical positive decimal id: a JSON integer of at least 1. A string is never one, so no
@@ -107,8 +110,9 @@ def prepush_abort($pinned; $path):
 # --- Findings, fingerprints and the local verdict ---------------------------------------------
 
 def findings_ok: type == "array" and all(.[]; type == "object"
-  and (.id | type == "string" and test("^[A-Za-z0-9._-]{1,32}$"))
-  and (.rule_id | type == "string" and test("^[a-z]+\\.[a-z0-9-]+$"))
+  and (.id | type == "string" and test("^[A-Za-z0-9._-]{1,32}\\z"))
+  and (.rule_id | type == "string" and test("^[a-z]+\\.[a-z0-9-]+\\z"))
+  and (.line == null or (.line | type == "number" and . == floor and . >= 0))
   and (.severity | IN("CRITICAL", "HIGH", "MEDIUM", "LOW"))
   and (.file | type == "string" and length > 0 and (test("^/|(^|/)\\.\\.(/|$)") | not))
   and (.summary | type == "string") and (.suggested_fix | type == "string"));
@@ -170,35 +174,156 @@ def under($prefix): $prefix == "" or startswith($prefix + "/");
 def dir_of: rindex("/") as $i | if $i == null then "" else .[0:$i] end;
 # The NUL-separated output of git diff-tree --name-only as module-relative paths.
 def module_paths($x): [split("\u0000")[] | select(. != "" and under($x)) | if $x == "" then . else .[($x | length) + 1:] end];
-# The rules a finding may surface late on (write-path.md, Surfaced Late), each with its evidence
-# span: "item", the top-level item that holds the line, or "file", the whole file.
+# The rules whose verdict reads the cited text alone (write-path.md, Already in the Pull Request), each with
+# its evidence span as raw bytes: "item", the top-level item that holds the line, or "file", the whole file.
 def late_rules: {"structure.comment-redundant": "item", "structure.comment-unsourced": "item",
   "structure.suppression-unexplained": "item", "structure.argument-order": "item", "structure.grouping": "file"};
-def span_kind: .rule_id as $r | late_rules[$r] // "item";
+# Every other rule reads "whole", its whole file, beside what the fix changed elsewhere.
+def span_kind: .rule_id as $r | late_rules[$r] // "whole";
 # Attribution (write-path.md, Fingerprints and the Local Verdict). Input {findings, pinned, changed,
-# prefix, same}: findings the round's list with module-relative files, pinned the pinned head's
+# prefix, same, refs}: findings the round's list with module-relative files, pinned the pinned head's
 # list, repository-relative, changed the round's changed paths, module-relative, same the indexes
 # of the findings whose evidence span is byte-identical at the pinned head. Output {attributable,
-# unattributed, late}, repository-relative; late are the attributable findings that surfaced
-# late (S1 to S3). A5 comes first, so a malformed file never reaches A2.
+# unattributed, late}, repository-relative; late are the attributable findings the pull request
+# already held. A5 comes first, so a malformed file never reaches A2.
+# refs the indexes of those whose file names a declaration the fix dropped or changed (A6).
 def attribution:
-  .prefix as $x | .changed as $ch | (.same // []) as $sm |
+  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.refs // []) as $rf |
   [.pinned[] | [.rule_id, .file, addr]] as $pk |
   [.findings | to_entries[] | .key as $i | .value | .file as $f | ([.rule_id, fp($x)[1], addr] | IN($pk[])) as $a3 |
     ( ($f != "." and ($f | path_grammar | not))
       or ($f | IN($ch[]))
       or ($f != "" and $f != "." and (($f | dir_of) as $d | any($ch[]; endswith(".tf") and dir_of == $d)))
       or $a3
-      or (.severity | IN("HIGH", "CRITICAL")) ) as $a
-    | ($a and ($a3 | not) and (.rule_id as $r | late_rules | has($r)) and (.severity | IN("MEDIUM", "LOW")) and ($i | IN($sm[]))) as $late
+      or (.severity | IN("HIGH", "CRITICAL"))
+      or ($i | IN($rf[])) ) as $a
+    | ($a and ($i | IN($sm[]))) as $late
     | {a: $a, late: $late, f: (.file = fp($x)[1])}]
   | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f)};
 # The multiset union by maximum of lists of values: a tuple late in two rounds counts once.
 def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
   | [.[] as $k | ([$c[] | .[$k] // 0] | max) as $n | range($n) | $k | fromjson];
 # The introduced tuples of a round: the round's attributable tuples less its late ones, against the
-# pinned head's tuples and the earlier rounds' late tuples that are not late again in this round.
-def introduced_late($pin; $lb; $now; $late): introduced($pin + msub($lb; $late); msub($now; $late));
+# pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
+def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
+
+# Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
+# in the pull request while its tuple occurs no more often than among the $proven ones, else unproven.
+def held_lines($proven; $all): ($proven | counts) as $c | ($all | map(fp("")) | counts) as $n |
+  .[] | (fp("") | tojson) as $k
+  | (if $n[$k] <= ($c[$k] // 0) then "already in the pull request" else "on code the fix did not change; the cause may be the fix" end)
+    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)";
+
+# --- The user's decisions (write-path.md, Decisions) -------------------------------------------
+
+# What a decision follows from round to round: the finding's fingerprint without its severity, which one
+# review and the next may rate apart, or null for a comment item, which keeps its id.
+def lineage: if . == null then null else fromjson | .[0:3] | tojson end;
+# Input: a round's items. $dc is decisions.json, $at the reviewed round the items come from. A decision that no
+# later one replaced holds for the item it named in the items of that round; in a later round for the one finding
+# of its lineage.
+def with_decisions($dc; $at):
+  ([.[] | .fingerprint | lineage // empty] | counts) as $n |
+  map(. as $i | (.fingerprint | lineage) as $l | .decided = ([$dc[] | select(.replaced | not) | select(
+      if $l == null or .basis == $at then .item == $i.id and .lineage == $l
+      else .unique and .lineage == $l and $n[$l | tojson] == 1 end)] | last
+    | if . == null then null else {choice, remove, keep_inputs, rounds} end));
+# Whether the input, an earlier decision, answers what $new answers; an item no longer open goes by its id.
+def same($new): if $new.open == false then .item == $new.item
+  else .item == $new.item and .basis == $new.basis or (.lineage == $new.lineage and (if .lineage == null then .item == $new.item else .unique and $new.unique end)) end;
+# Whether the input, a row of $said, is what a later round answered on the decision $x.
+def follows($x): .round > $x.rounds and (if .fingerprint == null or .basis == $x.basis then .id == $x.item else $x.unique and (.fingerprint | lineage) == $x.lineage end);
+# Input: decisions.json. Whether the tree already holds what $new would change: an address it names, or an earlier
+# answer of the same item named, is in $gone, or a round of $done applied the item after that earlier answer.
+def carried_out($new; $said; $done; $gone):
+  any(($new, (.[] | select(same($new)))) | (.remove + (.revoked // []) + (.keep // []))[]; IN($gone[]))
+  or any(.[] | select(same($new)) | . as $x | $said[] | select(.round | IN($done[])) | select(follows($x)); .decision == "apply");
+# Input: decisions.json. $new is the decision just made, {item, basis, lineage, unique, remove, keep, ...}. The last
+# decision about an address wins: an earlier permission falls when $new speaks of the same finding, or names the
+# address to keep. An earlier choice is replaced when $new answers the same item. $new.remove is what may go.
+def decide($new):
+  map(if same($new)
+      then .replaced = true else . end
+    | (.replaced or (.lineage != null and .lineage == $new.lineage)) as $same
+    | .remove as $r | .remove = [$r[] | select(($same or IN($new.keep[])) | not)] | .revoked = ((.revoked // []) + ($r - .remove)))
+  + [$new + {replaced: false, revoked: []}];
+# Whether a decision that stands lets an address go: the one question commit, the gate and decisions ask.
+def allowed($x): any(.[]; .remove | index($x) != null);
+# The permissions that stand, a line each.
+def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | shown))";
+# The rows of $said, every round's dispositions, that speak of the input item: those of its latest round.
+# A row is {round, basis, id, fingerprint, decision, reason, draft, removal}; removal is true for an item a
+# round applied when commit refused that round for a removal nobody decided.
+def rows_of($said; $at): . as $i |
+  [$said[] | select(if $i.fingerprint == null then .id == $i.id
+     elif .basis == $at then .id == $i.id else (.fingerprint | lineage) == ($i.fingerprint | lineage) end)] as $m
+  | ([$m[].round] | max) as $l | [$m[] | select(.round == $l)];
+# person: the item's fix changes the inputs of a module with a generated wrapper, which no round can do;
+# it is then no item to edit for. open: why the item waits for the user, or null.
+def with_state($said; $at):
+  map(rows_of($said; $at) as $rows | (.decided.rounds // -1) as $dr
+    | .person = (any($rows[]; .reason == "wrapper-inputs") and (.decided.keep_inputs != true or any($rows[]; .round > $dr)))
+    | .open = (if (.apply | not) then null
+        elif any($rows[]; .round > $dr and (.decision | IN("needs-decision", "unclear"))) then "the last round left it to the user"
+        elif any($rows[]; .round > $dr and .removal) then "commit refused a removal that this item may have asked for"
+        elif .decided == null and .source == "finding" and (.text | test("\nFix: needs decision:")) then "its fix is a choice"
+        else null end)
+    | .draft = ([$rows[].draft | strings] | first // null)
+    | if .person then .apply = false else . end);
+# --- What the facts engine reports (write-path.md, Declarations) --------------------------------
+
+def changes_ok: type == "object" and .schema_version == 1 and (.files | type == "array" and all(.[]; type == "object"
+  and (.path | type == "string") and (.parsed | type == "boolean")
+  and (.blocks | type == "array" and all(.[]; type == "object" and (.address | type == "string") and (.kind | type == "string")
+    and (.status | IN("added", "removed", "edited")) and (.attributes | type == "array" and all(.[]; .name | type == "string"))))));
+def behaviour_ok: type == "object" and .schema_version == 1 and (.capped | type == "number")
+  and (.entries | type == "array" and all(.[]; type == "object" and (.path | type == "string") and (.inert | type == "boolean") and (.trigger_ids | type == "array")))
+  and (.triggers | type == "array" and all(.[]; type == "object" and (.file | type == "string") and (.category | type == "string")
+    and (.change_kind | type == "string") and (.address == null or (.address | type == "string"))));
+# An address in the form it is shown, taken and compared in: "[<directory>:]<address>", one line of plain characters.
+def address_ok: test("\\A([A-Za-z0-9_][A-Za-z0-9._/-]*:)?[A-Za-z][A-Za-z0-9_.-]*\\z");
+def in_dir: if . == "" then "" else . + ":" end;
+# The addresses a changes report adds and removes, per directory. A block that moves to another file of its
+# directory is neither. moved, import, removed and provider blocks share an address, so they are counted.
+def net:
+  [.files[] | (.path | dir_of | in_dir) as $d | .blocks[]
+   | select(.kind | IN("resource", "data", "ephemeral", "action", "variable", "output", "module", "moved", "import", "removed", "check", "provider"))
+   | {a: ($d + .address), n: (if .status == "added" then 1 elif .status == "removed" then -1 else 0 end)}]
+  | group_by(.a) | map({a: .[0].a, n: (map(.n) | add)})
+  | {added: map(select(.n > 0) | .a), removed: map(select(.n < 0) | .a)};
+# The changed files of the directories $dirs the engine did not read, or that hold an address outside its form.
+def unread($dirs): .files[] | (.path | dir_of) as $d | select($d | IN($dirs[]))
+  | if .parsed | not then "\(.path | shown) (\(.reason // "unknown" | tostring | shown))"
+    elif any(.blocks[]; ($d | in_dir) + .address | address_ok | not) then "\(.path | shown) (a block with a name outside its form)" else empty end;
+# The variables, as [directory, name], whose presence or default differs: $b is the behaviour report of the same trees.
+def inputs($b):
+  [(net | (.added + .removed)[] | capture("^(?:(?<d>[^:]*):)?var\\.(?<n>[^.]+)$") | [.d // "", .n]),
+   ($b.triggers[] | select(((.address // "") | startswith("var.")) and ([.category, .also_categories[]?] | index("default-change")))
+     | [(.file | dir_of), .address[4:]])] | unique;
+# The names the fix gives a reason to look at, as {re, dir, scope}: a pattern, the directory of the declaration, and
+# the files it counts in. "any": the declaration was dropped or changed. "callers": it only gained a validation,
+# which can break a file of another directory and none of its own. "docs": only its description or a comment
+# changed, which can make a file other than .tf wrong. A new declaration gives none; what cannot be named is in every file.
+def changed_names($b):
+  net as $n | . as $c
+  | def pat: if test("\\A[A-Za-z0-9_.-]+\\z") | not then "" elif test("^(var|output)\\.") then "(?<![A-Za-z0-9_-])" + (sub("^[a-z]+\\."; "") | gsub("\\."; "\\.")) + "(?![A-Za-z0-9_-])"
+      elif test("\\.") then "(?<![A-Za-z0-9_-])" + gsub("\\."; "\\.") + "(?![A-Za-z0-9_-])" else empty end;
+  def validation: .category == "type-validation-change" and .attribute == "validation" and .change_kind == "added" and ((.also_categories // []) | length) == 0;
+  [ (if $b.capped > 0 or any($c.files[]; .parsed | not) then {re: "", dir: null, scope: "any"} else empty end),
+    ($n.removed[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>[\\s\\S]*)\\z") | {re: (.a | pat), dir: (.d // ""), scope: "any"}),
+    ($c.files[] | (.path | dir_of) as $d | .blocks[] | select((.kind | IN("variable", "output")) and .status == "edited") | {re: (.address | pat), dir: $d, scope: "docs"}),
+    ($b.triggers[] | select(.file | test("\\.tf\\z")) | (.file | dir_of) as $d
+     | select(.address == null or ((($d | in_dir) + .address) | IN($n.added[]) | not))
+     | {re: (if .address == null then "" else .address | pat end), dir: $d, scope: (if validation then "callers" else "any" end)}) ] | unique;
+# Whether the text $t of the file $path names one of them.
+def names_in($path; $t): ($path | dir_of) as $d
+  | any(.[]; (.scope == "any" or (.scope == "callers" and .dir != $d) or (.scope == "docs" and ($path | endswith(".tf") | not))) and (.re as $re | $t | test($re)));
+# Whether the fix changed any Terraform code, comments and descriptions aside.
+def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
+# Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.
+# A comment inside an expression is a changed value here, so any other changed value is left to behaviour.
+def file_inert($b; $f): all(.files[] | select(.path == $f); .parsed and all(.blocks[]; .status == "edited" and all(.attributes[]; .name != "description")))
+  and any($b.entries[]; .path == $f and .inert and (.trigger_ids | length) == 0);
 
 # Clauses 1 to 3 of write-path.md, Allowed Paths, on one path: "" when they hold, else the clause.
 def path_clause($prefix):
@@ -270,7 +395,7 @@ def docs_selection:
    | {readme: $m, d: $d}] | unique_by(.readme)
   | map((if $x == "" then .readme else .readme[($x | length) + 1:] end) as $e
     | (if $e == "README.md" then "." else $e[0:-10] end) as $dir
-    | {readme, entry: $e, dir: $dir, label: (if ($dir | test("^[ -~]{1,200}$")) then $dir else "an unprintable path" end),
+    | {readme, entry: $e, dir: $dir, label: (if ($dir | test("^[ -~]{1,200}\\z")) then $dir else "an unprintable path" end),
        stale: (if (.d | IN($l[])) then "a .tf in its directory is a symbolic link" else null end)});
 
 # --- Captured state --------------------------------------------------------------------------
@@ -339,6 +464,21 @@ def reply_endpoint($id):
     elif $kind == "thread" then ($c[0].reply_to | if canon then "repos/\($s.repo)/pulls/\($s.number)/comments/\(.)/replies" else null end)
     else "repos/\($s.repo)/issues/\($s.number)/comments" end
   end;
+
+# Input: the reply drafts of the rounds that count, {item, body, round}; $table their dispositions, each with its
+# round; $items the frozen items. The latest draft per item with its endpoint; out says why one is not offered. A
+# no-request answers a bot alone: on a person's item it drops no draft and makes none old, whoever wrote it. A
+# draft that asks is not offered once the user decided its item, $dc being decisions.json.
+def reply_drafts($state; $items; $table; $dc):
+  [$items[] | select(.role == "bot" and .source != "finding") | .id] as $bots
+  | (reduce ($table[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t)) as $last
+  | reduce .[] as $r ({}; .[$r.item | tostring] = $r)
+  | [.[] | . as $r | (.item | tostring) as $i | .endpoint = ($state | reply_endpoint($i))
+     | .out = (if .endpoint == null then "no comment to answer"
+         elif $last[$i].decision == "no-request" then "no-request"
+         elif .round < ($last[$i].round // 0) then "older than the last answer of a round"
+         elif ($last[$i].decision | closing | not) and any($dc[]; .item == $i and .rounds >= $r.round) then "the user has decided since" else null end)
+     | del(.round)];
 
 # Input: the reply drafts, each with its endpoint. The items whose body the token user already posted to
 # that thread or conversation: $threads and $conv are the pull request's review and issue comments, read now.

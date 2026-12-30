@@ -174,7 +174,7 @@ if needs mtf-facts perl jq; then
   # shellcheck source=facts-resolve.sh
   . "$HERE/facts-resolve.sh"
   facts_resolve
-  if [ -z "$FACTS_BIN" ]; then bad mtf-facts "not installed, the pin is $want" "$inst_fix"
+  if [ -z "$FACTS_BIN" ]; then bad mtf-facts "not installed, the pin is $want; terraform-module-pr-fix does not start without it" "$inst_fix"
   elif [ "$FACTS_STATE" != ok ] || [ -z "$FACTS_VERSION" ] || [ "$(facts_line)" != "mtf-facts: $FACTS_VERSION" ]; then
     bad mtf-facts "$(facts_line | sed 's/^mtf-facts: //'), the pin is $want" "$inst_fix" # not every feature reported
   elif [ "$FACTS_VERSION" = "$want" ]; then ok mtf-facts "$want"
