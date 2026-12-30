@@ -80,8 +80,6 @@ verify() {
 }
 
 : "${GITHUB_REPOSITORY:?}" "${WRITE_TOKEN:?}"
-# jq 1.6 ends a -e filter over an empty input with status 0, so a failed read would pass.
-! jq -e . < /dev/null > /dev/null 2>&1 || die "this jq takes an empty reply as a success; use jq 1.7 or newer"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/mtf-facts-pin.XXXXXX")"
 trap 'rm -rf "$TMPD"' EXIT
 base="$(git rev-parse HEAD)"
@@ -94,6 +92,8 @@ armed="$(jq -r '.[] | select(.state == "open" and .auto_merge != null) | .number
 for n in $armed; do
   own pr merge "$n" --disable-auto || die "cannot turn auto-merge off for #$n; turn it off by hand"
 done
+# jq 1.6 ends a -e filter over an empty input with status 0, so a failed read would pass.
+! jq -e . < /dev/null > /dev/null 2>&1 || die "this jq takes an empty reply as a success; use jq 1.7 or newer"
 current="$(jq -r '.version | strings' "$PIN")"
 is_version "$current" || die "the pinned version '$current' is not vX.Y.Z"
 releases="$(gh api "repos/$FACTS/releases?per_page=100")" || die "cannot list the $FACTS releases"

@@ -415,6 +415,10 @@ t_disarm_refusal; check "turns auto-merge off when the release no longer verifie
 t_disarm_failed() { armed; touch "$STUB/off.fail"; run; [ "$RC" = 1 ] && grep -q 'cannot turn auto-merge off' "$TMP/err" && [ -z "$(merged)" ]; }
 t_disarm_failed; check "stops when auto-merge cannot be turned off" $?
 
+t_disarm_old_jq() { armed; echo linux > "$STUB/attest.fail"; touch "$STUB/oldjq"; run
+  [ "$RC" = 1 ] && disarmed && grep -q 'jq 1.7' "$TMP/err" && [ -z "$(merged)" ]; }
+t_disarm_old_jq; check "turns auto-merge off before it refuses an old jq" $?
+
 # Negative self-check: each weakened copy must fail the test of the guard it loses.
 mutate() { # label, perl substitution, test
   local keep="$BUMP" before="$fails" s
@@ -459,6 +463,7 @@ mutate "a failed parents read taken" 's/(git rev-list --parents -n 1 "\$old"\)")
 mutate "a failed files read taken" 's/(git diff --no-renames --name-only "\$parent" "\$old"\)") \|\| die "[^"]*"/$1 || :/' t_diff_partial
 mutate "a failed subject read taken" 's/(git log -1 --format=%s "\$old"\)") \|\| die "[^"]*"/$1 || :/' t_log_partial
 mutate "a missing hash compared" 's/    \[\[ \$hash =~[^\n]*\n//' t_unhashed
+mutate "an old jq refused before auto-merge is off" 's/(# Before anything can refuse.*?\ndone\n)((?:# jq 1\.6[^\n]*\n)! jq -e[^\n]*\n)/$2$1/s' t_disarm_old_jq
 mutate "an old jq accepted" 's/! jq -e \. < \/dev\/null[^\n]*\n//' t_old_jq
 mutate "an unreadable draft state merged" 's/\[ "\$draft" = false \]/[ "\$draft" != true ]/' t_no_draft
 mutate "the verified commit not named" 's/Verified for commit \$1:/Verified:/' t_body
