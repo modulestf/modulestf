@@ -298,7 +298,9 @@ c_inst_fix_apos() { # an apostrophe in the skill path, under the shell macOS shi
   go hide=mtf-facts; DOC="$keep"; rm -f "$TMP/base/bash"; ln -s "$(command -v bash)" "$TMP/base/bash"
   fix="$(grep -A1 '^FAIL mtf-facts' "$TMP/out" | tail -n 1 | sed 's/^  fix: //')"
   want="bash '$TMP/it'\\''s here/mtf-facts-install.sh' ~/.local/bin"
-  [ "$RC" = 1 ] && printf '%s\n' "$fix" | grep -qF -- "$want" && bash -n <<< "$fix" && { [ ! -x /bin/bash ] || /bin/bash -n <<< "$fix"; }
+  # The source line too: written inline, the replacement goes wrong under bash 3.2 alone, which Linux lacks.
+  grep -qxF "qhere=\"\${HERE//\\'/\$q}\"" "$sp/doctor.sh" &&
+    [ "$RC" = 1 ] && printf '%s\n' "$fix" | grep -qF -- "$want" && bash -n <<< "$fix" && { [ ! -x /bin/bash ] || /bin/bash -n <<< "$fix"; }
 }
 c_facts_other() { go FACTS_V=v99.0.0; [ "$RC" = 0 ] && has "note mtf-facts: v99.0.0, every feature this skill reads, but not the pin $PINV"; }
 c_facts_old() { go FACTS_OLD=1 FACTS_V=v0.8.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v0\.8\.0, no feature report .*, the pin is $PINV$"; }
