@@ -1,3 +1,12 @@
+## [0.22.15](https://github.com/modulestf/modulestf/compare/v0.22.14...v0.22.15) (2026-12-30)
+
+
+### Bug Fixes
+
+* **doctor:** Print fix lines that run and clarify first-time setup ([#359](https://github.com/modulestf/modulestf/issues/359)) ([0951e7c](https://github.com/modulestf/modulestf/commit/0951e7cf7475abd5b8c7cb77ef25fef4c68622d4))
+
+
+
 ## [0.22.14](https://github.com/modulestf/modulestf/compare/v0.22.13...v0.22.14) (2026-12-30)
 
 
