@@ -59,7 +59,7 @@ A `trigger` line with `complete` says every level the trigger takes ran, its cas
 - The severity is the rule's own, at least LOW, which is the floor. A difference a caller cannot observe is no finding, so it is never listed and the trigger stays unverifiable.
 - `explains` never answers a refuted claim: a refuted state blocks at rule 2 whatever the findings say.
 
-An `mtf-facts` release after v0.23.4 never gives `complete` to a trigger whose expression changed, since the cases it compares are samples; an older one does. Without `complete` the trigger stays an unknown at rule 4 whatever the finding says. Judge its `change` lines all the same, and report the finding with no `explains`.
+An `mtf-facts` release after v0.23.4 never gives `complete` to a trigger whose expression changed, since the cases it compares are samples; an older one can. Without `complete` the trigger stays an unknown at rule 4 whatever the finding says. Judge its `change` lines all the same, and report the finding with no `explains`.
 
 The fields are in [findings-schema.md](findings-schema.md#optional-fields).
 
