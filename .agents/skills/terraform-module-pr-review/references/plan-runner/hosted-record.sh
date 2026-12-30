@@ -128,7 +128,7 @@ def main:
              then error("refused: a plan diff of an example that did not plan") else . end
            | (if $d.result == "equal" then ($pd[.n | tostring] // {}) | clean else {addresses: [], module_calls: {}} end) as $pc
            | {plan_diff: ($d + {addresses: $pc.addresses, module_calls: $pc.module_calls})} end))
-  | {schema_version: 1, head: $head, merge_base: $mb, refused_hosts: $refused, examples: .};
+  | {schema_version: 2, head: $head, merge_base: $mb, refused_hosts: $refused, examples: .};
 try main catch (if type == "string" and startswith("refused: ") then . else "refused: a malformed record" end)
 '
 # The merged addresses can pass one argument's size limit (128 KiB on Linux), so they reach jq on

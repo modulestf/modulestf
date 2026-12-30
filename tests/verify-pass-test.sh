@@ -1232,7 +1232,7 @@ $BASE" --out "$R3/x.json")"
       printf 'example: examples/%s\nplan: planned-no-changes\n' "$e"; done; } > "$TMP/rec.txt"
   cov --plan "$TMP/rec.txt"
   check "$sh: every example planned: coverage complete, nothing unplanned" "$(q "$TMP/cov.json" '.class == "complete" and .unplanned == []')"
-  jq -n '{schema_version:1, head:"x", merge_base:"y", refused_hosts:0, examples:[
+  jq -n '{schema_version:2, head:"x", merge_base:"y", refused_hosts:0, examples:[
     {path:"examples/codeok", head:{class:"planned", plan:{add:1, change:0, destroy:0}}, base:null, addresses:["aws_a.b"], attributes:{"aws_a.b":["name"]}},
     {path:"examples/regress", head:{class:"code-error", plan:null}, base:{class:"new under this change", plan:null}},
     {path:"examples/env", head:{class:"plan gate G1", plan:null}, base:null}]}' > "$TMP/hosted.json"
@@ -1241,6 +1241,19 @@ $BASE" --out "$R3/x.json")"
     "$(q "$TMP/cov.json" '.class == "partial" and (.examples[] | select(.dir == "examples/codeok") | .addresses == ["aws_a.b"] and .attributes == {"aws_a.b":["name"]})
       and (.unplanned[] | select(.dir == "examples/env") | .reason == "plan gate G1")
       and ([.unplanned[].dir] | index("examples/regress") == null)')"
+  jq '.schema_version = 1' "$TMP/hosted.json" > "$TMP/hosted-v1.json"
+  hostedv1() { # script -> 0 when it refuses hosted-v1.json and writes no coverage
+    rm -f "$TMP/cov-v1.json"
+    PATH="$TMP/facts:$TMP/bin:/usr/bin:/bin" "$sh" "$1" coverage "$R4" --files "$TMP/files.json" --out "$TMP/cov-v1.json" --hosted "$TMP/hosted-v1.json" > "$TMP/hosted-v1.log" 2>&1
+    grep -q -- '--hosted is not a plan record' "$TMP/hosted-v1.log" && [ ! -e "$TMP/cov-v1.json" ]
+  }
+  check "$sh: a version 1 hosted record is refused" "$(hostedv1 "$VP"; echo $?)"
+  perl -0pe 's/ and \.schema_version == 2 and \(\.examples/ and (.examples/' "$VP" > "$TMP/vp-hv.sh"
+  check "$sh: the mutation that takes any hosted version is caught" "$( ! cmp -s "$VP" "$TMP/vp-hv.sh" && ! hostedv1 "$TMP/vp-hv.sh"; echo $?)"
+  cat "$TMP/hosted.json" "$TMP/hosted.json" > "$TMP/hosted-v1.json"
+  check "$sh: a hosted record of two JSON documents is refused" "$(hostedv1 "$VP"; echo $?)"
+  perl -0pe 's/if length == 1 and \(/if length > 0 and (/' "$VP" > "$TMP/vp-h2.sh"
+  check "$sh: the mutation that takes two hosted documents is caught" "$( ! cmp -s "$VP" "$TMP/vp-h2.sh" && ! hostedv1 "$TMP/vp-h2.sh"; echo $?)"
   # The plan diff of each planned example (plan-pass.md, Plan diff), kept beside the examples:
   # an equal one with its addresses file, the others with none, an unknown with its reason token,
   # a line outside the grammar (a bare unknown or one with another token among them) or a second
@@ -1279,7 +1292,7 @@ $BASE" --out "$R3/x.json")"
   check "$sh: addresses files are routed by their base name" "$(pdroute "$VP"; echo $?)"
   perl -0pe 's/case "\$\{af##\*\/\}" in plan-diff-\*\)/case "\$af" in *\/plan-diff-*)/' "$VP" > "$TMP/vp-route.sh"
   check "$sh: the mutation that routes by the whole path is caught" "$( ! cmp -s "$VP" "$TMP/vp-route.sh" && ! pdroute "$TMP/vp-route.sh"; echo $?)"
-  jq -n '{schema_version:1, head:"x", merge_base:"y", refused_hosts:0, examples:[
+  jq -n '{schema_version:2, head:"x", merge_base:"y", refused_hosts:0, examples:[
     {path:"examples/codeok", head:{class:"planned", plan:null}, base:null, addresses:["aws_a.b"], attributes:{},
      plan_diff:{result:"equal", reason:null, addresses:["aws_a.b"], module_calls:{m:"../../"}}}]}' > "$TMP/hosted.json"
   cov --hosted "$TMP/hosted.json"

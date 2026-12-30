@@ -70,7 +70,7 @@ bash plan-runner/hosted-record.sh --record <record dir> --head <head> --merge-ba
 
 | Key | Value |
 |-----|-------|
-| `schema_version` | `1` |
+| `schema_version` | `2`; a record of version `1` can list a block type that made no block, and is refused |
 | `head` | the head commit the runner planned, 40 lowercase hex |
 | `merge_base` | the merge base it re-ran a `code-error` at, 40 lowercase hex |
 | `refused_hosts` | the number of hosts in `plan-refused-hosts.txt`, an integer; never their names |
@@ -251,7 +251,14 @@ A consumer reads a listed name as evidence that the example planned that argumen
 
 A block with an unknown inside it still has its element in `after`, so it is listed. A sensitive mark changes nothing here: `after` holds the value, and the rule reads whether there is one, never what it is. A resource the configuration does not hold is read as setting no argument, which only leaves names out.
 
-What a name does not show: which block made it, when a resource writes one block type more than once, and whether a block inside it was made. The second is closed for a trigger that names the inner block ([behaviour-pass.md](behaviour-pass.md#the-run-object)).
+What a name does not show:
+
+- Which block made it, when a resource writes one block type more than once. A change to a `dynamic` block beside a static block of the same type can read as covered while the `dynamic` block made nothing.
+- Whether a block inside it was made. This is closed for a trigger that names the inner block ([behaviour-pass.md](behaviour-pass.md#the-run-object)). A trigger placed at the outer block can still read as covered: a change to several inner blocks, or to a `dynamic` block under a static block of the outer one, such as `stickiness` in `forward` in `dynamic "default_action"`.
+
+An `mtf-facts` that refuses these changes itself leaves them `unverifiable`, with a reason that says so.
+
+A removed argument the provider also computes loses its cover: the head no longer sets it, so its value, unknown as a whole, is not listed.
 
 ## Plan cache
 
