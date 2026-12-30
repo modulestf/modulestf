@@ -111,7 +111,7 @@ In items 3 and 4, `{rule_id}` is the group's rule and `{count}` the number of it
 
 Item 5 searches the `suggested_fix` of every finding for the fixed phrase `Generated content made stale:` of the [Suggested Fix Contract](../../terraform-module-reviewer/references/findings-schema.md#suggested-fix-contract). An occurrence is suppressed when the text after its colon is one space and a lowercase `none`, then a period, a comma or the end of the fix. The item renders when at least one occurrence is not suppressed. So `none`, `none.` and `none, the directory has no README.md.` add nothing, while `None`, `none of` and `nonempty` add the item.
 
-The ladder makes four things hold, which the renderer does not check and `tests/render-comment-test.sh` does: every block verdict and rule 5 have a `- [ ] ` item, rule 7 has only LOW findings, rule 8 has no finding open, and rule 0 has a `compat.*` group. The first has one exception: a block whose only CRITICAL, HIGH or MEDIUM findings carry a `review.*` rule, such as `review.untrusted-instruction` or `review.path-missing`, has no item, and the section is its lead alone.
+The ladder makes four things hold, which the renderer does not check and `tests/render-comment-test.sh` does: every block verdict and rule 5 have a `- [ ] ` item, rule 7 has only LOW findings, rule 8 has no finding open, and rule 0 has a `compat.*` group. The first has two exceptions: a block whose only CRITICAL, HIGH or MEDIUM findings carry a `review.*` rule, such as `review.untrusted-instruction` or `review.path-missing`, has no item, and the section is its lead alone; and a block whose blocking findings the owner all decided has no `- [ ] ` item either.
 
 ## Grouping Findings
 
