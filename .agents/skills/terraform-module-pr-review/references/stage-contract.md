@@ -53,16 +53,16 @@ The file is one JSON document of at most 65536 bytes, a regular file owned by th
 | `kind` | `"owner-decisions"` |
 | `schema` | `1` |
 | `pin` | The [pin](#the-pin) of the pull request at the pushed head: `head_sha` is the commit the fix pushed |
-| `user_id` | The numeric id of the token user of the fix run, an integer from 1 |
+| `user_id` | The numeric id of the token user of the fix run, an integer from 1 to 9999999999999 (at most 13 digits) |
 | `decisions` | A list of at most 20 decisions, each an object with exactly the keys below |
 
 A decision is listed only when it still stands and a round of the fix acted on it. An answer no round carried out is left out, and so is one a later answer replaced.
 
 | Key | Value |
 |---|---|
-| `rule_id` | The `rule_id` of the finding the owner decided, such as `scope.boundary`, with one of the prefixes a finding has: `compat.`, `coverage.`, `structure.`, `examples.`, `profile.`, `scope.`, `review.` or `claim.` |
+| `rule_id` | The `rule_id` of the finding the owner decided, such as `scope.boundary`, at most 128 characters, with one of the prefixes a finding has: `compat.`, `coverage.`, `structure.`, `examples.`, `profile.`, `scope.`, `review.` or `claim.` |
 | `file` | The finding's file, relative to the repository root, at most 300 characters on one line with no backslash, no backtick, no leading or trailing `/`, no empty segment and no `..` segment. A finding at the module root has the module root prefix here, or `.` when the prefix is empty |
-| `address` | The finding's block address, or `""` when it has none: the first code span of the finding's summary, then of its fix, that is `resource "<type>" "<name>"`, `data "<type>" "<name>"`, `variable "<name>"`, `output "<name>"`, `module "<name>"`, `locals` or `terraform` (`block_address_re`) |
+| `address` | The finding's block address, at most 300 characters with no backtick, or `""` when it has none: the first code span of the finding's summary, then of its fix, that is `resource "<type>" "<name>"`, `data "<type>" "<name>"`, `variable "<name>"`, `output "<name>"`, `module "<name>"`, `locals` or `terraform` (`block_address_re`) |
 | `severity` | The finding's severity when it was decided: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. Recorded, never compared |
 | `choice` | The owner's answer in their own words: one line of 1 to 1000 characters with no control character |
 | `keep` | The addresses the decision keeps, each one line of at most 300 characters, at most 100. Recorded, not read by the review |

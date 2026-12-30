@@ -438,11 +438,13 @@ def valid_owner_decisions:
     and (.file | plain_path and length <= 300)
     and (.address | type == "string" and length <= 300 and (test("[\\x00-\\x1f\\x7f`]") | not))
     and (.choice == null or (.choice | type == "string" and length <= 200 and test("^[\\x20-\\x7e]+$") and (test("`") | not))));
-# The findings a decision matches, [{id, choice}]. A finding matches the one decision of its rule,
-# file and block address when no other finding shares the three, or, when the finding or that
-# decision names no address, the one decision of its rule and file when no other finding shares the
-# two. Two addresses that differ, two candidates on either side, a rule outside the list or a
-# CRITICAL finding: no match, and the finding renders as without the file.
+# The findings a decision matches, [{id, choice}]. A finding that names a block matches the one
+# decision of its rule, file and block address when no other finding shares the three. Else, when
+# the finding or the decision names no block, it matches only as the one finding of its rule and
+# file against the one decision of that rule and file: two empty addresses are no exact match, so a
+# second decision or a second finding of the rule and file leaves nothing matched. Two addresses
+# that differ, two candidates on either side, a rule outside the list or a CRITICAL finding: no
+# match, and the finding renders as without the file.
 def decided($findings; $ds):
   ($findings | map(. + {addr: block_addr})) as $all
   | [ $all[] | . as $f
@@ -451,7 +453,7 @@ def decided($findings; $ds):
       | [$all[] | select(.rule_id == $f.rule_id and .file == $f.file)] as $f2
       | [$d2[] | select(.address == $f.addr)] as $d3
       | [$f2[] | select(.addr == $f.addr)] as $f3
-      | (if ($d3 | length) == 1 and ($f3 | length) == 1 then $d3[0]
+      | (if $f.addr != "" and ($d3 | length) == 1 and ($f3 | length) == 1 then $d3[0]
          elif ($d2 | length) == 1 and ($f2 | length) == 1 and ($d2[0].address == "" or $f.addr == "") then $d2[0]
          else null end) as $d
       | select($d != null) | {id: $f.id, choice: $d.choice} ];
@@ -1713,7 +1715,7 @@ def render($in):
      + evidence_lines($b)
      + tests_lines($in.run.tests; $b)
      # Rule 7 reached by covered skips alone has no optional item to list.
-     + (if $v.rule == 8 or $quiet or (($cov != [] or $l.undemonstrated > 0 or $l.identical > 0 or $l.added > 0 or $l.nonhcl_cap) and $items == []) or ($dc and $items == []) then [] else ["### What to do\n\n" + todo_md($v.rule; $items; $h.state.state == "closed" and ($h.state.merged | not); $dc)] end)
+     + (if $v.rule == 8 or $quiet or (($cov != [] or $l.undemonstrated > 0 or $l.identical > 0 or $l.added > 0 or $l.nonhcl_cap) and $items == []) or ($dids != [] and $items == []) then [] else ["### What to do\n\n" + todo_md($v.rule; $items; $h.state.state == "closed" and ($h.state.merged | not); $dc)] end)
      + (if $listed == [] then [] else ["### Findings\n\n" + ($listed | findings_md($v.rule; 10; $p))] end)
      # A decided finding keeps its rule, place, severity and summary; the owner's decision stands where its Fix would.
      + section("Decided by the owner"; if $dec == [] then [] else [tx("decided-intro"),
