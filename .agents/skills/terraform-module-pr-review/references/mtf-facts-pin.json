@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "version": "v0.23.8",
-  "commit": "4db39db743a0b5b51ad3a486ce5f0d755a0cb125",
+  "version": "v0.24.0",
+  "commit": "483eb23545c5a47929206c27701dc7e8699ce13e",
   "platforms": {
     "darwin_amd64": {
-      "url": "https://github.com/modulestf/facts/releases/download/v0.23.8/mtf-facts_v0.23.8_darwin_amd64",
-      "sha256": "bafdddb0d4a1cb9927256db672967fd5723a58a738e93097ecc4dfc243716523"
+      "url": "https://github.com/modulestf/facts/releases/download/v0.24.0/mtf-facts_v0.24.0_darwin_amd64",
+      "sha256": "1e827a102a67ccdc86f7f9e6bc227ee11934961b17531a2702bf6bf2dbab9092"
     },
     "darwin_arm64": {
-      "url": "https://github.com/modulestf/facts/releases/download/v0.23.8/mtf-facts_v0.23.8_darwin_arm64",
-      "sha256": "19617e28eaab2f51d0d7e686c5bbd181ef742767afe73f52705e11fecfcc8b45"
+      "url": "https://github.com/modulestf/facts/releases/download/v0.24.0/mtf-facts_v0.24.0_darwin_arm64",
+      "sha256": "05c60f7926ad34eae6fb2e86cce3625edec750ddd004c9ae262c7c145d80299d"
     },
     "linux_amd64": {
-      "url": "https://github.com/modulestf/facts/releases/download/v0.23.8/mtf-facts_v0.23.8_linux_amd64",
-      "sha256": "6cc18c73d4092835b24f3e896172fa2c93264d85339e059926ebe2e1f775c4a1"
+      "url": "https://github.com/modulestf/facts/releases/download/v0.24.0/mtf-facts_v0.24.0_linux_amd64",
+      "sha256": "e03d51bed8cfbdf3b335711efc7e852be41e1e8f377323ff0ae81550310f0bea"
     },
     "linux_arm64": {
-      "url": "https://github.com/modulestf/facts/releases/download/v0.23.8/mtf-facts_v0.23.8_linux_arm64",
-      "sha256": "60ebababead2eb2ee58388de23af0ea4e29bacc3e84e502eaf75564b9a0e30c5"
+      "url": "https://github.com/modulestf/facts/releases/download/v0.24.0/mtf-facts_v0.24.0_linux_arm64",
+      "sha256": "628e38fc1823ea99b60d4334c86a1ebfc6aaf002646b28a57bc7de6274f6ef6a"
     }
   }
 }
