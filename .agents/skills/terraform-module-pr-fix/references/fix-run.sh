@@ -534,7 +534,8 @@ in_force() { # [gone]: which decision is in force for which finding, the one out
   echo '[]' > "$f/gone"
   if [ "${1-}" = gone ] && ! gone_now > "$f/gone"; then echo '[]' > "$f/gone"; rc=1; fi
   said > "$f/said"; decisions > "$f/decisions"
-  for k in 0 $(counted_rounds); do findings_at "$k" | J -c --argjson k "$k" 'include "fix-run"; {round: $k, findings: map({id, fingerprint: (fp("") | tojson)})}'; done | jq -s -c . > "$f/reviews" || return 1
+  # A generated-only run has no item set, so no review and no finding.
+  for k in 0 $(counted_rounds); do { if [ -f "$RUN/items.json" ]; then findings_at "$k"; else echo '[]'; fi; } | J -c --argjson k "$k" 'include "fix-run"; {round: $k, findings: map({id, fingerprint: (fp("") | tojson)})}'; done | jq -s -c . > "$f/reviews" || return 1
   for k in 1 2 3; do [ ! -f "$RUN/rounds/$k/removals.txt" ] || jq -R -c --argjson k "$k" '{round: $k, address: .}' "$RUN/rounds/$k/removals.txt"; done | jq -s -c . > "$f/refused"
   J -n -c --slurpfile r "$f/reviews" --slurpfile s "$f/said" --slurpfile n "$f/refused" --slurpfile d "$f/decisions" --slurpfile g "$f/gone" 'include "fix-run";
     {reviews: $r[0], said: $s[0], refused: $n[0], decisions: $d[0], gone: $g[0]} | in_force' > "$RUN/in-force.json" || return 1

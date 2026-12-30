@@ -3524,7 +3524,7 @@ mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)
 mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
 mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | select/; s/, \(\$un\[\] \| "unattributed[^\n]*?\\\(\.severity\)"\)\x27/\x27/' t_cross
 mutate "one disposition per fingerprint" 's/map\(select\(\.round == \$l\)\)/(map(select(.round == \$l)) | .[-1:])/' t_twins
-mutate "a decision taken for a twin" 's/\.unique = \(\.lineage != null and [^)]*\)/.unique = (.lineage != null)/' t_twins
+mutate "a decision taken for a twin" 's/\.unique = \(\.lineage != null and [^)]*\)/.unique = (.lineage != null)/' t_force
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
 mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
 mutate "a decision not handed to the round" 's/ \| with_decisions\(\$force\[0\]; \$at\) \| with_state/ | with_decisions(\$force[0] | .decisions = []; \$at) | with_state/' t_held
