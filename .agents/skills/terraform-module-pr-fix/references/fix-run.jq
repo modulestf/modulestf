@@ -228,29 +228,27 @@ def with_decisions($dc; $at):
       if $l == null or .basis == $at then .item == $i.id and .lineage == $l
       else .unique and .lineage == $l and $n[$l | tojson] == 1 end)] | last
     | if . == null then null else {choice, remove, keep_inputs, rounds} end));
+# Whether the input, an earlier decision, answers what $new answers; an item no longer open goes by its id.
+def same($new): if $new.open == false then .item == $new.item
+  else .item == $new.item and .basis == $new.basis or (.lineage == $new.lineage and (if .lineage == null then .item == $new.item else .unique and $new.unique end)) end;
+# Whether the input, a row of $said, is what a later round answered on the decision $x.
+def follows($x): .round > $x.rounds and (if .fingerprint == null or .basis == $x.basis then .id == $x.item else $x.unique and (.fingerprint | lineage) == $x.lineage end);
+# Input: decisions.json. Whether the tree already holds what $new would change: an address it names, or an earlier
+# answer of the same item named, is in $gone, or a round of $done applied the item after that earlier answer.
+def carried_out($new; $said; $done; $gone):
+  any(($new, (.[] | select(same($new)))) | (.remove + (.revoked // []) + (.keep // []))[]; IN($gone[]))
+  or any(.[] | select(same($new)) | . as $x | $said[] | select(.round | IN($done[])) | select(follows($x)); .decision == "apply");
 # Input: decisions.json. $new is the decision just made, {item, basis, lineage, unique, remove, keep, ...}. The last
 # decision about an address wins: an earlier permission falls when $new speaks of the same finding, or names the
 # address to keep. An earlier choice is replaced when $new answers the same item. $new.remove is what may go.
 def decide($new):
-  map(if .item == $new.item and .basis == $new.basis or (.lineage == $new.lineage and (if .lineage == null then .item == $new.item else .unique and $new.unique end))
+  map(if same($new)
       then .replaced = true else . end
     | (.replaced or (.lineage != null and .lineage == $new.lineage)) as $same
     | .remove as $r | .remove = [$r[] | select(($same or IN($new.keep[])) | not)] | .revoked = ((.revoked // []) + ($r - .remove)))
   + [$new + {replaced: false, revoked: []}];
 # Whether a decision that stands lets an address go: the one question commit, the gate and decisions ask.
 def allowed($x): any(.[]; .remove | index($x) != null);
-def names: .remove + (.revoked // []) + (.keep // []); # every address a decision named
-# The last round whose answers no longer hold: a decision that keeps an address, or that speaks of an item, a finding
-# or an address decided before, changes the tree or the choice those answers were made on, so every one given until then is void.
-def voided: to_entries as $e | [$e[] | .key as $i | .value as $d | select((($d.keep // []) | length) > 0
-    or any($e[]; .key < $i and .value.lineage == $d.lineage and ($d.lineage != null or .value.item == $d.item))
-    or any($e[]; .key < $i and any(.value | names[]; IN($d | names[])))) | $d.rounds] | max // 0;
-# A decision made on addresses alone is an item of its own, K-<n>, with the user's words: a round has to answer them.
-def kept_items: [to_entries[] | select(.value.address)] | [.[] | .key as $k | .value
-  | {id: "K-\($k + 1)", source: "decision", origin: "maintainer", file: null, line: null, text: .choice, apply: true, fingerprint: null,
-     choice: {choice, remove, keep_inputs, rounds}}];
-# The addresses the user said to keep: the last decision that names one wins.
-def kept: reduce .[] as $d ([]; . - $d.remove + ($d.keep // []) | unique);
 # The permissions that stand, a line each.
 def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | shown))";
 # The rows of $said, every round's dispositions, that speak of the input item: those of its latest round.
@@ -469,15 +467,17 @@ def reply_endpoint($id):
 
 # Input: the reply drafts of the rounds that count, {item, body, round}; $table their dispositions, each with its
 # round; $items the frozen items. The latest draft per item with its endpoint; out says why one is not offered. A
-# no-request answers a bot alone: on a person's item it drops no draft and makes none old, whoever wrote it.
-def reply_drafts($state; $items; $table):
+# no-request answers a bot alone: on a person's item it drops no draft and makes none old, whoever wrote it. A
+# draft that asks is not offered once the user decided its item, $dc being decisions.json.
+def reply_drafts($state; $items; $table; $dc):
   [$items[] | select(.role == "bot" and .source != "finding") | .id] as $bots
   | (reduce ($table[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t)) as $last
   | reduce .[] as $r ({}; .[$r.item | tostring] = $r)
-  | [.[] | (.item | tostring) as $i | .endpoint = ($state | reply_endpoint($i))
+  | [.[] | . as $r | (.item | tostring) as $i | .endpoint = ($state | reply_endpoint($i))
      | .out = (if .endpoint == null then "no comment to answer"
          elif $last[$i].decision == "no-request" then "no-request"
-         elif .round < ($last[$i].round // 0) then "older than the last answer of a round" else null end)
+         elif .round < ($last[$i].round // 0) then "older than the last answer of a round"
+         elif ($last[$i].decision | closing | not) and any($dc[]; .item == $i and .rounds >= $r.round) then "the user has decided since" else null end)
      | del(.round)];
 
 # Input: the reply drafts, each with its endpoint. The items whose body the token user already posted to

@@ -1479,7 +1479,7 @@ t_left_out() { # a draft for a finding and one for an item decided no-request ar
   GATE && grep -qxF 'reply drafts left out: F-001 (no comment to answer), C-701 (no-request)' "$TMP/gate.last" && [ "$(jq -c . "$OUT/replies.json")" = '[{"item":"T-602","body":"Fixed.","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] || { cat "$TMP/gate.last"; return 1; }
   # A no-request on a person's item, which compare refuses, still drops no draft here, of its own round or an earlier one.
   local x; x="$(jq -n -c '[{item: "T-602", body: "a", round: 1}, {item: "C-701", body: "b", round: 1}, {item: "V-501", body: "c", round: 1}]' | JL -c --slurpfile s "$RUN/state.json" --slurpfile it "$RUN/items.json" 'include "fix-run";
-    reply_drafts($s[0]; $it[0]; [{item: "T-602", decision: "no-request", round: 1}, {item: "V-501", decision: "no-request", round: 2}, {item: "C-701", decision: "no-request", round: 2}]) | map([.item, .out])')"
+    reply_drafts($s[0]; $it[0]; [{item: "T-602", decision: "no-request", round: 1}, {item: "V-501", decision: "no-request", round: 2}, {item: "C-701", decision: "no-request", round: 2}]; []) | map([.item, .out])')"
   [ "$x" = '[["T-602",null],["C-701","no-request"],["V-501",null]]' ] || { echo "$x"; return 1; }
   : > "$FX/posted.log"
   fr replies "$RUN" --target o/r#7 --file "$OUT/replies.json" --confirm-items T-602 --confirm-head "$H" --confirm-replies "$(sed -n 's/^replies sha256: //p' "$TMP/gate.last")" > "$TMP/t.out" 2>&1 &&
@@ -2935,66 +2935,50 @@ t_marks_() { # the marks of a round are trust files: one deleted or planted ends
 }
 t_marks() { pilot t_marks_; }
 t_marks; check "trust files: the mark of a refused round deleted, or the mark of an empty one planted, ends the run" $?
-t_keep_back_() { # a removal a counted round carried out, with nothing open: --keep alone brings it back
-  sq_run "$SA" "$(jq -c '[.[0]]' <<< "$SQ0")" && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && no_alarm && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]' &&
-    sq_ok 1 && sq_compare 1 "$TMP/empty.json" && sq_has "$TMP/c.out" 'round 1: verdict clean, 0 open, 0 introduced' && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'next: nothing waits for the user' "may remove: $ALARM (F-002)" || return 1
-  grep -q "^note: a round may remove each of these. When the user's words on any item keep one, ask" "$TMP/d.out" || return 1
-  # Refused with no item: a removal, no address, another flag, an address the pull request does not add.
-  fr decide "$RUN" --choice x --remove "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
-  fr decide "$RUN" --choice x > /dev/null 2>&1; [ $? = 2 ] || return 1
-  fr decide "$RUN" --choice x --keep "$ALARM" --keep-inputs > /dev/null 2>&1; [ $? = 2 ] || return 1
-  fr decide "$RUN" --choice x --keep aws_sqs_queue.dlq > /dev/null 2>&1 && return 1
-  fr round "$RUN" > /dev/null 2>&1 && return 1
-  fr decide "$RUN" --choice "Bring the alarm back." --keep "$ALARM" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "decided: $ALARM: Bring the alarm back." && sq_not "$TMP/d.out" 'may remove' || { cat "$TMP/d.out"; return 1; }
-  GATE && return 1
-  sq_has "$TMP/gate.last" "$RMS $ALARM" && sq_round 2 && grep -q "^Kept by the user: $ALARM\. " "$RUN/rounds/2/task.md" && cmp -s "$RUN/rounds/2/pinned/main.tf" "$WFX/sqs/alarm/main.tf" || { cat "$RUN/rounds/2/task.md"; return 1; }
-  printf '# x\n' >> "$RUN/clone/main.tf"; sq_refused 2 "$RMS $ALARM" || return 1
-  sq_round 3 && cp "$RUN/rounds/3/pinned/main.tf" "$RUN/clone/main.tf" && sq_output && sq_ok 3 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 3 "$TMP/b.json" || return 1
-  GATE; sq_not "$TMP/gate.last" "$RMS" && fr decide "$RUN" --choice x --keep "$ALARM" > "$TMP/d.out" 2>&1 && return 1
-  grep -q 'round 3 was the last' "$TMP/d.out" && sq_end
+CARRIED="fix-run.sh: this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"
+carried() { # decide arguments: refused in the fixed words, the record as it was
+  local h; h="$(shasum -a 256 < "$RUN/decisions.json")"
+  fr decide "$RUN" "$@" > "$TMP/d.out" 2>&1 && { echo "took: $*"; return 1; }
+  sq_has "$TMP/d.out" "$CARRIED" && [ "$(shasum -a 256 < "$RUN/decisions.json")" = "$h" ]
 }
-t_keep_back() { pilot t_keep_back_; }
-t_keep_back; check "what is allowed: --keep with no item open brings back what a counted round removed: the loop reopens, the task names the address with the pinned files, and commit and gate refuse until it is back" $?
-
-t_void_() { # a take-back voids what was answered before it: the owner's request is open again and its false draft is gone
-  local oos='[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "out-of-scope"}, {"item": "C-801", "decision": "out-of-scope"}]' d='[{"item": "C-801", "body": "Out of scope: the alarm was removed."}]'
-  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && no_alarm && sq_disp 1 "$oos" && printf '%s\n' "$d" > "$RUN/rounds/1/replies.json" && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && [ -e "$OUT/replies.json" ] || return 1
-  fr decide "$RUN" --choice "Bring the alarm back, and add the output." --keep "$ALARM" > /dev/null 2>&1 && sq_round 2 && jq -e 'any(.[]; .id == "C-801" and .apply) and any(.[]; .id == "K-2" and .decided.choice == "Bring the alarm back, and add the output.")' "$RUN/rounds/2/items.json" > /dev/null && grep -q '^Decided by the user: .*K-2' "$RUN/rounds/2/task.md" || return 1
-  # Round 2 brings back the alarm alone: the gate says the rest is open and offers no draft.
-  cp "$RUN/rounds/2/pinned/main.tf" "$RUN/clone/main.tf"; sq_disp 2 '[]'; sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
-  sq_has "$TMP/gate.last" 'open item: C-801' 'open item: K-2' "  kept: $ALARM" '  round 1: apply, taken back by a later decision' && [ ! -e "$OUT/replies.json" ] || return 1
-  fr decide "$RUN" --item C-801 --choice "Add it now." > /dev/null 2>&1 && sq_round 3 && sq_output && sq_disp 3 '[{"item": "C-801", "decision": "apply"}, {"item": "K-2", "decision": "apply"}]' && printf '[{"item": "C-801", "body": "Fixed in <sha>."}]\n' > "$RUN/rounds/3/replies.json" && sq_ok 3 && sq_compare 3 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
-  sq_not "$TMP/gate.last" 'open item' && CG show HEAD:outputs.tf | grep -q dead_letter_queue_alarm_arn && [ "$(jq -r '.[].body' "$OUT/replies.json")" = 'Fixed in <sha>.' ] && sq_end || return 1
-  # A later decision on the same item, with no --keep and after a round closed it.
-  sq1_run && fr decide "$RUN" --item C-801 --choice "Leave it out." > /dev/null 2>&1 && sq_round 1 && printf '# x\n' >> "$RUN/clone/main.tf" && sq_disp 1 '[{"item": "C-801", "decision": "out-of-scope"}]' && printf '%s\n' "$d" > "$RUN/rounds/1/replies.json" && sq_ok 1 && sq_compare 1 "$TMP/empty.json" || return 1
-  fr decide "$RUN" --item C-801 --choice "No, add it." > "$TMP/d.out" 2>&1 && GATE || { cat "$TMP/d.out"; return 1; }
-  sq_has "$TMP/gate.last" 'open item: C-801' '  round 1: out-of-scope, taken back by a later decision' && [ ! -e "$OUT/replies.json" ] && sq_end
+t_carried_() { # a decision a round carried out cannot change in this run
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && no_alarm && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "out-of-scope"}, {"item": "C-801", "decision": "needs-decision"}]' &&
+    sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  grep -v '^patch: ' "$TMP/gate.last" > "$TMP/g1"
+  # By the item, no longer open, and by the address, on another item that is.
+  carried --item F-002 --choice "Keep the alarm and add the output." && carried --item C-801 --choice "Keep the alarm and add the output." --keep "$ALARM" && GATE && grep -v '^patch: ' "$TMP/gate.last" | cmp -s - "$TMP/g1" || return 1
+  fr decide "$RUN" --choice x --keep "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" && grep -q "^note: a round may remove each of these. When the user's words on any item keep one, ask" "$TMP/d.out" && sq_end || return 1
+  # From the commit on, before any review of it.
+  sq1_run && fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 1 && carried --item C-801 --choice "Add no output." && sq_end
 }
-t_void() { pilot t_void_; }
-t_void_addr_() { # an address kept first and let go through an item not decided before: what was answered in between is void too
-  sq1_run && fr decide "$RUN" --choice "Keep the alarm." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 || return 1
-  sq_output; sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}, {"item": "K-1", "decision": "apply"}]'
-  printf '[{"item": "C-801", "body": "Fixed in <sha>: added."}]\n' > "$RUN/rounds/1/replies.json"
-  sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && GATE && [ -e "$OUT/replies.json" ] || { cat "$TMP/gate.last"; return 1; }
-  fr decide "$RUN" --item F-002 --choice "Remove it after all." --remove "$ALARM" > "$TMP/d.out" 2>&1 && GATE || { cat "$TMP/d.out"; return 1; }
-  sq_has "$TMP/gate.last" 'open item: C-801' '  round 1: apply, taken back by a later decision' && [ ! -e "$OUT/replies.json" ] && sq_end
+t_carried() { pilot t_carried_; }
+t_carried; check "what is allowed: a decision a round carried out is refused by its item and by an address the tree lost, with nothing recorded, the gate as it was and the new run named" $?
+t_unused_() { # a permission taken back before any round used it: the fix, the closed request and its draft stay
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' &&
+    printf '[{"item": "C-801", "body": "Fixed in <sha>: added."}]\n' > "$RUN/rounds/1/replies.json" && sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" || return 1
+  fr decide "$RUN" --item F-002 --choice "Keep the alarm." --keep "$ALARM" > "$TMP/d.out" 2>&1 && sq_not "$TMP/d.out" 'may remove' && GATE || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" '  replaced by a later decision' "  no longer lets go, by a later decision: $ALARM" && sq_not "$TMP/gate.last" 'open item: C-801' && [ "$(jq -r '.[].body' "$OUT/replies.json")" = 'Fixed in <sha>: added.' ] && CG show HEAD:outputs.tf | grep -q dead_letter_queue_alarm_arn && sq_end
 }
-t_void_addr() { pilot t_void_addr_; }
-t_void_keep_() { # an address no decision named before, kept after a round answered: the same
-  sq1_run && sq_round 1 && printf '# x\n' >> "$RUN/clone/main.tf" && sq_disp 1 '[{"item": "C-801", "decision": "out-of-scope"}]' && printf '[{"item": "C-801", "body": "Out of scope."}]\n' > "$RUN/rounds/1/replies.json" && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && [ -e "$OUT/replies.json" ] || return 1
-  fr decide "$RUN" --choice "Keep the alarm, and add the output." --keep "$ALARM" > "$TMP/d.out" 2>&1 && GATE || { cat "$TMP/d.out"; return 1; }
-  sq_has "$TMP/gate.last" 'open item: C-801' 'open item: K-1' "  kept: $ALARM" && [ ! -e "$OUT/replies.json" ] && sq_end
+t_unused() { pilot t_unused_; }
+t_unused; check "what is allowed: a permission taken back before a round used it changes nothing else: the gate passes with the output and its draft" $?
+t_second_() { # a second answer on a wrapper input no round carried out: taken, and the settled request stays settled
+  local F5='[{"id": "F-005", "rule_id": "coverage.optional-argument-unexposed", "severity": "MEDIUM", "file": "main.tf", "line": 25, "summary": "An argument is not exposed.", "suggested_fix": "needs decision: (a) Add a variable. (b) Document it."}]'
+  use "$SQ" "$SB" "$SR"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SR"; owner_asks; echo '[]' > "$TMP/empty.json"; new_run; round0 "$OUT" "$F5"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-005 --choice "(a)" > /dev/null 2>&1 && sq_round 1 && printf 'output "x" {\n  value = 1\n}\n' > "$RUN/clone/outputs.tf" || return 1
+  sq_disp 1 '[{"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}, {"item": "C-801", "decision": "apply"}]'; printf '[{"item": "C-801", "body": "Fixed in <sha>."}]\n' > "$RUN/rounds/1/replies.json"
+  printf '%s\n' "$F5" > "$TMP/f5.json"; sq_ok 1 && sq_compare 1 "$TMP/f5.json" && fr decide "$RUN" --item F-005 --choice "(b)" --keep-inputs > "$TMP/d.out" 2>&1 && GATE || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/gate.last" '  replaced by a later decision' && sq_not "$TMP/gate.last" 'open item: C-801' && jq -e 'length == 1' "$OUT/replies.json" > /dev/null && sq_round 2 && jq -e 'all(.[]; .id != "C-801")' "$RUN/rounds/2/items.json" > /dev/null && sq_end
 }
-t_void_keep() { pilot t_void_keep_; }
-t_void; check "what holds: a take-back, or a later decision on an item decided before, reopens every request answered until then and drops its drafts; the user's words are an open item until a round answers them" $?
-t_void_addr; check "what holds: a later decision on an address decided before, through another item, voids what was answered in between" $?
-t_void_keep; check "what holds: keeping an address no decision named before voids what was answered until then" $?
+t_second() { pilot t_second_; }
+t_second; check "what is allowed: a second answer on a wrapper input no round carried out is taken, and a request closed before stays closed with its draft" $?
 
 t_clean_open_() { # clean findings and the owner's request left waiting: not finished
   sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "needs-decision"}]' && printf '[{"item": "C-801", "body": "Needs a decision: keep it?"}]\n' > "$RUN/rounds/1/replies.json" &&
     sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" 'verdict: clean at round 1' 'open item: C-801, waits for the user' && jq -e 'length == 1' "$OUT/replies.json" > /dev/null || { cat "$TMP/gate.last"; return 1; }
-  # The user answers, the next round applies it and drafts nothing: the old question is not offered as the reply.
-  fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && sq_round 2 && printf '# x\n' >> "$RUN/clone/outputs.tf" && sq_disp 2 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  # The user answers: the question is not offered as the reply, before the next round and after one that drafts nothing.
+  fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && GATE && grep -qx 'reply drafts left out: C-801 (the user has decided since)' "$TMP/gate.last" && [ ! -e "$OUT/replies.json" ] || { cat "$TMP/gate.last"; return 1; }
+  sq_round 2 && printf '# x\n' >> "$RUN/clone/outputs.tf" && sq_disp 2 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
   grep -qx 'reply drafts left out: C-801 (older than the last answer of a round)' "$TMP/gate.last" && [ ! -e "$OUT/replies.json" ] && sq_not "$TMP/gate.last" 'open item' && sq_end || { cat "$TMP/gate.last"; return 1; }
   # The same request open at the end of a pushed, clean run.
   sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "needs-decision"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || return 1
@@ -3002,7 +2986,7 @@ t_clean_open_() { # clean findings and the owner's request left waiting: not fin
   fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not finished: verdict clean, checks passing, open items: C-801' && sq_end
 }
 t_clean_open() { pilot t_clean_open_; }
-t_clean_open; check "open items: a clean run with the owner's request open is not finished, and a draft older than the last answer of a round is left out and named" $?
+t_clean_open; check "open items: a clean run with the owner's request open is not finished, and a draft older than the last answer of a round, or a question the user has answered since, is left out and named" $?
 
 t_latest_() { # what is allowed: the last decision about an address wins
   local M1; M1="$(jq -c '[.[0] | .id = "F-001" | .severity = "MEDIUM"]' <<< "$SQ0")"
@@ -3081,7 +3065,7 @@ t_jq17_new() { # the pilots, the gate and the decisions under jq 1.7, the versio
   [ -x /usr/bin/jq ] && /usr/bin/jq --version 2> /dev/null | grep -q '^jq-1\.7' || { echo "skip: no jq 1.7 at /usr/bin/jq"; return 0; }
   mkdir -p "$TMP/jq17"; ln -sfn /usr/bin/jq "$TMP/jq17/jq"
   local PATH="$TMP/jq17:$PATH" c; export PATH
-  for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_void; do "$c" || { echo "jq 1.7: $c"; return 1; }; done
+  for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_carried t_unused; do "$c" || { echo "jq 1.7: $c"; return 1; }; done
 }
 t_jq17_new; check "the pilots, the decisions and the gate's findings under jq 1.7" $?
 
@@ -3341,7 +3325,7 @@ mutate "one disposition per fingerprint" 's/else \(\.fingerprint \| lineage\) ==
 mutate "a decision taken for a twin" 's/unique: \(\[\$it\[0\]\[\] \| select\(\(\.fingerprint \| lineage\) == \$l\)\] \| length == 1\)/unique: true/' t_twins
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
 mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
-mutate "a decision not handed to the round" 's/else \. end\) \| with_state/else . end) | map(.decided = null) | with_state/' t_held
+mutate "a decision not handed to the round" 's/ \| with_decisions\(\$dc; \$at\) \| with_state/ | map(.decided = null) | with_state/' t_held
 mutate "a decision on an item that is drafted only" 's/any\(\.\[\]; \.id == \$id and \(\.apply or \.person\)\)/true/' t_held
 mutate "a choice of several lines" 's/ and length <= 500 and \. == shown/ and length <= 500/' t_held
 mutate "the decision not shown at the gate" 's/    decided_lines\n//' t_held
@@ -3355,7 +3339,7 @@ mutate "the gate naming a review of the fix on path B" 's/= B \]; then echo "pla
 mutate "a later choice on the finding leaving its permission" 's/select\(\(\$same or IN\(\$new\.keep\[\]\)\) \| not\)/select(IN(\$new.keep[]) | not)/' t_latest
 mutate "keep not taking a permission back" 's/select\(\(\$same or IN\(\$new\.keep\[\]\)\) \| not\)/select(\$same | not)/' t_latest
 mutate "a decision tied to the severity" 's/fromjson \| \.\[0:3\] \| tojson end/fromjson | tojson end/' t_latest
-mutate "standing permissions not shown" 's/(echo "decided: \$it: \$ch"\n)  permissions\n/$1/' t_latest
+mutate "standing permissions not shown" 's/(echo "decided: \$id: \$ch"\n)  permissions\n/$1/' t_latest
 mutate "blocks without a name left out" 's/, "moved", "import", "removed", "check", "provider"\)/)/' t_kinds
 mutate "blocks of one address not counted" 's/n: \(map\(\.n\) \| add\)/n: (if any(.[]; .n == 0) then 0 else (map(.n) | add) end)/' t_kinds
 mutate "test and value files left out" 's/  refuse_gone "\$RUN\/gone-files"\n//' t_kinds
@@ -3367,22 +3351,20 @@ mutate "a block name outside its form read" 's/elif any\(\.blocks\[\]; [^\n]*?ad
 mutate "a finding's line of any type" 's/\n  and \(\.line == null or [^\n]*//' t_hostile
 mutate "a wrapper path printed raw" 's/ \| LC_ALL=C sort -u \| shown\n/ | LC_ALL=C sort -u\n/' t_hostile
 mutate "finished with an item open" 's/ and \(\$oi \| length\) == 0//' t_clean_open
-mutate "a draft older than the last answer offered" 's/elif \.round < \(\$last\[\$i\]\.round \/\/ 0\) then "older[^"]*" //' t_clean_open
+mutate "a draft older than the last answer offered" 's/elif \.round < \(\$last\[\$i\]\.round \/\/ 0\) then "older[^"]*"\n         //' t_clean_open
 mutate "decisions asking after a push" 's/  if there "\$RUN\/host-write\.txt" \|\| there "\$RUN\/pushed\.json"[^\n]*\n  elif/  if/' t_counts
 mutate "the gate silent on a replaced choice" 's/if \$x\.replaced then "  replaced by a later decision" elif/if/' t_latest
 mutate "the mark of a refused round not read" 's/round_done\(\) \{ ! there "\$RUN\/rounds\/\$1\/refused\.txt" && round_work "\$1"; \}/round_done() { round_work "\$1"; }/' t_counts_b
 mutate "a docs step on the restored tree clearing the mark" 's/ \|\| \[ "\$\(wt_tree\)" = "\$\(baseline_tree\)" \] \|\| fresh=1/ || fresh=1/' t_counts_b
 mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt; do ! there[^\n]*? done/:/' t_marks
-mutate "keep with no item refused" 's/if \[ -z "\$id" \]; then \[ "\$\{#kp\[\@\]\}" -gt 0 \]/if [ -z "\$id" ]; then false/' t_keep_back
-mutate "a removal with no item" 's/\[ "\$\{#rm\[\@\]\}" = 0 \] && \[ "\$ki" = false \]/true/' t_keep_back
-mutate "the kept addresses not told to the round" 's/    if \[ -n "\$keep" \]; then echo "Kept by the user[^\n]*\n//' t_keep_back
-mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_keep_back
+mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_carried
 mutate "an emptied test file taken as there" 's/M \| T\) blank_at "\$1" "\$p" \|\| continue ;;/M | T) continue ;;/' t_kinds
-mutate "answers before a take-back still held" 's/\(\(\$d\.keep \/\/ \[\]\) \| length\) > 0\n    or any/false or any/' t_void_keep
-mutate "answers before a later decision on the item still held" 's/\n    or any\(\$e\[\]; \.key < \$i and [^\n]*?\)\)\n/\n/' t_void
-mutate "answers before a later decision on the address still held" 's/\n    or any\(\$e\[\]; \.key < \$i and any\([^\n]*?\)\)\)\) \| \$d\.rounds/) | \$d.rounds/' t_void_addr
-mutate "the user's words of a take-back no item" 's/select\(\.value\.address\)/select(false)/' t_void
-mutate "a taken back answer shown as standing" 's/, taken back by a later decision"/"/' t_void
+mutate "an answer applied taken back" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); false/' t_carried
+mutate "an address the tree lost taken back" 's/; IN\(\$gone\[\]\)\)\n/; false)\n/' t_carried
+mutate "an answer applied taken back before the review" 's/! round_done "\$x" \|\| echo/! round_counts "\$x" || echo/' t_carried
+mutate "a permission never used not taken back" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); .decision != "needs-decision"/' t_unused
+mutate "an answer no round carried out held" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); .decision | IN("apply", "needs-decision")/' t_second
+mutate "a question the user answered offered as the reply" 's/elif \(\$last\[\$i\]\.decision \| closing \| not\) and any[^\n]*? then "the user has decided since" //' t_clean_open
 
 echo
 if [ "$fails" -eq 0 ]; then echo "pr-fix: all checks hold${MS:+ (mutation shard $MS)}"; else echo "pr-fix: $fails failed"; exit 1; fi

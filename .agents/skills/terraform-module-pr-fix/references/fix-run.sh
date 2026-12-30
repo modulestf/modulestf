@@ -12,7 +12,6 @@
 #   fix-run.sh apply <run> --item <id>   the user named an item to apply
 #   fix-run.sh decisions <run>           each decision that waits for the user, with its options
 #   fix-run.sh decide <run> --item <id> --choice <the user's words> [--remove <address>]... [--keep <address>]... [--keep-inputs]   records the user's choice
-#   fix-run.sh decide <run> --choice <the user's words> --keep <address>...   keeps an address, with no item open
 #   fix-run.sh round <run>               starts the next round: its items, edit rule and task
 #   fix-run.sh wrappers <run> --round <n>   the staging check and the wrapper versions.tf files
 #   fix-run.sh docs <run> --round <n>    the staging check and the terraform-docs pass on the work tree
@@ -495,10 +494,9 @@ counted_rounds() { # [up to]: the rounds that count, in order
   local k
   for k in 1 2 3; do [ "$k" -le "${1:-3}" ] && round_counts "$k" && echo "$k"; done; return 0
 }
-counted_table() { # file name, [round being compared]: that JSON list of every counted round whose answers still hold, joined, each entry with its round
-  local k v; v="$(voided)"; : > "$RUN/table.tmp" # through a file: a draft can pass the size of one argument
+counted_table() { # file name, [round being compared]: that JSON list of every counted round, joined, each entry with its round
+  local k; : > "$RUN/table.tmp" # through a file: a draft can pass the size of one argument
   for k in $(counted_rounds) ${2-}; do
-    [ "$k" -gt "$v" ] || [ "$k" = "${2-}" ] || continue
     [ -f "$RUN/rounds/$k/$1" ] || continue
     jq -c --argjson k "$k" 'if type == "array" then map(objects | . + {round: $k}) else error("no list") end' "$RUN/rounds/$k/$1" >> "$RUN/table.tmp" || return 1
   done
@@ -529,9 +527,8 @@ said() { # every round's dispositions as rows (rows_of in fix-run.jq), a refused
   done
   jq -s -c 'add // []' "$RUN/said.tmp"
 }
-voided() { decisions | J 'include "fix-run"; voided'; } # the last round whose closures and drafts a later decision made void
 closed_items() { # [round being compared]: the ids a counted round closed, as JSON
-  counted_table dispositions.json "${1-}" | J -c 'include "fix-run"; [.[] | select(.decision | closing) | .item] - [$ENV.REOPEN // empty]'
+  counted_table dispositions.json "${1-}" | J -c 'include "fix-run"; [.[] | select(.decision | closing) | .item]'
 }
 round_items() { # reviewed round: the items of the round after it: its findings, and the comment items no round that counts closed, with the user's decisions and what waits for the user
   findings_at "$1" > "$RUN/ri-f.tmp"; eligible_items > "$RUN/ri-e.tmp"; said > "$RUN/ri-s.tmp"
@@ -540,8 +537,7 @@ round_items() { # reviewed round: the items of the round after it: its findings,
     [($f[0][] | {id, source: "finding", origin: ($s[0] | own_role),
         file, line, text: (.summary + "\nFix: " + .suggested_fix), apply: true, fingerprint: (fp("") | tojson)}),
      ($fr[0][] | select(.source != "finding" and (.id | IN($closed[]) | not))
-       | {id, source, origin: .role, file, line, text, apply: .eligible, fingerprint: null}),
-     ($dc | kept_items[] | select(.id | IN($closed[]) | not))] | with_decisions($dc; $at) | map(if .choice then .decided = .choice | del(.choice) else . end) | with_state($said[0]; $at)'
+       | {id, source, origin: .role, file, line, text, apply: .eligible, fingerprint: null})] | with_decisions($dc; $at) | with_state($said[0]; $at)'
   local rc=$?; rm -f "$RUN/ri-f.tmp" "$RUN/ri-e.tmp" "$RUN/ri-s.tmp"; return "$rc"
 }
 refused_removals() { # [round]: the addresses a commit was refused for that no decision allows yet
@@ -572,7 +568,7 @@ permissions() { # every permission that stands, whichever decision gave it: one 
   local p; p="$(decisions | J -r 'include "fix-run"; standing')"
   [ -n "$p" ] || return 0
   printf '%s\n' "$p"
-  echo "note: a round may remove each of these. When the user's words on any item keep one, ask, then record it: decide $RUN --choice <the user's words> --keep <address>"
+  echo "note: a round may remove each of these. When the user's words on any item keep one, ask, then record it: decide $RUN --item <id> --choice <the user's words> --keep <address>"
 }
 cmd_decisions() {
   [ -f "$RUN/items.json" ] || fail "no item set yet"
@@ -602,9 +598,7 @@ cmd_decide() {
   done
   [ -f "$RUN/items.json" ] && [ -d "$RUN/clone" ] || fail "decide needs the item set and the fix clone"
   J -n -e --arg c "$ch" 'include "fix-run"; $c | test("\\S") and length <= 500 and . == shown' > /dev/null || die "--choice must be one line of at most 500 characters, the user's words"
-  # With no item, a decision only keeps: an address a round removed comes back, or one that may go stays.
-  if [ -z "$id" ]; then [ "${#kp[@]}" -gt 0 ] && [ "${#rm[@]}" = 0 ] && [ "$ki" = false ] || die "decide needs --item <id>, or only --keep <address> with the choice"
-  else [[ "$id" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "--item must be an item id"; fi
+  [[ "$id" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "--item must be an item id"
   for x in ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"}; do
     J -n -e --arg x "$x" 'include "fix-run"; $x | address_ok' > /dev/null || die "--remove and --keep take one address each, as commit prints it"
   done
@@ -612,29 +606,33 @@ cmd_decide() {
   n="$(rounds_started)"
   [ "$n" -lt "$LIMIT" ] || fail "round $LIMIT was the last, so no round can take a decision; start a new run and decide before its round 1"
   last="$(last_reviewed)"
-  # An item the user decided before can be decided again, also when a round has closed it since.
-  local again=""; ! decisions | jq -e --arg id "$id" 'any(.[]; .item == $id)' > /dev/null || again="$id"
-  REOPEN="$again" round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
-  [ -z "$id" ] || jq -e --arg id "$id" 'any(.[]; .id == $id)' "$RUN/di.tmp" > /dev/null || fail "no open item $id; to keep an address, decide without --item"
-  [ -z "$id" ] || jq -e --arg id "$id" 'any(.[]; .id == $id and (.apply or .person))' "$RUN/di.tmp" > /dev/null || fail "$id is drafted only: the user names it with apply first"
+  round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
+  J -n -c --slurpfile it "$RUN/di.tmp" --arg id "$id" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" 'include "fix-run";
+    ([$it[0][] | select(.id == $id)] | first) as $i | ($i.fingerprint | lineage) as $l |
+    {item: $id, open: ($i != null), basis: $b, rounds: $n, lineage: $l, unique: ([$it[0][] | select((.fingerprint | lineage) == $l)] | length == 1),
+      choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki}' --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/new.tmp" || fail "the decision cannot be read"
+  # What the tree already holds is not taken back in this run (write-path.md, Decisions).
+  gone_now > "$RUN/gone.tmp" || fail "$FACTS_NO"
+  said > "$RUN/ds.tmp"
+  if decisions | J -e --slurpfile new "$RUN/new.tmp" --slurpfile said "$RUN/ds.tmp" --slurpfile gone "$RUN/gone.tmp" --argjson done "$(for x in 1 2 3; do ! round_done "$x" || echo "$x"; done | jq -s -c .)" \
+    'include "fix-run"; carried_out($new[0]; $said[0]; $done; $gone[0])' > /dev/null; then
+    fail "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"
+  fi
+  jq -e '.open' "$RUN/new.tmp" > /dev/null || fail "no open item $id; another answer on one this run has closed takes a new run"
+  jq -e --arg id "$id" 'any(.[]; .id == $id and (.apply or .person))' "$RUN/di.tmp" > /dev/null || fail "$id is drafted only: the user names it with apply first"
   # An address the decision lets a round remove is one the pull request adds.
   if [ "$((${#rm[@]} + ${#kp[@]}))" -gt 0 ]; then
     pr_added > "$RUN/added.tmp" || fail "$FACTS_NO"
     for x in ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"}; do jq -e --arg x "$x" 'index($x) != null' "$RUN/added.tmp" > /dev/null || fail "$x is not an address the pull request adds"; done
     rm -f "$RUN/added.tmp"
   fi
-  local it="${id:-${kp[0]-}}" # a decision with no item goes by its first address
-  decisions | J --slurpfile it "$RUN/di.tmp" --arg id "$it" --argjson noitem "$([ -z "$id" ] && echo true || echo false)" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" 'include "fix-run";
-    ([$it[0][] | select(.id == $id)] | first | .fingerprint | lineage) as $l |
-    decide({item: $id, address: $noitem, basis: $b, rounds: $n, lineage: $l, unique: ([$it[0][] | select((.fingerprint | lineage) == $l)] | length == 1),
-        choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki})' \
-    --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
+  decisions | J --slurpfile new "$RUN/new.tmp" 'include "fix-run"; decide($new[0] | del(.open))' > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
   trust_record
-  echo "decided: $it: $ch"
+  echo "decided: $id: $ch"
   permissions
   [ "$ki" = true ] || ! jq -e --arg id "$id" 'any(.[]; .id == $id and .person)' "$RUN/di.tmp" > /dev/null ||
     echo "note: $id changes the inputs of a module with a generated wrapper, so no round carries it out: a person does, with the terraform_wrapper_module_for_each hook"
-  rm -f "$RUN/di.tmp"
+  rm -f "$RUN/di.tmp" "$RUN/new.tmp" "$RUN/gone.tmp" "$RUN/ds.tmp"
   echo "next: round $RUN, which is round $((n + 1)) of $LIMIT"
 }
 
@@ -657,9 +655,7 @@ cmd_round() {
   # is the path shape of write-path.md, Allowed Paths, which takes nothing from them.
   J -r -n --slurpfile s "$RUN/state.json" --slurpfile it "$RD/items.json" \
     '[$s[0].change_set[], ($it[0][] | select(.apply and (.file | type) == "string") | .file)] | unique[] | select(test("^[ -~]{1,255}\\z"))' > "$RD/hint.txt"
-  local ws="$RUN/clone" keep; [ -z "$PREFIX" ] || ws="$RUN/clone/$PREFIX"
-  keep="$(decisions | J -r 'include "fix-run"; kept | join(", ")')"
-  if [ -n "$keep" ]; then mkdir "$RD/pinned" && export_tree "$PINNED" "$RD/pinned" "$RD/pinned.idx" nolinks || fail "the pinned files cannot be written"; rm -f "$RD/pinned.idx"; fi
+  local ws="$RUN/clone"; [ -z "$PREFIX" ] || ws="$RUN/clone/$PREFIX"
   {
     echo "Mode: Resolve feedback"
     echo "Workspace: $ws"
@@ -676,7 +672,6 @@ cmd_round() {
     echo "Decided by the user: $(jq -r '[.[] | select(.decided and .apply) | .id] | join(", ") | if . == "" then "none" else . end' "$RD/items.json") (the field decided holds the choice: carry it out)"
     jq -r '[.[] | select(.person) | .id] | select(length > 0) | "For a person: \(join(", ")) (the fix changes the inputs of a module with a generated wrapper: edit nothing for it, whatever decided says, and decide it needs-decision with \"reason\": \"wrapper-inputs\")"' "$RD/items.json"
     for k in 1 2 3; do [ ! -s "$RUN/rounds/$k/inputs.txt" ] || sed "s/^/Refused in round $k: /; s/\$/. Leave the item that asks for it out: needs-decision with \"reason\": \"wrapper-inputs\"/" "$RUN/rounds/$k/inputs.txt"; done
-    if [ -n "$keep" ]; then echo "Kept by the user: $keep. The workspace must declare each as the files under $RD/pinned do, which are the change before any round. Put back what is missing, with what it needs; remove none of them, whatever an item asks."; fi
     echo "Removals: a fix that removes or disables a resource, variable, output or example the change adds, or that contradicts another item, is needs-decision, whoever filed it, unless its item is decided. commit refuses such a removal."
     [ ! -e "$ws/wrappers/main.tf" ] ||
       echo "Inputs: a fix that adds, removes or renames a variable, or changes its default, in a module whose wrapper main.tf exists is needs-decision with \"reason\": \"wrapper-inputs\", naming that wrapper: only the terraform_wrapper_module_for_each hook regenerates it, and commit refuses the fix."
@@ -1061,6 +1056,12 @@ files_only() { # tree that lacks them, tree that has them, as a JSON list
 pr_added() { # what the pull request adds over the frozen merge base, as a JSON list of addresses; 1 with FACTS_NO
   frozen || { FACTS_NO="$FROZEN_NO"; return 1; }
   facts_open && facts_pair base head && J -c --argjson f "$(files_only "$FMB" "$PINNED")" 'include "fix-run"; net.added + $f' "$RUN/facts/base-head.c"
+}
+gone_now() { # what the pull request adds and this run's last tree no longer declares, as a JSON list; 1 with FACTS_NO
+  local t; t="$(baseline_tree)" || { FACTS_NO="declarations unreadable: no tree"; return 1; }
+  [ "$t" != "$(G rev-parse "$PINNED^{tree}")" ] || { echo '[]'; return 0; }
+  frozen || { FACTS_NO="$FROZEN_NO"; return 1; }
+  facts_open "$t" && facts_pair head new && J -c --argjson f "$(files_only "$t" "$PINNED")" 'include "fix-run"; net.removed + $f' "$RUN/facts/head-new.c"
 }
 # Prints each address the pull request adds that the tree no longer declares and no decision lets go,
 # and each wrapper main.tf whose module's inputs the fix changed. What cannot be read is a refusal.
@@ -1771,11 +1772,10 @@ gate_check() {
 # such round applied or answered was not carried out.
 decided_lines() {
   local cr; cr="$(counted_rounds | jq -s -c .)"
-  J -n -r --argjson d "$(decisions)" --slurpfile s <(said) --argjson cr "$cr" 'include "fix-run"; ($d | voided) as $v | $d | to_entries[] | .key as $n | .value as $x
-    | [$s[0][] | select(.round > $x.rounds and (.round | IN($cr[])) and (if .fingerprint == null or .basis == $x.basis then .id == (if $x.address then "K-\($n + 1)" else $x.item end) else $x.unique and (.fingerprint | lineage) == $x.lineage end))] | last
+  J -n -r --argjson d "$(decisions)" --slurpfile s <(said) --argjson cr "$cr" 'include "fix-run"; $d[] | . as $x
+    | [$s[0][] | select(follows($x) and (.round | IN($cr[])))] | last
     | "decided: \($x.item) (after round \($x.rounds)): \($x.choice | shown)",
-      (if $x.address then "  kept: \($x.keep | join(", ") | shown)" else empty end),
-      (if . != null and .round <= $v then "  round \(.round): \(.decision), taken back by a later decision" elif $x.replaced then "  replaced by a later decision" elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
+      (if $x.replaced then "  replaced by a later decision" elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
        else "  round \(.round): \(.decision)" end),
       ($x.remove[] | "  may remove, as decided: \(shown)"), ($x.revoked[] | "  no longer lets go, by a later decision: \(shown)")'
 }
@@ -1796,8 +1796,8 @@ cmd_gate() {
   if [ "$rd" != '[]' ]; then
     # Each draft takes its endpoint, so the digest the user confirms binds the thread too. A draft
     # with no comment to answer, or whose item's latest decision is no-request, is left out and named.
-    printf '%s\n' "$rd" | J --slurpfile s "$RUN/state.json" --slurpfile it "$RUN/items.json" --slurpfile d <(printf '%s\n' "$dt") 'include "fix-run";
-      reply_drafts($s[0]; $it[0]; $d[0])' > "$RUN/drafts.tmp" ||
+    printf '%s\n' "$rd" | J --slurpfile s "$RUN/state.json" --slurpfile it "$RUN/items.json" --slurpfile d <(printf '%s\n' "$dt") --argjson dc "$(decisions)" 'include "fix-run";
+      reply_drafts($s[0]; $it[0]; $d[0]; $dc)' > "$RUN/drafts.tmp" ||
       fail "the reply drafts are not JSON lists"
     jq -r '[.[] | select(.out) | (.item | tostring | if test("^[A-Za-z0-9._-]{1,32}\\z") then . else "an unnamed item" end) + " (\(.out))"]
       | select(length > 0) | "reply drafts left out: \(.[0:10] | join(", "))" + (if length > 10 then " and \(length - 10) more" else "" end)' "$RUN/drafts.tmp"
