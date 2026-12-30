@@ -115,7 +115,7 @@ def findings_ok: type == "array" and all(.[]; type == "object"
   and (.line == null or (.line | type == "number" and . == floor and . >= 0))
   and (.severity | IN("CRITICAL", "HIGH", "MEDIUM", "LOW"))
   and (.file | type == "string" and length > 0 and (test("^/|(^|/)\\.\\.(/|$)") | not))
-  and (.summary | type == "string") and (.suggested_fix | type == "string"));
+  and (.summary | type == "string") and (.suggested_fix | type == "string")) and (map(.id) | unique | length) == length;
 
 # The block address of a finding: the first code span of its summary, then of its fix, that is one.
 def addr:
@@ -146,7 +146,7 @@ def decisions: IN("apply", "reject", "unverified", "already-addressed", "duplica
 # gets a decision that answers it.
 def dispositions_ok($items): type == "array" and all(.[]; .item as $i
   | ([$items[] | select(.id == $i)] | first) as $it
-  | $it != null and (.decision | decisions) and (.decision != "no-request" or ($it.origin == "bot" and $it.source != "finding")));
+  | $it != null and (.decision | decisions) and (.question == null or (.question | type == "string")) and (.decision != "no-request" or ($it.origin == "bot" and $it.source != "finding")));
 
 # Input {history, round, limit, verdict, nonactionable}: history is the open set of each reviewed
 # round, round 0 first, each a list of strings (a fingerprint as JSON text, or "item:<id>").
@@ -172,6 +172,8 @@ def under($prefix): $prefix == "" or startswith($prefix + "/");
 
 # The directory of a path: the bytes before its last slash, or "" when it has none.
 def dir_of: rindex("/") as $i | if $i == null then "" else .[0:$i] end;
+# A directory as the start of an address in it.
+def in_dir: if . == "" then "" else . + ":" end;
 # The NUL-separated output of git diff-tree --name-only as module-relative paths.
 def module_paths($x): [split("\u0000")[] | select(. != "" and under($x)) | if $x == "" then . else .[($x | length) + 1:] end];
 # The rules whose verdict reads the cited text alone (write-path.md, Already in the Pull Request), each with
@@ -219,20 +221,27 @@ def held_lines($proven; $all): ($proven | counts) as $c | ($all | map(fp("")) | 
 # What a decision follows from round to round: the finding's fingerprint without its severity, which one
 # review and the next may rate apart, or null for a comment item, which keeps its id.
 def lineage: if . == null then null else fromjson | .[0:3] | tojson end;
-# Input: a round's items. $dc is decisions.json, $at the reviewed round the items come from. A decision that no
-# later one replaced holds for the item it named in the items of that round; in a later round for the one finding
-# of its lineage.
+# The same with the rule and the file alone: what is left when a later review words the finding another way.
+def fkey: if . == null then null else fromjson | .[0:2] | tojson end;
+# Input: the items of one round. unique: no other item of the round has its lineage; alone: none has its rule and file.
+def marks: ([.[].fingerprint | lineage // empty] | counts) as $n | ([.[].fingerprint | fkey // empty] | counts) as $m
+  | map(.lineage = (.fingerprint | lineage) | .fkey = (.fingerprint | fkey)
+    | .unique = (.lineage != null and $n[.lineage | tojson] == 1) | .alone = (.fkey != null and $m[.fkey | tojson] == 1));
+# Whether two of them, of the same round or not, speak of one thing: ids are unique over the run, and a finding a later
+# round raises again is known by its lineage, or by its rule and file when it is the only one of them in both rounds.
+def kin($a; $b): $a.id == $b.id or ($a.unique and $b.unique and $a.lineage == $b.lineage) or ($a.alone and $b.alone and $a.fkey == $b.fkey);
+def as_item: . + {id: .item};
+# Input: a round's items. $dc is decisions.json, $at the reviewed round the items come from. decided: the decision that
+# holds for the item and that no later one replaced, with earlier, the item it was made on, when that is another id.
+# answered: the choice on an earlier finding of the same rule and file that may be this one or not.
 def with_decisions($dc; $at):
-  ([.[] | .fingerprint | lineage // empty] | counts) as $n |
-  map(. as $i | (.fingerprint | lineage) as $l | .decided = ([$dc[] | select(.replaced | not) | select(
-      if $l == null or .basis == $at then .item == $i.id and .lineage == $l
-      else .unique and .lineage == $l and $n[$l | tojson] == 1 end)] | last
-    | if . == null then null else {choice, remove, keep_inputs, rounds} end));
-# Whether the input, an earlier decision, answers what $new answers; an item no longer open goes by its id.
-def same($new): if $new.open == false then .item == $new.item
-  else .item == $new.item and .basis == $new.basis or (.lineage == $new.lineage and (if .lineage == null then .item == $new.item else .unique and $new.unique end)) end;
+  marks | map(. as $i | ([$dc[] | select((.replaced | not) and kin(as_item; $i))] | last) as $d
+    | .decided = (if $d == null then null else ($d | {choice, remove, keep_inputs, rounds}) + (if $d.item == $i.id then {} else {earlier: $d.item} end) end)
+    | .answered = (if $d != null or $i.fkey == null then null else [$dc[] | select((.replaced | not) and .fkey == $i.fkey and .basis < $at) | .choice] | last end));
+# Whether the input, an earlier decision, answers what $new answers.
+def same($new): kin(as_item; $new | as_item);
 # Whether the input, a row of $said, is what a later round answered on the decision $x.
-def follows($x): .round > $x.rounds and (if .fingerprint == null or .basis == $x.basis then .id == $x.item else $x.unique and (.fingerprint | lineage) == $x.lineage end);
+def follows($x): .round > $x.rounds and kin($x | as_item; .);
 # Whether the tree already holds the input, a decision: an address it names is in $gone, or a round of $done applied
 # its item after it.
 def held($said; $done; $gone): . as $x | any((.remove + (.revoked // []) + (.keep // []))[]; IN($gone[]))
@@ -242,8 +251,8 @@ def held($said; $done; $gone): . as $x | any((.remove + (.revoked // []) + (.kee
 def carried_out($new; $said; $done; $gone):
   any(($new.remove + $new.keep)[]; . as $a | $gone | index($a) != null) or any(.[] | select(same($new)); held($said; $done; $gone));
 # Input: a round's items. What a decision on the item $id would answer, $at being the reviewed round they come from.
-def asked($id; $at): . as $it | ([.[] | select(.id == $id)] | first) as $i | ($i.fingerprint | lineage) as $l
-  | {item: $id, open: ($i != null), basis: $at, lineage: $l, unique: ([$it[] | select((.fingerprint | lineage) == $l)] | length == 1), remove: [], keep: []};
+def asked($id; $at): marks | ([.[] | select(.id == $id)] | first) as $i
+  | {item: $id, open: ($i != null), basis: $at, remove: [], keep: []} + ($i // {} | {lineage, fkey, unique, alone});
 # Input: decisions.json. $new is the decision just made, {item, basis, lineage, unique, remove, keep, ...}. The last
 # decision about an address wins: an earlier permission falls when $new speaks of the same finding, or names the
 # address to keep. An earlier choice is replaced when $new answers the same item. $new.remove is what may go.
@@ -258,24 +267,45 @@ def allowed($x): any(.[]; .remove | index($x) != null);
 # The permissions that stand, a line each.
 def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | shown))";
 # The rows of $said, every round's dispositions, that speak of the input item: those of its latest round.
-# A row is {round, basis, id, fingerprint, decision, reason, draft, removal}; removal is true for an item a
+# A row is {round, basis, id, its marks, decision, reason, question, removal}; removal is true for an item a
 # round applied when commit refused that round for a removal nobody decided.
 def rows_of($said; $at): . as $i |
-  [$said[] | select(if $i.fingerprint == null then .id == $i.id
-     elif .basis == $at then .id == $i.id else (.fingerprint | lineage) == ($i.fingerprint | lineage) end)] as $m
+  [$said[] | select(.id == $i.id or (.basis != $at and ((.lineage != null and .lineage == $i.lineage) or (.alone and $i.alone and .fkey == $i.fkey))))] as $m
   | ([$m[].round] | max) as $l | [$m[] | select(.round == $l)];
+# The addresses of $added, what the pull request adds, that a finding's fix says to remove: a sentence that opens with
+# the verb, and its code spans up to the first word that says where they stand.
+def removes($added): (.file // "" | dir_of | in_dir) as $d
+  | [.text | sub("^[\\s\\S]*?\nFix: "; "") | split(". ")[] | select(test("^\\s*(remove|delete|drop|disable)\\b"; "i")) | split("`") as $t
+      | (first(range(0; $t | length; 2) | select($t[.] | test("\\b(from|in|inside|of|under)\\b"; "i"))) // ($t | length)) as $end | range(1; $end; 2) | $t[.]
+      | if test("^(resource|data) \"[^\"]+\" \"[^\"]+\"$") then capture("^(?<k>[a-z]+) \"(?<t>[^\"]+)\" \"(?<n>[^\"]+)\"$") | (if .k == "data" then "data." else "" end) + "\(.t).\(.n)"
+        elif test("^(variable|output|module) \"[^\"]+\"$") then capture("^(?<k>[a-z]+) \"(?<n>[^\"]+)\"$") | (if .k == "variable" then "var" else .k end) + ".\(.n)"
+        else ., "var." + ., "output." + . end | $d + . | select(IN($added[]))] | unique;
+# Input: a round's items. removes: what the fix of an item would take away, and who names it, one string or null.
+def with_removes($added; $dc): . as $all | map(. as $i | .removes = (if .source != "finding" then null else removes($added) | if length == 0 then null else . as $a
+  | ([$a[] | sub("^[^:]*:"; "") | if test("^(var|output|module)\\.") then sub("^[^.]*\\."; "") else ., split(".")[-2] end] | unique) as $w
+  | [($all[] | select(.id != $i.id and (.text as $t | any($w[]; . as $x | $t | contains($x)))) | .id), ($dc[] | select(any(.keep[]?; IN($a[]))) | "your answer on \(.item)")] as $by
+  | "\($a[0:4] | join(", "))" + (if ($a | length) > 4 then " and \(($a | length) - 4) more" else "" end)
+    + (if ($by | length) == 0 then "" else "; named by " + ($by[0:6] | join(", ")) end) end end));
 # person: the item's fix changes the inputs of a module with a generated wrapper, which no round can do;
-# it is then no item to edit for. open: why the item waits for the user, or null.
+# it is then no item to edit for. open: why the item waits for the user, or null. settled: no round has work on it, since
+# the user answered it and a round acted on the answer, or it is a person's.
 def with_state($said; $at):
   map(rows_of($said; $at) as $rows | (.decided.rounds // -1) as $dr
     | .person = (any($rows[]; .reason == "wrapper-inputs") and (.decided.keep_inputs != true or any($rows[]; .round > $dr)))
     | .open = (if (.apply | not) then null
         elif any($rows[]; .round > $dr and (.decision | IN("needs-decision", "unclear"))) then "the last round left it to the user"
         elif any($rows[]; .round > $dr and .removal) then "commit refused a removal that this item may have asked for"
+        elif .answered != null then "you answered a finding of this rule in this file before: \(.answered | shown); does it hold here?"
         elif .decided == null and .source == "finding" and (.text | test("\nFix: needs decision:")) then "its fix is a choice"
+        elif .decided == null and .removes != null then "its fix removes what the pull request adds: \(.removes | shown)"
         else null end)
-    | .draft = ([$rows[].draft | strings] | first // null)
+    | .question = ([$rows[].question | strings] | first // null)
+    | .settled = (.person or (.decided != null and .open == null and any($rows[]; .round > $dr and (.decision | closing))))
+    | del(.lineage, .fkey, .unique, .alone, .answered, .removes)
     | if .person then .apply = false else . end);
+# Input: the items after a comparison. Whether the next round would have nothing to do for any item that blocks.
+def no_work: [.[] | select(if .source == "finding" then .fingerprint | fromjson[3] | open_sev else .apply or .person end)] | length > 0 and all(.[]; .settled);
+
 # --- What the facts engine reports (write-path.md, Declarations) --------------------------------
 
 def changes_ok: type == "object" and .schema_version == 1 and (.files | type == "array" and all(.[]; type == "object"
@@ -288,7 +318,6 @@ def behaviour_ok: type == "object" and .schema_version == 1 and (.capped | type 
     and (.change_kind | type == "string") and (.address == null or (.address | type == "string"))));
 # An address in the form it is shown, taken and compared in: "[<directory>:]<address>", one line of plain characters.
 def address_ok: test("\\A([A-Za-z0-9_][A-Za-z0-9._/-]*:)?[A-Za-z][A-Za-z0-9_.-]*\\z");
-def in_dir: if . == "" then "" else . + ":" end;
 # The addresses a changes report adds and removes, per directory. A block that moves to another file of its
 # directory is neither. moved, import, removed and provider blocks share an address, so they are counted.
 def net:
@@ -406,6 +435,9 @@ def docs_selection:
 
 # --- Captured state --------------------------------------------------------------------------
 
+# What a pull request's body says about breaking changes: each line that names them, a heading with the line under it.
+def breaking_lines: (. // "") | gsub("<!--[\\s\\S]*?-->"; "") | [split("\n")[] | gsub("^\\s+|\\s+$"; "") | select(. != "")] as $l
+  | [range($l | length) as $i | select($l[$i] | test("breaking"; "i")) | $l[$i] + (if ($l[$i] | test("^#|:$")) and $l[$i + 1] != null then " " + $l[$i + 1] else "" end) | shown | .[0:200]] | .[0:3];
 def user_of: {id: .user.id, login: .user.login, type: .user.type};
 def repo_of: if . == null then null else {full_name, archived, private, default_branch, permissions} end;
 # Input: the raw reads of prepare (or of pre-push), as one object; output: the state file.
@@ -413,15 +445,16 @@ def state_of:
   {format: 1, repo, number, failed, token: (.token | if . == null then null else {id, login, type} end),
    ci, commit_identity: .commit,
    pr: (.pr | {state, merged, draft, locked, active_lock_reason, maintainer_can_modify, user: user_of,
+     breaking: (.body | breaking_lines),
      head: {sha: .head.sha, ref: .head.ref, repo: (if .head.repo == null then null else {full_name: .head.repo.full_name} end)},
      base: {sha: .base.sha, ref: .base.ref, repo: {full_name: .base.repo.full_name}}}),
    base_repo: (.base | repo_of), head_repo: (.head | repo_of),
    merge_base_compare: (.compare.merge_base_commit.sha // null),
    change_set: ([.files[]? | .filename, (.previous_filename // empty)] | unique),
    comments: [
-     (.reviews[]? | select((.body // "") != "") | {kind: "review", id, user: user_of, author_association, body,
+     (.reviews[]? | select((.body // "") != "") | {kind: "review", id, commit: .commit_id, user: user_of, author_association, body,
         path: null, line: null, reply_to: null, created_at: .submitted_at, updated_at: .submitted_at}),
-     (.rcomments[]? | {kind: "thread", id, user: user_of, author_association, body, path,
+     (.rcomments[]? | {kind: "thread", id, commit: .original_commit_id, user: user_of, author_association, body, path,
         line: (.line // .original_line), reply_to: (.in_reply_to_id // .id), created_at, updated_at}),
      (.icomments[]? | {kind: "conversation", id, user: user_of, author_association, body,
         path: null, line: null, reply_to: null, created_at, updated_at})],
@@ -440,8 +473,10 @@ def items_of:
     ($s.comments[] | select((.id | canon) and (.reply_to == null or (.reply_to | canon))) |
       (if .kind == "thread" then "T" elif .kind == "review" then "V" else "C" end) as $k |
       origin($tok; $au) as $o |
+      # An own review speaks of the commit it was written for: on another head it is a comment like any other.
+      ($o == "self" and .kind != "conversation" and .commit != $s.pr.head.sha) as $old |
       {id: "\($k)-\(.id)", source: (if .kind == "review" then "conversation" else .kind end), origin: $o, role: role($au),
-       eligible: ($o == "self"), file: .path, line, text: (.body // ""), fingerprint: null,
+       eligible: ($o == "self" and ($old | not)), written_for: (if $old then .commit // "an unknown commit" else null end), file: .path, line, text: (.body // ""), fingerprint: null,
        reply: (if .kind == "thread" then "repos/\($s.repo)/pulls/\($s.number)/comments/\(.reply_to)/replies"
                else "repos/\($s.repo)/issues/\($s.number)/comments" end)}) ];
 
@@ -471,20 +506,31 @@ def reply_endpoint($id):
     else "repos/\($s.repo)/issues/\($s.number)/comments" end
   end;
 
-# Input: the reply drafts of the rounds that count, {item, body, round}; $table their dispositions, each with its
-# round; $items the frozen items. The latest draft per item with its endpoint; out says why one is not offered. A
-# no-request answers a bot alone: on a person's item it drops no draft and makes none old, whoever wrote it. A
-# draft that asks is not offered once the user decided its item, $dc being decisions.json.
-def reply_drafts($state; $items; $table; $dc):
-  [$items[] | select(.role == "bot" and .source != "finding") | .id] as $bots
-  | (reduce ($table[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t)) as $last
-  | reduce .[] as $r ({}; .[$r.item | tostring] = $r)
-  | [.[] | . as $r | (.item | tostring) as $i | .endpoint = ($state | reply_endpoint($i))
-     | .out = (if .endpoint == null then "no comment to answer"
-         elif $last[$i].decision == "no-request" then "no-request"
-         elif .round < ($last[$i].round // 0) then "older than the last answer of a round"
-         elif ($last[$i].decision | closing | not) and any($dc[]; .item == $i and .rounds >= $r.round) then "the user has decided since" else null end)
-     | del(.round)];
+# Input: a table of answers, {item, decision, round}. The latest per item. A no-request answers a bot alone: on a
+# person's item it is no answer, whoever wrote it.
+def last_answers($items): ([$items[] | select(.role == "bot" and .source != "finding") | .id]) as $bots
+  | reduce (.[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t);
+# Input: the frozen items. The comment items one reply each is written for: all but a bot's notice that asks for nothing.
+def to_answer($table): . as $items | ($table | last_answers($items)) as $last | [.[] | select(.source != "finding" and $last[.id].decision != "no-request")];
+def drafts_ok: type == "array" and all(.[]; type == "object" and (.item | type == "string") and (.body | type == "string" and test("\\S"))) and (map(.item) | unique | length) == length;
+# Input: the reply drafts, {item, body}, $want the ids to answer. Each with its endpoint; out says why one is not offered.
+def reply_drafts($state; $want): [.[] | {item, body} | .endpoint = (.item as $i | $state | reply_endpoint($i))
+  | .out = (if .item | IN($want[]) | not then "no comment to answer" elif .endpoint == null then "no thread to answer in" else null end)];
+
+# --- What every caller feels ------------------------------------------------------------------
+
+# Input: the behaviour report of the merge base against the tree to push; $pinned the same against the pinned head. A
+# line for each provider or Terraform minimum and each default that differs, outside examples, tests and wrappers.
+def caller_lines($pinned):
+  def ver: . as $e | (. // "none" | capture("version\\s*=\\s*\"(?<v>[^\"]*)\"").v) // ($e // "none");
+  def key: [.file, .address, .attribute, .head_expr];
+  [$pinned.triggers[] | key] as $k
+  | (.triggers[] | select([.category, .also_categories[]?] | any(IN("provider-version-floor-change", "default-change")))
+    | select(.file | test("(^|/)(examples|tests|wrappers)/") | not) | (.base_expr | ver) as $b | (.head_expr | ver) as $h | select(.base_expr != null and $b != $h)
+    | ("every caller: \(.file | dir_of | in_dir)\(.address) \(.attribute // "")" | .[0:200]) + ": \($b[0:80]) -> \($h[0:80])" + (if key | IN($k[]) then "" else ", by the fix" end) | shown),
+    (if .capped > 0 then "every caller: more changes than mtf-facts reports" else empty end);
+# Input: text. Whether it names the path $p, whole or relative to the module root $x.
+def names_path($p; $x): [splits("[^A-Za-z0-9._/-]+") | sub("[.]+$"; "")] | any(.[]; . == $p or ($x != "" and $x + "/" + . == $p));
 
 # Input: the reply drafts, each with its endpoint. The items whose body the token user already posted to
 # that thread or conversation: $threads and $conv are the pull request's review and issue comments, read now.
