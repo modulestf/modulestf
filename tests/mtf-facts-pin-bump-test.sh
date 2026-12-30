@@ -182,6 +182,12 @@ opened() { # pull request #7 open for the bump branch on current master
   world; run; H="$(remote)"
   pull 7 open "$H" "$V" master "Verified for commit $H: the release is published."
 }
+# A stop that needs a person fails the run and changes nothing.
+stopped() { [ "$RC" = 1 ] && grep -qF -- "$1" "$TMP/err" && grep -q 'To resume' "$TMP/err" && [ "$(remote)" = "$H" ] && quiet; }
+
+# A closed pull request keeps its branch; the next release is built over the job's own head.
+later_release() { { rel v1.2.0; rel v1.10.0; rel v1.11.0; } | releases; assets v1.11.0 binary; echo "$C1" > "$STUB/commit.v1.11.0"; }
+closed_pr() { jq '.[0].state = "closed"' "$STUB/pulls.json" > "$STUB/p" && mv "$STUB/p" "$STUB/pulls.json"; }
 named() { grep -qF "Verified for commit $1:" "$STUB/gh.log"; } # the body names the verified commit
 t_body() { world; run; named "$(remote)" && grep -qF 'A person merges this.' "$STUB/gh.log" && grep -qF 'CI is green' "$STUB/gh.log"; }
 t_body; check "the pull request names the verified commit and asks a person to merge on green CI" $?
@@ -206,20 +212,21 @@ t_other_pin() { # the job's shape and subject, another hash
   opened; echo '[]' > "$STUB/pulls.json"; G checkout -q -B edit "$H"
   jq '.platforms.linux_amd64.sha256 = ("0" * 64)' "$TMP/clone/$PIN" > "$STUB/p" && cp "$STUB/p" "$TMP/clone/$PIN"
   G add -A; T commit -q --amend --no-edit; G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"; run
-  [ "$RC" = 0 ] && says 'has no open pull request' && [ "$(remote)" = "$H" ] && quiet
+  stopped 'no open or closed pull request says'
 }
 t_other_pin; check "leaves a current branch with no pull request whose pin is not the verified one" $?
-t_behind_no_pr() { opened; echo '[]' > "$STUB/pulls.json"; advance; run
-  [ "$RC" = 0 ] && says 'has no open pull request' && [ "$(remote)" = "$H" ] && quiet; }
+t_behind_no_pr() { opened; echo '[]' > "$STUB/pulls.json"; advance; run; stopped 'no open or closed pull request says'; }
 t_behind_no_pr; check "does not overwrite a branch that is behind master and has no pull request" $?
 amend() { # a person changes the pin and keeps the commit's subject and shape
   G checkout -q -B edit "$H"
   jq '.platforms.linux_amd64.sha256 = ("0" * 64)' "$TMP/clone/$PIN" > "$STUB/p" && cp "$STUB/p" "$TMP/clone/$PIN"
   G add -A; T commit -q --amend --no-edit; G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"
 }
-unnamed() { [ "$RC" = 0 ] && says 'is not the commit pull request #7 names' && [ "$(remote)" = "$H" ] && quiet; }
+unnamed() { stopped 'is not the commit pull request #7 names'; }
 t_amended() { opened; amend; advance; run; unnamed; }
 t_amended; check "does not overwrite an amended commit when master moves" $?
+t_amended_closed() { opened; amend; closed_pr; later_release; advance; run; stopped 'no open or closed pull request says'; }
+t_amended_closed; check "does not overwrite a commit a person amended before the pull request was closed" $?
 opened; amend; run; check "does not call an amended commit current" "$(unnamed; echo $?)"
 text() { jq --arg y "$1" '.[0].body = $y' "$STUB/pulls.json" > "$STUB/p" && mv "$STUB/p" "$STUB/pulls.json"; }
 unreadable() { opened; text "$1"; advance; run; unnamed; }
@@ -231,16 +238,23 @@ opened; text "Verified for commit $H: edited on the web."$'\r'; advance; run
 check "reads a text with CRLF line ends" "$(rebuilt v1.10.0; echo $?)"
 t_edit_failed() { # the push succeeds and the edit fails: the text names the old commit
   opened; advance; touch "$STUB/edit.fail"; run; [ "$RC" != 0 ] && [ "$(remote)" != "$H" ] || return 1
-  rm "$STUB/edit.fail"; H="$(remote)"; run; unnamed && says 'editing the text after a push failed'
+  rm "$STUB/edit.fail"; H="$(remote)"; run; unnamed && grep -qF 'editing the text after a push failed' "$TMP/err"
 }
 t_edit_failed; check "stops for a person after a push whose text edit failed" $?
 t_lease() { opened; advance; touch "$STUB/race"; run; [ "$RC" != 0 ] && [ "$(remote)" = "$(remote master)" ] && quiet; }
 t_lease; check "does not overwrite a branch that moved after it was read" $?
 
+t_closed_then_newer() {
+  opened; closed_pr; later_release; advance; run
+  [ "$RC" = 0 ] && says 'pushed v1.11.0' && [ "$(remote)" != "$H" ] && called create && ! called edit &&
+    [ "$(remote bot/mtf-facts-pin^)" = "$(remote master)" ] && [ "$(pin_on | jq -r .version)" = v1.11.0 ]
+}
+t_closed_then_newer; check "builds a newer release over the branch of a closed pull request" $?
+
 # A branch that is not one commit of the job changing only the pin file.
 foreign() { # label, commands that change the branch from the job's commit
   opened; G checkout -q -B edit "$H"; eval "$2"; G push -qf origin HEAD:refs/heads/bot/mtf-facts-pin; H="$(remote)"; advance; run
-  [ "$RC" = 0 ] && says 'is not one commit of this job' && [ "$(remote)" = "$H" ] && quiet
+  stopped 'is not one commit of this job'
 }
 t_extra_commit() { foreign x 'echo "x" >> "$TMP/clone/$PIN"; G add -A; T commit -qm "fix(pr-review): Pin mtf-facts v1.10.0"'; }
 t_extra_commit; check "leaves a branch with a second commit alone" $?
@@ -282,7 +296,10 @@ mutate "the draft check of the release dropped" 's/die "\$version is a draft or 
 mutate "a current pull request rebuilt" 's/if \[ -n "\$pr" \] && is_current; then[^\n]*\n//' t_current_pr
 mutate "a current branch replaced" 's/if is_current && git show[^\n]*; then/if false; then/' t_current_branch
 mutate "an amended head taken" 's/  \[ "\$named" = "\$old" \] \|\|\n[^\n]*\n/  true\n/' t_amended
-mutate "a branch with no pull request overwritten" 's/\[ -z "\$old" \] \|\| \[ -n "\$pr" \] \|\| needs_person[^\n]*\n//' t_behind_no_pr
+mutate "a branch with no pull request overwritten" 's/  die "stops: no open or closed pull request[^\n]*\n/  true\n/' t_behind_no_pr
+mutate "a closed pull request's head not taken" 's/any\(\.\[\]; \.state == "closed"/any(.[]; .state == "none"/' t_closed_then_newer
+mutate "any closed pull request taken as naming the head" 's/ and\n    \(\.body \/\/ "" \| test\([^\n]*\)\)\)\x27/)\x27/' t_amended_closed
+mutate "a stop that needs a person exits 0" 's/(\ndie\(\) \{[^\n]*)exit 1; \}/$1exit 0; }/' t_behind_no_pr
 mutate "another pin opened as verified" 's/ && git show "\$old:\$PIN" \| cmp -s - "\$TMPD\/pin\.json"//' t_other_pin
 mutate "the verified commit not named" 's/Verified for commit \$1:/Verified:/' t_body
 

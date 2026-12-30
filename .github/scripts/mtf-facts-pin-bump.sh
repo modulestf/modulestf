@@ -6,7 +6,8 @@
 #   - opens the pull request for a newer verified release;
 #   - rebuilds its branch when master moved or a newer release came;
 #   - leaves it alone.
-# It never merges: a person does, once CI is green on current master.
+# It never merges: a person does, once CI is green on current master. A run that needs a
+# person fails, so that its owner is told.
 # GH_TOKEN reads modulestf/facts. WRITE_TOKEN lists, opens and edits pull requests; git pushes
 # with the checkout's credential.
 set -euo pipefail
@@ -18,7 +19,6 @@ BOT_EMAIL='github-actions[bot]@users.noreply.github.com'
 PLATFORMS='darwin_amd64 darwin_arm64 linux_amd64 linux_arm64'
 die() { echo "::error::mtf-facts-pin-bump: $*" >&2; exit 1; }
 done_with() { echo "mtf-facts-pin-bump: $*"; exit 0; }
-needs_person() { echo "::warning::mtf-facts-pin-bump: $*"; exit 0; }
 own() { GH_TOKEN="$WRITE_TOKEN" gh "$@"; }
 sha() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi; }
 title() { printf 'fix(pr-review): Pin mtf-facts %s' "$1"; }
@@ -106,7 +106,7 @@ if [ -n "$old" ]; then
   [[ -n $parent && -z $more ]] && git merge-base --is-ancestor "$parent" "$base" &&
     [ "$(git diff --no-renames --name-only "$parent" "$old")" = "$PIN" ] &&
     [[ $(git log -1 --format=%s "$old") =~ ^fix\(pr-review\):\ Pin\ mtf-facts\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    needs_person "stops: $BRANCH is not one commit of this job changing only the pin file"
+    die "stops: $BRANCH is not one commit of this job changing only the pin file. To resume, save what you need from it and delete the branch"
 fi
 pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
 # A person may amend the job's commit and keep its shape. With a pull request open, only the
@@ -115,7 +115,7 @@ if [ -n "$old" ] && [ -n "$pr" ]; then
   named="$(jq -r --argjson n "$pr" '.[] | select(.number == $n) | .body // ""' <<< "$pulls" |
     sed -n 's/^Verified for commit \([0-9a-f]\{40\}\):.*/\1/p')" || die "cannot read the text of pull request #$pr"
   [ "$named" = "$old" ] ||
-    needs_person "stops: the head of $BRANCH is not the commit pull request #$pr names as verified: a person pushed to it, or editing the text after a push failed"
+    die "stops: the head of $BRANCH is not the commit pull request #$pr names as verified: a person pushed to it, or editing the text after a push failed. To resume, check that commit and restore the line 'Verified for commit $old:' in the text, or delete the branch, which closes #$pr and rejects its version"
 fi
 open_pr() { # COMMIT: opens or retitles the pull request; the body names the verified commit
   local body
@@ -147,8 +147,12 @@ if is_current && git show "$old:$PIN" | cmp -s - "$TMPD/pin.json"; then
   open_pr "$old"
   done_with "opened pull request #$pr for the current $BRANCH"
 fi
-# With no pull request open nothing says who wrote the head, so it is not overwritten.
-[ -z "$old" ] || [ -n "$pr" ] || needs_person "stops: $BRANCH has no open pull request that says what was verified; delete the branch to have it built again"
+# With no pull request open, a closed one that names this head says the job wrote it: closing
+# keeps the branch, and the next release is built over it. Any other head is not overwritten.
+[ -z "$old" ] || [ -n "$pr" ] ||
+  jq -e --arg h "$old" 'any(.[]; .state == "closed" and .base.ref == "master" and
+    (.body // "" | test("(^|\n)Verified for commit " + $h + ":")))' <<< "$pulls" > /dev/null ||
+  die "stops: no open or closed pull request says the head of $BRANCH was verified. To resume, delete the branch"
 git checkout -q -B "$BRANCH"
 cp "$TMPD/pin.json" "$PIN"
 git add -- "$PIN"
