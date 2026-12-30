@@ -3666,5 +3666,91 @@ rm -rf "$TMP/pc-env"; AWSSTS=fail pc_plan bash "$TMP/pcm/plan-pass.sh" "$TMP/pc-
 check "plan cache mutation store: caught" "$(! cmp -s "$PCREFS/plan-pass.sh" "$TMP/pcm/plan-pass.sh" && [ -n "$(ls "$TMP/pc-env")" ]; echo $?)"
 rm -rf "$TMP/pcm"
 
+# Gate G1 reads a lock file whole or refuses it (plan-pass.md): lock_hits and LOCK_PL taken from
+# the script. What terraform writes, at any indent and with either line ending, is read; anything
+# else is a hit on line 0, so a provider is never missed.
+LKAWS='registry\.terraform\.io/hashicorp/(aws|random|time|tls|cloudinit)'
+lkb() { printf '%sprovider "registry.terraform.io/%s" {\n%s  version     = "1.0.0"\n%s  constraints = ">= 1.0, < 2.0"\n%s  hashes = [\n%s    "h1:a+b/c=",\n%s    "zh:0f",\n%s  ]\n%s}\n' "${2-}" "$1" "${2-}" "${2-}" "${2-}" "${2-}" "${2-}" "${2-}" "${2-}"; }
+LKHEAD="$(printf '# This file is maintained automatically by "terraform init".\n# Manual edits may be lost in future updates.')"
+LKOK="$LKHEAD
+
+$(lkb hashicorp/aws)
+
+$(lkb hashicorp/random)"
+lock() { # script, mode -> the hits of $TMP/lk/.terraform.lock.hcl, the path left out
+  { sed -n "/^LOCK_PL='\$/,/^'\$/p" "$1"; sed -n '/^lock_hits() {/,/^}$/p' "$1"
+    printf 'PROV_RE=%q; GMODE=%q; lock_hits %q\n' "$LKAWS" "${2:-laptop}" "$TMP/lk/.terraform.lock.hcl"; } > "$TMP/lk.sh"
+  "${LKSH:-bash}" "$TMP/lk.sh" 2>&1 | sed "s|$TMP/lk/.terraform.lock.hcl|LOCK|"
+}
+lkw() { rm -rf "$TMP/lk"; mkdir -p "$TMP/lk"; printf '%s\n' "$1" > "$TMP/lk/.terraform.lock.hcl"; }
+lkc() { # name, lock content, the hits
+  lkw "$2"; check "$LKSH: lock reader: $1" "$([ "$(lock "$PP")" = "$3" ]; echo $?)"
+}
+LKEVIL='G1 LOCK:registry.terraform.io/evil/x'
+for LKSH in bash zsh; do
+  command -v "$LKSH" > /dev/null 2>&1 || continue
+  lkc "what terraform writes, allowed providers, no hit" "$LKOK" ""
+  lkc "a provider outside the list" "$LKOK
+$(lkb evil/x)" "$LKEVIL"
+  lkc "an indented block is read" "$LKOK
+$(lkb evil/x '  ')" "$LKEVIL"
+  lkc "CRLF line endings are read" "$(printf '%s\n%s\n' "$LKOK" "$(lkb evil/x)" | sed "s/\$/$(printf '\r')/")" "$LKEVIL"
+  lkc "a block in a comment is no block" "$LKOK
+# provider \"registry.terraform.io/evil/x\" {
+  // provider \"registry.terraform.io/evil/y\" { <<EOF /*" ""
+  lkc "a one-line block is refused" "$LKOK
+provider \"registry.terraform.io/evil/x\" { version = \"1.0.0\" }" "G1 LOCK:0"
+  lkc "a second block on the line that ends one is refused" "$LKOK } provider \"registry.terraform.io/evil/x\" {" "G1 LOCK:0"
+  lkc "a heredoc is refused" "$(lkb hashicorp/aws | sed 's/= "1.0.0"/= <<EOF/')" "G1 LOCK:0"
+  lkc "a block comment is refused" "/*
+$LKOK
+*/" "G1 LOCK:0"
+  lkc "a template is refused" "$(lkb hashicorp/aws | sed 's/1\.0\.0/${x}/')" "G1 LOCK:0"
+  lkc "a lone carriage return is refused" "$(lkb hashicorp/aws | sed "s/1\\.0\\.0\"/1.0.0\"$(printf '\r') x/")" "G1 LOCK:0"
+  lkc "a second block of one provider is refused" "$(lkb hashicorp/aws)
+$(lkb hashicorp/aws)" "G1 LOCK:0"
+  lkc "a label with no quotes is refused" "provider registry {
+}" "G1 LOCK:0"
+  lkc "another block is refused" "$LKOK
+terraform {
+}" "G1 LOCK:0"
+  lkc "a block that does not end is refused" "$(lkb hashicorp/aws | sed '$d')" "G1 LOCK:0"
+  lkw "$LKOK"; mv "$TMP/lk/.terraform.lock.hcl" "$TMP/lk/real"; ln -s real "$TMP/lk/.terraform.lock.hcl"
+  check "$LKSH: lock reader: a link is refused" "$([ "$(lock "$PP")" = "G1 LOCK:0" ]; echo $?)"
+  rm "$TMP/lk/real"; check "$LKSH: lock reader: a dangling link is refused" "$([ "$(lock "$PP")" = "G1 LOCK:0" ]; echo $?)"
+  rm "$TMP/lk/.terraform.lock.hcl"; mkdir "$TMP/lk/.terraform.lock.hcl"
+  check "$LKSH: lock reader: a directory is refused" "$([ "$(lock "$PP")" = "G1 LOCK:0" ]; echo $?)"
+  rmdir "$TMP/lk/.terraform.lock.hcl"
+  check "$LKSH: lock reader: no file is no hit of this reader" "$([ -z "$(lock "$PP")" ]; echo $?)"
+  lkw "$LKOK"; yes '# padding padding padding padding padding padding padding padding' | head -n 17000 >> "$TMP/lk/.terraform.lock.hcl"
+  check "$LKSH: lock reader: a file over the size cap is refused" "$([ "$(lock "$PP")" = "G1 LOCK:0" ]; echo $?)"
+done
+LKSH=bash
+lkw "$(lkb kreuzwerker/docker)"
+check "lock reader: the Docker provider is an exception in runner mode and a hit in laptop mode" \
+  "$([ "$(lock "$PP" runner)" = "Xdocker LOCK:0" ] && [ "$(lock "$PP")" = "G1 LOCK:registry.terraform.io/kreuzwerker/docker" ]; echo $?)"
+# Each rule with a mutation that still parses.
+lkm() { # name, perl substitution, lock content, the real hits
+  perl -0pe "$2" "$PP" > "$TMP/pp-lock.sh"; lkw "$3"
+  sed -n "/^LOCK_PL='\$/,/^'\$/p" "$TMP/pp-lock.sh" | sed '1d;$d' > "$TMP/lock.pl"
+  check "lock reader: the mutation $1 parses and is caught" \
+    "$( ! cmp -s "$PP" "$TMP/pp-lock.sh" && perl -c "$TMP/lock.pl" > /dev/null 2>&1 && [ "$(lock "$TMP/pp-lock.sh")" != "$4" ]; echo $?)"
+}
+lkm "that reads blocks at the line start only" 's/\\A\[ \\t\]\*provider/\\Aprovider/' "$(lkb evil/x '  ')" "$LKEVIL"
+lkm "that skips a line it cannot read" 's/else \{ die "line\\n" \}/else {}/' "$(lkb hashicorp/aws | sed 's/= "1.0.0"/= <<EOF/')" "G1 LOCK:0"
+lkm "that skips what is no block" 's/or die "block\\n";\n    push \@p, \$1; %attr = \(\); \$in = 1;/and do { push \@p, \$1; %attr = (); \$in = 1 };/' "$LKOK
+terraform_x = 1" "G1 LOCK:0"
+lkm "that takes a second block" 's/ && !\$seen\{\$1\}\+\+//' "$(lkb hashicorp/aws)
+$(lkb hashicorp/aws)" "G1 LOCK:0"
+lkm "that takes an open block" 's/die "open block\\n" if \$in;\n//' "$(lkb hashicorp/aws | sed '$d')" "G1 LOCK:0"
+lkm "that takes a template" 's/my \$s = qr\{[^\n]*\n/my \$s = qr{"[^"]*"};\n/' "$(lkb hashicorp/aws | sed 's/1\.0\.0/${x}/')" "G1 LOCK:0"
+lkm "that takes a lone carriage return" 's/  die "byte\\n" if \$l =~ \/\[\\x00\\r\]\/;\n//' "# a$(printf '\r')b
+$LKOK" "G1 LOCK:0"
+perl -0pe 's/die "kind\\n" if -l \$f \|\| !-f _;/die "kind\\n" if !-f \$f;/' "$PP" > "$TMP/pp-lock.sh"
+lkw "$LKOK"; mv "$TMP/lk/.terraform.lock.hcl" "$TMP/lk/real"; ln -s real "$TMP/lk/.terraform.lock.hcl"
+check "lock reader: the mutation that follows a link is caught" "$( ! cmp -s "$PP" "$TMP/pp-lock.sh" && [ -z "$(lock "$TMP/pp-lock.sh")" ]; echo $?)"
+lkm "that drops the size cap" 's/; die "size\\n" if length\(\$t\) > 1048576//' "$LKOK
+$(yes '# padding padding padding padding padding padding padding padding' | head -n 17000)" "G1 LOCK:0"
+
 [ "$fails" -eq 0 ] && echo "all passed" || echo "$fails failed"
 [ "$fails" -eq 0 ]

@@ -1341,5 +1341,79 @@ $BASE" --out "$R3/x.json")"
   check "$sh: coverage takes exactly one plan source" "$([ ! -e "$TMP/cov2.json" ]; echo $?)"
 done
 
+# The capture: a write or a read that fails leaves no capture and status 125, and a short write
+# is written out. The faults are injected into the program taken from the script.
+FAULT_PL='BEGIN { my ($w, $r) = (0, 0);
+  *CORE::GLOBAL::syswrite = sub (*$;$$) { my ($fh, undef, $len, $off) = @_; $off //= 0; $len //= length($_[1]) - $off;
+    if (++$w == 1) { return undef if $ENV{FAULT} eq "full"; $len = int($len / 2) if $ENV{FAULT} eq "short" } CORE::syswrite($fh, $_[1], $len, $off) };
+  *CORE::GLOBAL::sysread = sub (*\$$;$) { return undef if ++$r == 2 && $ENV{FAULT} eq "read"; CORE::sysread($_[0], ${$_[1]}, $_[2]) } }'
+CHUNKS='printf "[1111111111"; sleep 1; printf ",2]"'
+vcap() { # shell, script, fault -> "<status> <content>"
+  { sed -n "/^CAP_PL='\$/,/^'\$/p" "$2"; sed -n '/^run_capped() {/,/^}$/p' "$2"
+    printf 'CAP_PL=%q"$CAP_PL"\n' "$FAULT_PL
+"
+    printf 'PGIDS=; run_capped 20 "$1" / sh -c %q\n' "$CHUNKS"; } > "$TMP/vcap.sh"
+  rm -f "$TMP/vcap.out"; FAULT=$3 "$1" "$TMP/vcap.sh" "$TMP/vcap.out" 2> /dev/null
+  echo "$? $(cat "$TMP/vcap.out")"
+}
+for sh in bash zsh; do
+  check "$sh: capture: with no fault the whole output" "$([ "$(vcap "$sh" "$VP" none)" = '0 [1111111111,2]' ]; echo $?)"
+  check "$sh: capture: a short write is written out, never a shorter value" "$([ "$(vcap "$sh" "$VP" short)" = '0 [1111111111,2]' ]; echo $?)"
+  check "$sh: capture: a failed write is status 125 and no capture" "$([ "$(vcap "$sh" "$VP" full)" = '125 ' ]; echo $?)"
+  check "$sh: capture: a failed read is status 125 and no capture" "$([ "$(vcap "$sh" "$VP" read)" = '125 ' ]; echo $?)"
+done
+vcapm() { # name, perl substitution, fault, what the real capture gives
+  perl -0pe "$2" "$VP" > "$TMP/vp-cap.sh"
+  sed -n "/^CAP_PL='\$/,/^'\$/p" "$TMP/vp-cap.sh" | sed '1d;$d' > "$TMP/cap.pl"
+  check "capture: the mutation $1 parses and is caught" \
+    "$( ! cmp -s "$VP" "$TMP/vp-cap.sh" && perl -c "$TMP/cap.pl" > /dev/null 2>&1 && [ "$(vcap bash "$TMP/vp-cap.sh" "$3")" != "$4" ]; echo $?)"
+}
+vcapm "that takes a short write as whole" 's/if \(\$w\) \{ \$at \+= \$w \}/if (\$w) { \$at = \$len }/' short '0 [1111111111,2]'
+vcapm "that keeps a capture after a failed write" 's/if \(\$bad\) \{ truncate\(\$out, 0\); exit 125 \}\n//' full '125 '
+vcapm "that reads a failed read as the end" 's/\$bad = 1; last \}/last }/' read '125 '
+# A capture that failed says nothing about the code: not-run-environment, from init or validate.
+v125() { # script, the step whose tf ends with 125 -> the record
+  fn="$(perl -0ne 'print $1 if /\n(verify_side\(\) \{.*?\n\})\n/s' "$1")"
+  W="$TMP" FN="$fn" STEP="$2" bash -c '
+    MIRROR=; TFCFG=/dev/null; : > "$W/out.txt"; rm -f "$W/out.txt.cap"
+    left() { echo 100; }; tf() { [ "$3" != "$STEP" ] || return 125; }
+    side() { echo "$3"; }; limited() { echo not-run-limit; }; classify() { CLASS=other; LINE=; }
+    eval "$FN"; verify_side /r m ex; echo "$SIDEJ"'
+}
+for s in init validate; do
+  check "capture: a failed capture of $s is not-run-environment" "$([ "$(v125 "$VP" "$s")" = not-run-environment ]; echo $?)"
+done
+perl -pe '$_ = "" if /^  if \[ "\$INIT" -eq 125 \]/' "$VP" > "$TMP/vp-125.sh"
+check "capture: the mutation that grades a failed init capture is caught" "$( ! cmp -s "$VP" "$TMP/vp-125.sh" && [ "$(v125 "$TMP/vp-125.sh" init)" = init-failed ]; echo $?)"
+perl -pe '$_ = "" if /^  if \[ "\$VALID" -eq 125 \]/' "$VP" > "$TMP/vp-125.sh"
+check "capture: the mutation that grades a failed validate capture is caught" "$( ! cmp -s "$VP" "$TMP/vp-125.sh" && [ "$(v125 "$TMP/vp-125.sh" validate)" = code-result ]; echo $?)"
+# The shared capture of facts-resolve.sh, the one depth.sh and ladder-pass.sh read mtf-facts
+# through: status 126 when its output cannot be read or written.
+FRS="${VP%/*}/facts-resolve.sh"
+fcap() { # shell, resolver, fault -> "<status> <content>"
+  { sed -n "/^FACTS_RUN_PL='\$/,/^'\$/p" "$2"; sed -n '/^facts_run() {/,/^}$/p' "$2"
+    printf 'FACTS_RUN_PL=%q"$FACTS_RUN_PL"\n' "$FAULT_PL
+"
+    printf 'facts_run 20 4096 sh -c %q > "$1"\n' "$CHUNKS"; } > "$TMP/fcap.sh"
+  rm -f "$TMP/fcap.out"; FAULT=$3 "$1" "$TMP/fcap.sh" "$TMP/fcap.out" 2> /dev/null
+  echo "$? $(cat "$TMP/fcap.out")"
+}
+for sh in bash zsh; do
+  check "$sh: facts capture: with no fault the whole output" "$([ "$(fcap "$sh" "$FRS" none)" = '0 [1111111111,2]' ]; echo $?)"
+  check "$sh: facts capture: a short write is written out" "$([ "$(fcap "$sh" "$FRS" short)" = '0 [1111111111,2]' ]; echo $?)"
+  for f in full read; do
+    check "$sh: facts capture: a failed $f is status 126" "$([ "$(fcap "$sh" "$FRS" "$f" | cut -d' ' -f1)" = 126 ]; echo $?)"
+  done
+done
+fcapm() { # name, perl substitution, fault, the status the real capture gives
+  perl -0pe "$2" "$FRS" > "$TMP/fr-cap.sh"
+  sed -n "/^FACTS_RUN_PL='\$/,/^'\$/p" "$TMP/fr-cap.sh" | sed '1d;$d' > "$TMP/fr.pl"
+  check "facts capture: the mutation $1 parses and is caught" \
+    "$( ! cmp -s "$FRS" "$TMP/fr-cap.sh" && perl -c "$TMP/fr.pl" > /dev/null 2>&1 && [ "$(fcap bash "$TMP/fr-cap.sh" "$3")" != "$4" ]; echo $?)"
+}
+fcapm "that takes a short write as whole" 's/if \(\$w\) \{ \$at \+= \$w \}/if (\$w) { \$at = \$k }/' short '0 [1111111111,2]'
+fcapm "that ignores a failed write" 's/elsif \(defined \$w \|\| !\$!\{EINTR\}\) \{ \$stop->\(126\) \}/else { \$at = \$k }/' full '126 2]'
+fcapm "that reads a failed read as the end" 's/\$stop->\(126\) \}\n  last unless/last }\n  last unless/' read '126 '
+
 [ "$fails" -eq 0 ] && echo "all passed" || echo "$fails failed"
 [ "$fails" -eq 0 ]

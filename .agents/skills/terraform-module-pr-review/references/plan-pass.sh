@@ -754,12 +754,46 @@ get_creds() {
   esac
 }
 
+# The lock file read whole, in the form terraform writes it, or refused: the providers it names
+# decide who gets credentials. Comment lines, blank lines and provider blocks of version,
+# constraints and hashes, one item a line. A heredoc, a block comment, a template, an escape, a
+# one-line block, a second block of one provider, a link, anything but a regular file or one over
+# 1 MiB is a hit on line 0.
+LOCK_PL='
+my ($f, $re, $gm) = @ARGV;
+die "kind\n" if -l $f || !-f _;
+open(my $h, "<", $f) or die "open\n"; binmode $h;
+my ($t, $n) = ("");
+do { $n = read($h, $t, 65536, length $t); die "read\n" unless defined $n; die "size\n" if length($t) > 1048576 } while $n;
+close($h) or die "close\n";
+my $s = qr{"[^"\\\$%]*"};
+my ($in, %seen, %attr, @p) = (0);
+for my $l (split /\n/, $t) {
+  $l =~ s/\r\z//;
+  die "byte\n" if $l =~ /[\x00\r]/;
+  next if $l =~ m{\A[ \t]*(?:(?:#|//).*)?\z};
+  die "byte\n" if $l =~ /[^\t\x20-\x7e]/;
+  if ($in == 0) {
+    $l =~ m{\A[ \t]*provider[ \t]+"([A-Za-z0-9._/-]+)"[ \t]*\{[ \t]*\z} && !$seen{$1}++ or die "block\n";
+    push @p, $1; %attr = (); $in = 1;
+  } elsif ($in == 1) {
+    if ($l =~ /\A[ \t]*\}[ \t]*\z/) { $in = 0 }
+    elsif ($l =~ /\A[ \t]*(version|constraints)[ \t]*=[ \t]*$s[ \t]*\z/ && !$attr{$1}++) {}
+    elsif ($l =~ /\A[ \t]*hashes[ \t]*=[ \t]*\[[ \t]*\z/ && !$attr{hashes}++) { $in = 2 }
+    else { die "line\n" }
+  } elsif ($l =~ /\A[ \t]*\][ \t]*\z/) { $in = 1 }
+  else { $l =~ /\A[ \t]*$s[ \t]*,?[ \t]*\z/ or die "line\n" }
+}
+die "open block\n" if $in;
+my $ok = qr{\A(?:$re)\z};
+for (grep { !/$ok/ } @p) {
+  print($gm eq "runner" && $_ eq "registry.terraform.io/kreuzwerker/docker" ? "Xdocker $f:0\n" : "G1 $f:$_\n") or die "write\n";
+}
+close(STDOUT) or die "write\n";
+'
 lock_hits() { # lock file: providers outside the mode's allowlist
-  grep -Eo '^provider "[^"]*"' "$1" 2>/dev/null | sed 's/^provider "//; s/"$//' | grep -Evx "$PROV_RE" |
-    while IFS= read -r p; do
-      if [ "$GMODE" = runner ] && [ "$p" = registry.terraform.io/kreuzwerker/docker ]; then echo "Xdocker $1:0"
-      else echo "G1 $1:$p"; fi
-    done
+  [ -e "$1" ] || [ -L "$1" ] || return 0 # a missing file is the hit of post_init
+  perl -e "$LOCK_PL" "$1" "$PROV_RE" "$GMODE" 2> /dev/null || echo "G1 $1:0"
 }
 committed_locks() { # example directory: providers in lock files the head committed
   for d in $(scope "$1" | grep '^/' | sed 's|/[^/]*$||' | sort -u); do
