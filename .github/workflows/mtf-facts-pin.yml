@@ -1,0 +1,55 @@
+name: mtf-facts-pin
+
+# Keeps the mtf-facts pin current. Each run does one step of
+# .github/scripts/mtf-facts-pin-bump.sh: it opens the bump pull request for a newer verified
+# modulestf/facts release, rebuilds it on current master, or leaves it alone. It never merges:
+# a person does, once CI is green on current master.
+#
+# It uses RELEASE_TOKEN of the release-automation environment, as automated-release.yml
+# does: a pull request GITHUB_TOKEN creates gets no checks. Without the secret the job does
+# nothing.
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mtf-facts-pin
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-automation
+    permissions:
+      contents: read
+    steps:
+      - name: Check the token
+        id: token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::notice::RELEASE_TOKEN is not set; no pin pull request."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.present == 'true'
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: One step of the pin bump
+        if: steps.token.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WRITE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: bash .github/scripts/mtf-facts-pin-bump.sh
