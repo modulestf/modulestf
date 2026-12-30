@@ -8,7 +8,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-. "$SRC/tests/helpers/mutations.sh"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 # The step text of SKILL.md, Step 10 included: references/workflow.md once it moved there.
 STEPS="$REF/workflow.md"; [ -f "$STEPS" ] || STEPS="$SRC/.agents/skills/terraform-module-pr-review/SKILL.md"
@@ -1110,16 +1110,17 @@ t_mention_todo; check "what to do: at-mentions in the section and the Fix block"
 
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
 
-mutate() { # name, perl substitution, case function
+mutate() { # name, perl substitution, case function [, check of the mutant's result]
   # The copies sit as the skill does, with the reviewer's rule registry beside them.
   local d="$TMP/mut-$oc/terraform-module-pr-review/references" rr="$TMP/mut-$oc/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$REF/render-comment.sh" "$REF/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
   cp "$RF" "$rr/"
-  mutate_files "$1" "$2" "$REF" "$d" render-comment.sh render-comment.jq || return
+  mutate_files "$1" "$2" "$REF" "$d" render-comment.sh render-comment.jq ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
   local keep="$RCU" before="$fails"; RCU="$d/render-comment.sh"
   "$3" > /dev/null 2>&1; local s=$?
   RCU="$keep"; fails="$before"
-  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ] && { [ "$#" = 3 ] || "$4"; }; echo $?)"
 }
 t_rule2() { render "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")"; [ "$(rule)" = 2 ]; }
 t_cov_rule() { render "$NONE" "" "" "$TMP/run-cov-none.json"; [ "$(rule)" = 4 ] && grep -qxF -- '  - `examples/a`' "$O/comment.md"; }
@@ -1144,7 +1145,8 @@ mutate "the registry read from every table row" 's/\| if \$h == null then \[\] e
 mutate_hp() { # name, perl substitution on host-pass.sh, incremental.jq and render-comment.jq, case function
   local d="$TMP/muthp-$oc/terraform-module-pr-review/references" keep="$HPA" before="$fails"; mkdir -p "$d"
   cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$REF/host-records.jq" "$d/"
-  mutate_files "$1" "$2" "$REF" "$d" host-pass.sh incremental.jq render-comment.jq || return
+  mutate_files "$1" "$2" "$REF" "$d" host-pass.sh incremental.jq render-comment.jq ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
   HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$keep"; fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
@@ -2592,16 +2594,19 @@ fi
 # the body says the verdict describes a pull request that is no longer open. host-records.jq is
 # the host pass's; a copy that takes not-applicable on every state stands in for it here, so the
 # open case reaches the render.
+NA_RECORDS="$TMP/na-host-records"
+mkdir -p "$NA_RECORDS"
+cp "$REF/host-records.jq" "$NA_RECORDS/"
+mutate_files "host accepts not-applicable on open pull requests" '
+  s/\n[^\n]*\n  and \(\.signals\.mergeability != "not-applicable" or \.state\.state == "closed"\)//;
+  s/\(\.mergeability \| IN\(("pass", "fail", "unknown")\)\)/(.mergeability | IN($1, "not-applicable"))/' \
+  "$REF" "$NA_RECORDS" host-records.jq || { check "self-check: invalid not-applicable host fixture" 1; exit 1; }
 na() { # render args: the script under test, beside a host-records.jq that takes not-applicable
   # on every state: the host pass refuses it on an open pull request, and the render must still
   # read it as unknown there, so the copy drops that guard (or adds the value to an older grammar).
   local keep="$RCU" d="$TMP/na-$oc/terraform-module-pr-review/references" rr="$TMP/na-$oc/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$RF" "$rr/"
-  cp "$(dirname "$RCU")/render-comment.sh" "$(dirname "$RCU")/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
-  mutate_files "host accepts not-applicable on open pull requests" '
-    s/\n[^\n]*\n  and \(\.signals\.mergeability != "not-applicable" or \.state\.state == "closed"\)//;
-    s/\(\.mergeability \| IN\(("pass", "fail", "unknown")\)\)/(.mergeability | IN($1, "not-applicable"))/' \
-    "$REF" "$d" host-records.jq || exit 1
+  cp "$(dirname "$RCU")/render-comment.sh" "$(dirname "$RCU")/render-comment.jq" "$NA_RECORDS/host-records.jq" "$REF/host-pass.sh" "$d/"
   RCU="$d/render-comment.sh"; render "$@"; RCU="$keep"
 }
 CLAMP='Comment only: this verdict describes a pull request that is no longer open.'
@@ -3020,7 +3025,8 @@ mutate "jobless for any conclusion" 's/\n      and all\(\.jobless\[\]; \.conclus
 mutate "jobless beside an open check run" 's/\n      and all\(\.check_runs\[\]; \.status == "completed" and \(\.conclusion \| IN\("success", "neutral", "skipped"\)\)\)//' t_jobless_queued
 mutate "jobless with a pending status" 's/\n      and \(\.statuses == null or \.statuses\.total_count == 0 or \.statuses\.state == "success"\)\)/)/' t_jobless_pending
 mutate "jobless with a failed read" 's/ and \.reads == "ok" and/ and/' t_jobless_reads
-mutate "jobless in COMPACT" 's/\(\$v\.rule \| IN\(4, 7, 8\)\) and \$l\.signals\.checks != "jobless"/($v.rule | IN(4, 7, 8))/' t_jobless_compact
+jobless_renders_compact() { [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && [ "$(rule)" = 7 ]; }
+mutate "jobless in COMPACT" 's/(\(\$v\.rule \| IN\(4, 7, 8\)\)) and \$l\.signals\.checks != "jobless"/$1/' t_jobless_compact jobless_renders_compact
 mutate "missing jobs taken as test evidence" 's/ or \(\(\$checks\.jobless \/\/ \[\]\) != \[\]\) then \./ then ./' t_jobless_ci
 mutate "the jobless rule 7 rationale dropped" 's/\n    elif \$r == 7 and \(any\(\$f\[\]; \.severity == "LOW"\) \| not\) then tx\("rationale-7-jobless"\)//' t_jobless
 mutate "the jobless lead dropped" 's/elif \$rule == 7 and any\(\$items\[\]; \.jobless\) then "todo-lead-7-jobless" //' t_jobless
@@ -3585,7 +3591,8 @@ t_acc_pm() { t_pm_unknown > /dev/null 2>&1 && acc; }
 t_acc_jl() { t_jobless > /dev/null 2>&1 && acc; }
 acc_mutate() { # name, perl substitution on incremental.jq, case function that holds -> caught when it fails
   local d="$TMP/hp-mut-$oc"; mkdir -p "$d"; cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$d/"
-  mutate_files "$1" "$2" "$REF" "$d" incremental.jq || return
+  mutate_files "$1" "$2" "$REF" "$d" incremental.jq ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
   HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$REF/host-pass.sh"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
@@ -3922,8 +3929,13 @@ mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiab
 mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
 mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
 mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
-mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/  or \(\$b != null and \(\$b\.status != "ran"/  or (false and ($b.status != "ran"/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module
-mutate "the plan pass run dropped from the yes class" 's/  and \(\$run\.triage \| not\) and \$run\.plan_ran\n/  and ($run.triage | not)\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan
+module_gap_approves_with_nits() {
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] &&
+    rg -Fq 'Behaviour change at `main.tf:3` (unclassified-change): not verified.' "$O/comment.md"
+}
+no_plan_approves_with_nits() { [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "approve with nits COMMENT" ]; }
+mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/  or \(\$b != null and \(\$b\.status != "ran"/  or (false and (\$b.status != "ran"/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module module_gap_approves_with_nits
+mutate "the plan pass run dropped from the yes class" 's/(  and \(\$run\.triage \| not\)) and \$run\.plan_ran\n/$1\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan no_plan_approves_with_nits
 mutate "an unknown host signal read as yes" 's/\n  and \(any\(\$l\.signals\[\]; \. == "unknown"\) \| not\)//' t_bx_signal
 mutate "an unverified claim read as yes" 's/\n  and all\(\$b\.claims\[\]; \.state != "unverifiable"\)//; s/\n       or any\(\$b\.claims\[\]; \.state == "unverifiable"\)//; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_claim
 mutate "a verification gap finding read as yes" 's/\n  and \(any\(\$l\.findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\) \| not\)//; s/\n  or any\(\$findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\)//' t_bx_cnr

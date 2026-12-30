@@ -9,7 +9,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
-. "$SRC/tests/helpers/mutations.sh"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/depth-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
 [ -z "${KEEP:-}" ] || echo "kept: $TMP" >&2
@@ -346,10 +346,13 @@ guard_refuses "empty" "empty mutant: sample.sh" 's/.*//s' sample.sh
 guard_refuses "invalid Bash" "mutant does not parse: sample.sh" 's/true/if/' sample.sh
 guard_refuses "invalid jq" "mutant does not parse: sample.jq" 's/true//' sample.jq
 guard_refuses "invalid Perl" "mutation command failed" 's/[' sample.sh
+guard_refuses "undeclared Perl variable" "mutation command failed" 's/true/$v/' sample.sh
+guard_refuses "uninitialized Perl sort variable" "mutation command failed" 's/true/true$b/' sample.sh
 
 mutate() { # name, perl substitution, case function
   local d="$TMP/mut-$oc"; oc=$((oc + 1)); mkdir -p "$d"; cp "$REF/depth.sh" "$REF/render-comment.jq" "$REF/facts-resolve.sh" "$d/"
-  mutate_files "$1" "$2" "$REF" "$d" depth.sh render-comment.jq || return
+  mutate_files "$1" "$2" "$REF" "$d" depth.sh render-comment.jq ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
   local keep="$DS" before="$fails"; DS="$d/depth.sh"
   "$3" > /dev/null 2>&1; local s=$?
   DS="$keep"; fails="$before"
