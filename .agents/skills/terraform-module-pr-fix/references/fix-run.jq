@@ -239,6 +239,10 @@ def decide($new):
   + [$new + {replaced: false, revoked: []}];
 # Whether a decision that stands lets an address go: the one question commit, the gate and decisions ask.
 def allowed($x): any(.[]; .remove | index($x) != null);
+# The addresses the user said to keep: the last decision that names one wins.
+def kept: reduce .[] as $d ([]; . - $d.remove + ($d.keep // []) | unique);
+# The permissions that stand, a line each.
+def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | shown))";
 # The rows of $said, every round's dispositions, that speak of the input item: those of its latest round.
 # A row is {round, basis, id, fingerprint, decision, reason, draft, removal}; removal is true for an item a
 # round applied when commit refused that round for a removal nobody decided.
@@ -383,7 +387,7 @@ def docs_selection:
    | {readme: $m, d: $d}] | unique_by(.readme)
   | map((if $x == "" then .readme else .readme[($x | length) + 1:] end) as $e
     | (if $e == "README.md" then "." else $e[0:-10] end) as $dir
-    | {readme, entry: $e, dir: $dir, label: (if ($dir | test("^[ -~]{1,200}$")) then $dir else "an unprintable path" end),
+    | {readme, entry: $e, dir: $dir, label: (if ($dir | test("^[ -~]{1,200}\\z")) then $dir else "an unprintable path" end),
        stale: (if (.d | IN($l[])) then "a .tf in its directory is a symbolic link" else null end)});
 
 # --- Captured state --------------------------------------------------------------------------
