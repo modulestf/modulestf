@@ -995,7 +995,8 @@ def nokey: gsub("\\[(\"([^\"\\\\]|\\\\.)*\"|[0-9]+)\\]"; ""); # a whole quoted o
 # example's HCL, against the base module ($a) and against the head module ($b), compared here and
 # nowhere else, with the provider schema of the head module plan ($s). Per address, index keys
 # kept, the address sets and each change's actions, after, after_unknown, after_sensitive and
-# replace_paths; then the root outputs whole. A value unknown on either side is equal only in an
+# replace_paths; then the data sources each plan read, from its prior state, by their values;
+# then the root outputs whole. A value unknown on either side is equal only in an
 # attribute the schema marks computed that neither plan's configuration sets on that resource,
 # wholly unknown when it is optional (a computed-only attribute never is set), or in a nested block
 # neither configuration writes, wholly unknown: an
@@ -1009,6 +1010,11 @@ PDIFF_JQ='
 def nokey: gsub("\\[(\"([^\"\\\\]|\\\\.)*\"|[0-9]+)\\]"; "");
 def rc: [.resource_changes[] | select(type == "object" and (.address | type == "string"))];
 def part: .change | {actions, after, after_unknown, after_sensitive, replace_paths};
+# The data sources a plan read, which are in its prior state and in no change: address to values.
+def mods: ., (.child_modules[]? | mods);
+def ds: [.prior_state.values.root_module | objects | mods | .resources[]?
+    | select(type == "object" and .mode == "data" and (.address | type) == "string")
+    | {key: .address, value: {values, sensitive_values}}] | from_entries;
 def marker: . == null or . == false or type == "object";
 def has_true: [.. | select(. == true)] != [];
 # The instances of a block type in a value, $m its nesting mode: a list or set block is a list, a
@@ -1094,7 +1100,9 @@ $a[0] as $A | $b[0] as $B
   else ($A | rc | map({key: .address, value: part}) | from_entries) as $x
     | ($B | rc | map({key: .address, value: part}) | from_entries) as $y
     | ($A.output_changes // {}) as $oa | ($B.output_changes // {}) as $ob
+    | ($A | ds) as $da | ($B | ds) as $db
     | ([($x + $y | keys[]) | select($x[.] != $y[.]) | nokey]
+       + [($da + $db | keys[]) | select($da[.] != $db[.]) | nokey]
        + [($oa + $ob | keys[]) | select($oa[.] != $ob[.]) | "output.\(.)"] | unique) as $d
     | {result: (if $d == [] then "equal" else "differs" end), reason: null,
        differs: ($d | map(select(length <= 300 and test("^[A-Za-z0-9_.-]+$"))) | .[:50])}
@@ -1116,11 +1124,29 @@ pd_schema() {
   CAP_BYTES=268435456 CAP_QUIET_ERR=1 run_capped "$(left 120)" "$PLAN/out/$1-schema.json" "${TFENV[@]}" \
     terraform providers schema -json -no-color || : > "$PLAN/out/$1-schema.json"
 }
-# pd_compare <base show> <head module show> <schema>: prints the plan-diff line and, for equal,
+# pd_versions <key>: what the plan of the working directory ran with, into
+# out/<key>-versions.txt: each provider of its lock file with the version selected, and the
+# registry module versions its init resolved (VERSIONS). No file when the lock file is no regular
+# file, names no provider or names one with no version.
+pd_versions() {
+  rm -f "$PLAN/out/$1-versions.txt"
+  [ -f .terraform.lock.hcl ] && [ ! -L .terraform.lock.hcl ] || return 0
+  LC_ALL=C awk '
+    /^provider[ \t]/ { if (open) bad = 1; open = 1; n++; p = $2 }
+    open && $1 == "version" && $2 == "=" && $3 ~ /^"[0-9A-Za-z.+-]+"$/ && NF == 3 { print "provider", p, $3; open = 0 }
+    END { exit (bad || open || n == 0) }' .terraform.lock.hcl > "$PLAN/out/$1-versions.tmp" 2> /dev/null &&
+    printf 'modules %s\n' "$VERSIONS" >> "$PLAN/out/$1-versions.tmp" &&
+    LC_ALL=C sort "$PLAN/out/$1-versions.tmp" > "$PLAN/out/$1-versions.txt"
+  rm -f "$PLAN/out/$1-versions.tmp"
+}
+# pd_compare <base show> <head module show> <schema> <base versions> <head module versions>:
+# prints the plan-diff line and, for equal,
 # sets PDADDR to the head module plan's addresses and local module calls, the merge base
-# example's, as {"addresses": [...], "module_calls": {...}} (ADDR_JQ, names only).
+# example's, as {"addresses": [...], "module_calls": {...}} (ADDR_JQ, names only). Two plans
+# whose provider or registry module versions differ, or cannot be read, are not compared.
 pd_compare() {
   PDADDR=
+  { [ -s "$4" ] && [ -s "$5" ] && cmp -s "$4" "$5"; } || { echo "plan-diff: unknown versions"; return; }
   r="$(jq -n -c --slurpfile a "$1" --slurpfile b "$2" --slurpfile s "$3" "$PDIFF_JQ" 2> /dev/null)" || r='{"result":"unknown","reason":"compare","differs":[]}'
   case "$(printf '%s' "$r" | jq -r .result 2> /dev/null)" in
     equal) PDADDR="$(jq -c --arg h '' --arg e '' "$ADDR_JQ"' | {addresses, module_calls}' "$2" 2> /dev/null)"
@@ -1134,6 +1160,7 @@ pd_compare() {
 # mixed_ready <example>: the head tree with this example directory as at the merge base, in
 # <run-dir>/mixed, a tree of the clone's head with a .git of its own, and its G0 result in g0-mixed.txt.
 mixed_ready() {
+  rmdir "$RUN/mixed" 2> /dev/null # the empty directory diff-init leaves for an unchanged example is no tree
   if [ -d "$RUN/mixed" ]; then
     # its .git made anew: a plan there ran provider code since
     own_tree "$RUN/mixed" && tree_git "$RUN/mixed" read-tree "$HEADSHA" > /dev/null 2>&1 || return 1
@@ -1362,7 +1389,7 @@ pe_plan() { # key: the credentials and the plan, then the kept line and the deni
   # plan has ended, with no credentials (plan-pass.md, Saved plans and addresses). run_capped
   # sets out, so this comes after the kept line.
   if [ -n "$SHOWTO" ]; then
-    case "$CLASS" in planned|planned-no-changes) pe_show "$1" > "$SHOWTO"; [ -z "$DIFFDIRS" ] || pd_schema "$1" ;; esac
+    case "$CLASS" in planned|planned-no-changes) pe_show "$1" > "$SHOWTO"; [ -z "$DIFFDIRS" ] || { pd_schema "$1"; pd_versions "$1"; } ;; esac
     pc_put "$1"
   fi
 }
@@ -1431,7 +1458,7 @@ base_ready() { # the base worktree for a re-run, added once with its G0 saved fi
 pd_side() { # absolute example directory, key, root, saved g0 file: one plan of the plan diff and
   # its show, before the lock file this pass wrote is removed. Status 2: no plan; 1: no show.
   pe_init "$@"; pe_plan "$2"; rc=2
-  case "$CLASS" in planned|planned-no-changes) pd_show "$2" && rc=0 || rc=1; pd_schema "$2" ;; budget) rc=3 ;; esac
+  case "$CLASS" in planned|planned-no-changes) pd_show "$2" && rc=0 || rc=1; pd_schema "$2"; pd_versions "$2" ;; budget) rc=3 ;; esac
   [ -z "$INCD" ] || drop_lock
   return "$rc"
 }
@@ -1454,7 +1481,8 @@ pd_laptop() { # repository-relative example, key, place: the plan diff of an exa
     [ "$rc" = 2 ] && { echo "plan-diff: not-run head-module-plan"; return; }
     [ "$rc" = 0 ] || { echo "plan-diff: not-run show"; return; }
   fi
-  pd_compare "$PLAN/out/$2-base-show.json" "$PLAN/out/$hk-show.json" "$PLAN/out/$hk-schema.json"
+  pd_compare "$PLAN/out/$2-base-show.json" "$PLAN/out/$hk-show.json" "$PLAN/out/$hk-schema.json" \
+    "$PLAN/out/$2-base-versions.txt" "$PLAN/out/$hk-versions.txt"
   [ -z "$PDADDR" ] || printf '%s\n' "$PDADDR" > "$RUN/plan-addresses/plan-diff-$3.json"
 }
 DENIED=; NPLAN=0; NEXC=0; EXN=0; HROOT=$CROOT # plan_example moves CROOT to the base worktree for a re-run
@@ -1548,6 +1576,9 @@ if [ "$PHASE" = diff-init ]; then
       M="$(cd "$RUN/mixed" && pwd -P)"; init_state "$M/$rel_ex" "$key-mixed" "$M" "$RUN/g0-mixed.txt"
     else printf '%s\n' 'plan gate G0 not evaluated' "" "" "" "" > "$PLAN/state/$key-mixed.vars"; fi
   fi
+  # The diff-plan container mounts a tmpfs on the mixed tree, and its volume is read-only by
+  # then: with no directory there it would not start, and the base plan would not run either.
+  mkdir -p "$RUN/mixed"
   exit 0
 fi
 if [ "$PHASE" = diff-plan ]; then
@@ -1573,10 +1604,14 @@ if [ "$PHASE" = diff ]; then
   else echo "plan-diff: not-run head-module-plan"; exit 0; fi
   { cd "$RUN/base/$rel_ex" 2> /dev/null && [ -f "$PLAN/saved/$key-base.tfplan" ]; } || { echo "plan-diff: not-run base-plan"; exit 0; }
   pd_show "$key-base" || { echo "plan-diff: not-run show"; exit 0; }
+  # the versions each side ran with: the lock file its init wrote and the module versions it saved
+  load_state "$key-base" > /dev/null && pd_versions "$key-base"
   { cd "$hd" 2> /dev/null && [ -f "$PLAN/saved/$hk.tfplan" ]; } || { echo "plan-diff: not-run head-module-plan"; exit 0; }
   pd_show "$hk" || { echo "plan-diff: not-run show"; exit 0; }
   pd_schema "$hk"
-  pd_compare "$PLAN/out/$key-base-show.json" "$PLAN/out/$hk-show.json" "$PLAN/out/$hk-schema.json"
+  load_state "$hk" > /dev/null && pd_versions "$hk"
+  pd_compare "$PLAN/out/$key-base-show.json" "$PLAN/out/$hk-show.json" "$PLAN/out/$hk-schema.json" \
+    "$PLAN/out/$key-base-versions.txt" "$PLAN/out/$hk-versions.txt"
   [ -z "$PDADDR" ] || echo "plan-diff-json: $PDADDR"
   exit 0
 fi
