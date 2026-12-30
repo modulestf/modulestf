@@ -49,12 +49,13 @@ DIR="$RUN/clone"
 CROOT="$(cd "$DIR" && pwd -P)"
 shift 2
 
-FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800; RESOLVED=
+FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800; RESOLVED=; UNCONFINED=
 PLANREC=; ADDRS=; HOSTED=; NOPLAN=
 NL='
 '
 while [ $# -gt 0 ]; do
   if [ "$1" = --no-plan ]; then NOPLAN=1; shift; continue; fi
+  if [ "$1" = --unconfined ] && [ "$CMD" = run ]; then UNCONFINED=1; shift; continue; fi
   case "$1" in
     --budget) BUDGET=${2:-} ;;
     --plan) PLANREC=${2:-} ;;
@@ -116,11 +117,16 @@ case "$CMD" in run) W="$RUN/verify" ;; *) W="$RUN/verify-$CMD" ;; esac
 if ! { rm -rf -- "$W" && mkdir -m 700 "$W"; }; then die "cannot create $W"; fi
 PGIDS=""
 VPT="" # terraform's TMPDIR, made below; removed here by its exact path only
+VBT="" # the socket directory of one sandboxed validate, the same
+drop_tmp() { # a directory of this pass under /tmp; a provider can have made files in it immutable on macOS
+  case "$1" in /tmp/vp.??????) chflags -R nouchg "$1" 2> /dev/null; chmod -R u+w "$1" 2> /dev/null; rm -rf -- "$1" ;; esac
+}
 stop_all() { # kill every process group this pass started, then remove the work files
   for g in $(printf '%s\n' "$PGIDS"); do kill -KILL -- "-$g" 2> /dev/null; done
   wait 2> /dev/null
+  [ -z "$VPT" ] || chflags -R nouchg "$W" 2> /dev/null # what a killed sandbox call left immutable, macOS
   rm -rf -- "$W"
-  case "$VPT" in /tmp/vp.??????) rm -rf -- "$VPT" ;; esac
+  drop_tmp "$VPT"; drop_tmp "$VBT"
 }
 trap stop_all EXIT
 trap 'stop_all; exit 130' INT TERM
@@ -405,7 +411,7 @@ print "$_\n" for sort keys %h;
 # hosts file, and 1 when a marker appears in the tree'"'"'s own files, else 0.
 CLASS_PL='
 use strict; use warnings;
-my ($outf, $hostf, $infiles) = @ARGV;
+my ($outf, $hostf, $infiles, $boxed) = @ARGV;
 my $text = do { local $/; open my $fh, "<", $outf or die; <$fh> } // "";
 my @hosts = do { open my $fh, "<", $hostf or die; map { chomp; $_ } grep { /\S/ } <$fh> };
 my @markers = ("failed to instantiate provider", "unrecognized remote plugin message",
@@ -431,6 +437,8 @@ unless ($infiles || @located) {
     }
   }
 }
+# In the sandbox a failure no diagnostic locates in the configuration can be the sandbox'"'"'s own.
+$env = 1 if $boxed && !@located;
 my ($line) = @located ? $located[0]{lines}[0] : grep { /\A\s*Error:/ } split /\n/, $text;
 ($line) = reverse grep { /\S/ } split /\n/, $text unless defined $line;
 $line //= "";
@@ -830,6 +838,8 @@ if [ -n "$ONLY" ]; then
 fi
 perl -e "$HOSTS_PL" "$FILES" > "$W/hosts.txt" || die "--files is not a JSON array of file objects"
 mkdir -p "$RUN/plugin-cache"
+# With every link resolved, as the sandbox names it: init links providers and modules by this path.
+RRUN="$(cd "$RUN" && pwd -P)"
 
 mkdir "$W/home"
 # The provider tree this run's acquisition unpacked (ladder-pass.md, Acquisition), checked against
@@ -858,14 +868,14 @@ KEEPNET="$KEEPNET SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE GIT_SSL_CAINFO GI
 TFENV=(env
   HOME="$W/home" TMPDIR="$VPT" NETRC=/dev/null TF_CLI_CONFIG_FILE=/dev/null
   AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-  TF_PLUGIN_CACHE_DIR="$RUN/plugin-cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
+  TF_PLUGIN_CACHE_DIR="$RRUN/plugin-cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
   TF_IN_AUTOMATION=1 TF_INPUT=0 CHECKPOINT_DISABLE=1 GIT_TERMINAL_PROMPT=0
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=2
   GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
   GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1=)
 # Each terraform run gets its data directory under the work area, never .terraform in the
 # clone, which the later mtf-facts reads of the clone would take in.
-TFD="$W/data/version"
+TFD="$RRUN/verify/data/version"
 T0=$SECONDS
 left() { echo $((BUDGET - (SECONDS - T0))); }
 LIMBUDGET=0
@@ -876,6 +886,40 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
   [ "$tl" -ge 1 ] || tl=1 # alarm 0 would mean no limit at all
   tk=$KEEPNET; [ "$1" != validate ] || tk=$KEEP
   run_capped "$tl" "$W/out.txt" "$td" perl -e "$KEEP_PL" "$tk" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" "$TFBIN" "$@"
+}
+# validate runs the providers the head chose, so it runs in the sandbox of ladder-pass.sh, proven
+# for each example first (verify-pass.md, Sandbox). Sets BOXED to 1 when it ran there, and UNPROVEN
+# to the reason when none could be proven: then nothing ran, or with --unconfined, which only the
+# user's authorization gives, validate ran as the user.
+BOXED=; UNPROVEN=; PROVEN=
+validate() { # tree root, example directory
+  BOXED=1; UNPROVEN=
+  tl=180; bl=$(left); LIMBUDGET=0
+  if [ "$bl" -lt "$tl" ]; then tl=$bl; LIMBUDGET=1; fi
+  [ "$tl" -ge 1 ] || tl=1
+  # The proof and terraform version have their own limits of 60 seconds each inside this one.
+  mkdir -p "$TFD"; rm -f -- "$W/out.txt" "$W/out.txt.cap"
+  # A socket directory of this call alone: the provider may write it, and the next proof uses its own
+  VBT="$(mktemp -d /tmp/vp.XXXXXX)" && chmod 700 "$VBT" || { VBT=; UNPROVEN="sandbox unproven: plugin-socket"; return 1; }
+  run_capped $((tl + 130)) "$W/box.txt" / perl -e "$KEEP_PL" "PATH HOME" bash "$HERE/ladder-pass.sh" validate "$RUN" --tree "$1" \
+    --example "$1/$2" --data "$TFD" --terraform "$TFBIN" --tmp "$VBT" --timeout "$tl" --out "$W/out.txt"
+  vrc=$?; drop_tmp "$VBT"; VBT=
+  if [ -e "$W/box.txt.cap" ]; then : > "$W/out.txt.cap"; return 124; fi
+  case "$vrc" in
+    0 | 1) [ -f "$W/out.txt" ] && { PROVEN=1; return "$vrc"; } ;;
+    124 | 125 | 126) PROVEN=1; : > "$W/out.txt.cap"; return 124 ;;
+    3) # the fixed code for the record, which can become public; the full reason for the host's log
+      UNPROVEN="$(sed -n 1p "$W/out.txt" 2> /dev/null)"
+      echo "verify-pass.sh: $UNPROVEN: $(sed -n 2p "$W/out.txt" 2> /dev/null | tr -c ' -~' ' ')" >&2 ;;
+  esac
+  [ -n "$UNPROVEN" ] || UNPROVEN="sandbox unproven: the sandboxed command ended with status $vrc"
+  # This run has proven the sandbox on this host, so the fault lies in this run, perhaps in what an
+  # earlier example's provider did: no reason to run this one outside.
+  if [ -n "$PROVEN" ]; then UNPROVEN="$UNPROVEN, after a proven sandbox in this run: review again, and do not run it outside the sandbox"; return 1; fi
+  UNPROVEN="$UNPROVEN; the doctor says what to fix"
+  [ -n "$UNCONFINED" ] || return 1
+  BOXED=; UNPROVEN=
+  tf 180 "$1/$2" validate -no-color
 }
 side() { # init validate record line: one JSON object
   jq -cn --argjson init "${1:-null}" --argjson validate "${2:-null}" --arg record "$3" --arg line "$4" \
@@ -890,7 +934,7 @@ marked() { # tree root: true when a marker appears in its own files
 classify() { # output file, tree root: sets CLASS and LINE
   flag=0
   marked "$2" && flag=1
-  perl -e "$CLASS_PL" "$1" "$W/hosts.txt" "$flag" > "$W/class.txt"
+  perl -e "$CLASS_PL" "$1" "$W/hosts.txt" "$flag" "${3:-}" > "$W/class.txt"
   CLASS="$(sed -n 1p "$W/class.txt")"; LINE="$(sed -n 2p "$W/class.txt")"
 }
 limited() { # a command the budget, its time limit or the output cap stopped: the record
@@ -898,7 +942,7 @@ limited() { # a command the budget, its time limit or the output cap stopped: th
 }
 TFN=0
 verify() { # tree root, module root, example directory: sets SIDEJ, then drops an untracked lock file
-  TFN=$((TFN + 1)); TFD="$W/data/$TFN"
+  TFN=$((TFN + 1)); TFD="$RRUN/verify/data/$TFN"
   verify_side "$@"
   # removed only when git answers and does not track it: a git error keeps the file
   vl="$(cd "$1/$3" && git -c core.fsmonitor=false ls-files -- .terraform.lock.hcl 2> /dev/null)" \
@@ -938,11 +982,12 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
     return
   fi
   if [ "$(left)" -le 0 ]; then SIDEJ="$(side 0 "" not-run-budget "")"; return; fi
-  tf 180 "$1/$3" validate -no-color
+  validate "$1" "$3"
   VALID=$?
+  if [ -n "$UNPROVEN" ]; then SIDEJ="$(side 0 "" not-run-environment "$UNPROVEN (verify-pass.md, Sandbox)")"; return; fi
   if [ "$VALID" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side 0 "" "$(limited)" "")"; return; fi
   [ "$VALID" -eq 0 ] && { SIDEJ="$(side 0 0 code-result "")"; return; }
-  classify "$W/out.txt" "$2"
+  classify "$W/out.txt" "$2" "$BOXED"
   if [ "$CLASS" = environment ]; then SIDEJ="$(side 0 "$VALID" not-run-environment "$LINE")"
   else SIDEJ="$(side 0 "$VALID" code-result "$LINE")"; fi
 }

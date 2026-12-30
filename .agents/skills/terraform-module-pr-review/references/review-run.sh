@@ -842,7 +842,7 @@ cmd_verify() {
     [ "${#dirs[@]}" -gt 0 ] || { echo "verify: nothing ended not run: environment"; return 0; }
     rm -f "$RUN/verify-outside.json" "$RUN/verify-merged.json"
     "${vp[@]}" run "$RUN" --files "$RUN/host/files.json" --base "$MB" --out "$RUN/verify-outside.json" \
-      --prefix "$PREFIX" "${dirs[@]}" > "$RUN/state/verify-outside.out" 2>&1 || fail "verify-pass.sh run outside failed"
+      --prefix "$PREFIX" --unconfined "${dirs[@]}" > "$RUN/state/verify-outside.out" 2>&1 || fail "verify-pass.sh run outside failed"
     "${vp[@]}" merge "$RUN" --results "$RUN/verify.json" --outside "$RUN/verify-outside.json" \
       --out "$RUN/verify-merged.json" > /dev/null 2>&1 && mv "$RUN/verify-merged.json" "$RUN/verify.json" ||
       fail "verify-pass.sh merge failed"

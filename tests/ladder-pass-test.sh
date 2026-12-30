@@ -540,13 +540,24 @@ rfs() { perl "$TMP/run.pl" "$TMP" 10 100000 2097152 "$TMP/r.out" 2 sh -c "head -
 check "the file size limit counts 1024-byte blocks" "$([ "$(rfs 2048)" = 0 ] && [ "$(rfs 2049)" != 0 ] && [ "$(wc -c < "$TMP/big" | tr -d ' ')" -le 2048 ]; echo $?)"
 rp 10 1000 perl -MPOSIX -e 'my $p = fork; if ($p) { open my $f, ">", shift; print $f $p; close $f; sleep 1; exit 0 } POSIX::setsid(); sleep 30' "$TMP/ss.pid" > /dev/null
 check "the runner kills a descendant that left the group with setsid" "$(sleep 0.3; ! ps -p "$(cat "$TMP/ss.pid")" > /dev/null 2>&1; echo $?)"
+# A runner killed itself, as an interrupted caller kills it: its anchor ends the group.
+orphan() { # runner program: 0 when its command is gone within 3 seconds of the runner's death
+  rm -f "$TMP/or.pid"
+  perl "$1" "$TMP" 30 1000 2097152 "$TMP/or.txt" 65536 perl -e 'open my $f, ">", shift; print $f $$; close $f; sleep 20' "$TMP/or.pid" & local r=$! n=0 c
+  while [ ! -s "$TMP/or.pid" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+  c="$(cat "$TMP/or.pid")"; kill -KILL "$r"; wait "$r" 2> /dev/null; sleep 3
+  ! ps -p "$c" > /dev/null 2>&1 || { kill -KILL "$c"; return 1; }
+}
+check "a killed runner leaves no command behind" "$(orphan "$TMP/run.pl"; echo $?)"
+perl -pe 's/while \(1\) \{ sleep 1; kill "KILL", 0 if getppid != \$pp \}/sleep 1 for 1 .. 20/' "$TMP/run.pl" > "$TMP/run-anchor.pl"
+check "runner self-check: an anchor that outlives the runner is caught" "$(! cmp -s "$TMP/run.pl" "$TMP/run-anchor.pl" && ! orphan "$TMP/run-anchor.pl" 2> /dev/null; echo $?)"
 # The provider sweep: a process whose executable lies under LADDER_SWEEP dies, however it
 # was started; here a double fork that leaves the tree before any poll can see it.
 mkdir -p "$TMP/sw"
 if [ "$OS" = linux ]; then cp /bin/sleep "$TMP/sw/sleep"
 elif command -v cc > /dev/null 2>&1; then printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$TMP/sw/s.c" && cc -o "$TMP/sw/sleep" "$TMP/sw/s.c" 2> /dev/null; fi
 if [ -x "$TMP/sw/sleep" ]; then
-  rc="$(LADDER_SWEEP="$TMP/sw" rp 10 1000 perl -MPOSIX -e 'fork and exit; POSIX::setsid(); fork and exit; exec $ARGV[0], 30' "$TMP/sw/sleep")"
+  rc="$(LADDER_SWEEP="$TMP/none:$TMP/sw" rp 10 1000 perl -MPOSIX -e 'fork and exit; POSIX::setsid(); fork and exit; exec $ARGV[0], 30' "$TMP/sw/sleep")"
   check "the runner kills a process run from the provider tree that left its tree" "$(sleep 0.3; [ "$rc" = 0 ] && ! ps -A -o comm= | grep -qF "$TMP/sw/sleep"; echo $?)"
 else
   echo "skip the provider sweep check: no C compiler to build a test binary"

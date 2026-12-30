@@ -25,6 +25,7 @@ q() { jq -e "$2" "$1" > /dev/null 2>&1; echo $?; } # results file, jq test
 # The stub keys its behaviour on marker files in the example directory, logs each call, and
 # logs any credential or inherited terraform setting it can see.
 mkdir -p "$TMP/bin" "$TMP/none" "$TMP/planted"
+bash "$SRC/tests/sandbox-stub/make.sh" "$TMP/bin"
 PLANT="$(cd "$(dirname "$0")" && pwd -P)/hostile-git/plant.sh"
 cat > "$TMP/bin/terraform" <<EOF
 #!/bin/sh
@@ -36,16 +37,18 @@ case "\$HOME" in */tfr.??????) echo '{"terraform_version":"1.9.8"}'; exit 0 ;; e
 # every variable name terraform gets, but the ones this shell sets itself
 perl -e 'print join(" ", shift, grep { !/\A(PWD|OLDPWD|SHLVL|_)\z/ } sort keys %ENV), "\n"' "\$1" >> "$TMP/env.log"
 EXPECT_CACHE="\${TF_DATA_DIR%/verify/data/*}/plugin-cache"
-[ "\$TF_PLUGIN_CACHE_DIR" = "\$EXPECT_CACHE" ] || echo "cache \$TF_PLUGIN_CACHE_DIR" >> "$TMP/leak.log"
+# in the sandbox of ladder-pass.sh, whose home is its own scratch, no cache and no netrc are named
+case "\$HOME" in */verify/sandbox.??????/scratch/home) boxed=1 ;; *) boxed= ;; esac
+[ -n "\$boxed" ] || [ "\$TF_PLUGIN_CACHE_DIR" = "\$EXPECT_CACHE" ] || echo "cache \$TF_PLUGIN_CACHE_DIR" >> "$TMP/leak.log"
 [ "\$TF_CLI_CONFIG_FILE" = /dev/null ] || [ "\$TF_CLI_CONFIG_FILE" = "\${EXPECT_CACHE%/plugin-cache}/verify/mirror.tfrc" ] \\
   || echo "cli config \$TF_CLI_CONFIG_FILE" >> "$TMP/leak.log"
 # the acquired provider tree's configuration: logged with its command, and kept for the test
 if [ "\$TF_CLI_CONFIG_FILE" != /dev/null ]; then
   echo "\${PWD##*/} \$1" >> "$TMP/mirror.log"; cp "\$TF_CLI_CONFIG_FILE" "$TMP/mirror.seen"
 fi
-[ "\$NETRC" = /dev/null ] || echo "netrc \$NETRC" >> "$TMP/leak.log"
-[ "\$HOME" = "\${EXPECT_CACHE%/plugin-cache}/verify/home" ] || echo "home \$HOME" >> "$TMP/leak.log"
-h="\$(git config --get credential.helper)"; [ -z "\$h" ] || echo "credential helper \$h" >> "$TMP/leak.log"
+[ -n "\$boxed" ] || [ "\$NETRC" = /dev/null ] || echo "netrc \$NETRC" >> "$TMP/leak.log"
+[ -n "\$boxed" ] || [ "\$HOME" = "\${EXPECT_CACHE%/plugin-cache}/verify/home" ] || echo "home \$HOME" >> "$TMP/leak.log"
+h="\$(git config --get credential.helper)"; [ -n "\$boxed" ] || [ -z "\$h" ] || echo "credential helper \$h" >> "$TMP/leak.log"
 echo "\${TMPDIR:-}" >> "$TMP/tmpdir.log"
 echo "\$PWD \$1 \${TF_DATA_DIR:-none}" >> "$TMP/dd.log"
 case "\$1" in
@@ -85,6 +88,10 @@ validate)
   fi
   if [ -f validate.both ]; then
     printf 'Error: Failed to query available provider packages\n\nGet "https://registry.example.invalid/x": dial tcp: no route\n\nError: Unsupported argument\n\n  on main.tf line 1, in module "b":\n   1: module "b" { bogus = 1 }\n'; exit 1
+  fi
+  if [ -f validate.slow ]; then (sleep 6; : > "$TMP/survivor") & sleep 30; fi
+  if [ -f validate.unlocated ]; then
+    printf 'Error: Required plugins are not installed\n\nThe installed provider plugins are not consistent.\n'; exit 1
   fi
   if [ -f validate.fail ]; then
     printf 'Error: Missing required argument\n\n  on main.tf line 1:\n   1: dial tcp\n'; exit 1
@@ -355,21 +362,22 @@ for sh in bash zsh; do
   SECRETS="AWS_PROFILE AWS_ACCESS_KEY_ID AWS_BEARER_TOKEN_BEDROCK TF_VAR_password TF_TOKEN_app_terraform_io TF_CLI_ARGS TF_CLI_ARGS_init TF_LOG
     GITHUB_TOKEN GH_TOKEN MISE_GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN SSH_AUTH_SOCK GIT_SSH_COMMAND CAP_QUIET_ERR XDG_DATA_HOME MTF_MARKER"
   names() { printf '%s' "$1"; printf '%s\n' $2 | LC_ALL=C sort | while IFS= read -r x; do printf ' %s' "$x"; done; echo; } # bash only: $2 is split
-  envrun() { # script: sets GOT, the names each command saw, one line per distinct command and list
+  BOX="AWS_CONFIG_FILE AWS_EC2_METADATA_DISABLED AWS_SHARED_CREDENTIALS_FILE CHECKPOINT_DISABLE GOMEMLIMIT HOME PATH TF_CLI_CONFIG_FILE
+    TF_DATA_DIR TF_INPUT TF_IN_AUTOMATION TMPDIR"
+  envrun() { # script, more arguments: sets GOT, the names each command saw, one line per distinct command and list
     Re="$(newrun)"; : > "$TMP/env.log"
     # shellcheck disable=SC2046
     env $(for x in $MGR $NETV $SECRETS; do printf '%s=marker ' "$x"; done) PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Re" \
-      --files "$TMP/files.json" --base "$BASE" --out "$Re/v.json" --dir examples/regress > /dev/null 2>&1
+      --files "$TMP/files.json" --base "$BASE" --out "$Re/v.json" --dir examples/regress ${2:-} > /dev/null 2>&1
     GOT="$(LC_ALL=C sort -u "$TMP/env.log")"
   }
-  want="$(names init "$OWN $NETV"; names validate "$OWN"; names version "$OWN $NETV")"
+  want="$({ names init "$OWN $NETV"; names validate "$BOX"; names version "$OWN $NETV"; names version "$BOX"; } | LC_ALL=C sort)"
   envrun "$VP"
   check "$sh: terraform sees exactly the named variables, and validate no proxy or CA setting" "$([ "$GOT" = "$want" ]; echo $?)"
   # The mutations: the block list this pass had, no filter at all, and validate with the network names.
   perl -pe 's/perl -e "\$KEEP_PL" "\$tk" "\$\{TFENV/env -u AWS_PROFILE -u AWS_ACCESS_KEY_ID -u GITHUB_TOKEN -u GH_TOKEN -u SSH_AUTH_SOCK -u GIT_SSH_COMMAND -u TF_CLI_ARGS -u TF_CLI_ARGS_init -u TF_TOKEN_app_terraform_io -u CAP_QUIET_ERR "\${TFENV/' "$VP" > "$TMP/vp-block.sh"
   perl -pe 's/^%ENV = %k; //' "$VP" > "$TMP/vp-nofilter.sh"
-  perl -pe 's/ \[ "\$1" != validate \] \|\| tk=\$KEEP$//' "$VP" > "$TMP/vp-valnet.sh"
-  for m in block nofilter valnet; do
+  for m in block nofilter; do
     envrun "$TMP/vp-$m.sh"
     check "$sh: the mutation vp-$m of the environment is caught" \
       "$( ! cmp -s "$VP" "$TMP/vp-$m.sh" && [ "$(q "$Re/v.json" "$(d regress '.head.init == 0')")" = 0 ] && [ "$GOT" != "$want" ]; echo $?)"
@@ -386,6 +394,43 @@ for sh in bash zsh; do
   perl -pe 's/grep \{ defined \$ENV\{\$_\} \} //' "$VP" > "$TMP/vp-undef.sh"
   got="$(unsetrun "$TMP/vp-undef.sh")"
   check "$sh: the mutation that sets an unset listed variable is caught" "$( ! cmp -s "$VP" "$TMP/vp-undef.sh" && [ -n "$got" ] && [ "$got" != "$(names init "$OWN")" ]; echo $?)"
+  # validate outside the sandbox, by authorization, gets the caller's list without the network names.
+  : > "$TMP/bin/canary.fail"
+  envrun "$VP" --unconfined; wantu="$(names validate "$OWN")"
+  check "$sh: an unconfined validate gets no proxy or CA setting" "$([ "$(printf '%s\n' "$GOT" | grep '^validate ')" = "$wantu" ]; echo $?)"
+  perl -pe 's/ \[ "\$1" != validate \] \|\| tk=\$KEEP$//' "$VP" > "$TMP/vp-valnet.sh"
+  envrun "$TMP/vp-valnet.sh" --unconfined
+  check "$sh: the mutation that hands an unconfined validate the network names is caught" \
+    "$( ! cmp -s "$VP" "$TMP/vp-valnet.sh" && [ "$(printf '%s\n' "$GOT" | grep -c '^validate ')" = 1 ] && [ "$(printf '%s\n' "$GOT" | grep '^validate ')" != "$wantu" ]; echo $?)"
+  # No proven sandbox: validate never starts, and the record says why; only --unconfined runs it.
+  boxrun() { # script, example, more arguments: the record in $Rb/v.json, the validate calls in tf.log
+    Rb="$(newrun)"; : > "$TMP/tf.log"
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir "examples/$2" ${3:-} > /dev/null 2>&1
+  }
+  closed() { [ "$(q "$Rb/v.json" "$(d codeok '.head.record == "not-run-environment" and .head.init == 0 and .head.validate == null and .base == null and (.head.line | startswith("sandbox unproven: canary-failed; "))')")" = 0 ] &&
+    ! grep ' validate ' "$TMP/tf.log" > /dev/null; }
+  boxrun "$VP" codeok; check "$sh: with no proven sandbox validate does not run, and the example is not run: environment" "$(closed; echo $?)"
+  check "$sh: a results file with an unproven sandbox passes check" \
+    "$([ "$(run check "$Rb" --files "$TMP/files.json" --base "$BASE" --head "$HEAD" --results "$Rb/v.json" | grep -c shape)" = 0 ]; echo $?)"
+  boxrun "$VP" codeok --unconfined
+  check "$sh: --unconfined, the user's authorization, runs it without the sandbox" \
+    "$([ "$(q "$Rb/v.json" "$(d codeok '.head.record == "code-result" and .head.validate == 0')")" = 0 ] && grep ' validate ' "$TMP/tf.log" > /dev/null; echo $?)"
+  perl -ne 'print unless /^  \[ -n "\$UNCONFINED" \] \|\| return 1$/' "$VP" > "$TMP/vp-open.sh"
+  boxrun "$TMP/vp-open.sh" codeok; check "$sh: the mutation that runs validate as the user when no sandbox is proven is caught" "$( ! cmp -s "$VP" "$TMP/vp-open.sh" && ! closed; echo $?)"
+  rm -f "$TMP/bin/canary.fail"
+  # In the sandbox, a failure no diagnostic locates can be the sandbox's own: never a code result.
+  boxun() { # script
+    Rb="$(newrun)"; : > "$Rb/clone/examples/codeok/validate.unlocated"
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok > /dev/null 2>&1
+    [ "$(q "$Rb/v.json" "$(d codeok '.head.record == "not-run-environment" and .head.validate == 1 and .head.line == "Error: Required plugins are not installed"')")" = 0 ]; }
+  check "$sh: a validate failure with no location is not run: environment in the sandbox" "$(boxun "$VP"; echo $?)"
+  perl -ne 'print unless /^\$env = 1 if \$boxed/' "$VP" > "$TMP/vp-loc.sh"
+  check "$sh: the mutation without that rule is caught" "$( ! cmp -s "$VP" "$TMP/vp-loc.sh" && ! boxun "$TMP/vp-loc.sh"; echo $?)"
+  # The budget stops a sandboxed validate, and nothing it started stays alive.
+  Rb="$(newrun)"; : > "$Rb/clone/examples/codeok/validate.slow"; rm -f "$TMP/survivor"
+  run run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok --budget 3 > /dev/null
+  sleep 5; check "$sh: a sandboxed validate the budget stops is not-run-budget and leaves no process" \
+    "$([ "$(q "$Rb/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ] && [ ! -e "$TMP/survivor" ]; echo $?)"
   # The terraform binary (tf-resolve.sh). No certain one: nothing starts, the record holds the code
   # alone, and the message with the file's path goes to standard error.
   mkdir -p "$TMP/wrap"; printf '#!/bin/sh\necho started >> "%s"\nexec "%s" "$@"\n' "$TMP/wrap.log" "$TMP/bin/terraform" > "$TMP/wrap/terraform"; chmod +x "$TMP/wrap/terraform"
@@ -429,7 +474,7 @@ for sh in bash zsh; do
   check "$sh: a budget spent on finding terraform is not-run-budget" "$(spent "$VP"; echo $?)"
   # --resolved: the answer of a caller that asked before it cleared the environment.
   printf 'ok\t1.9.8\t%s\n' "$TMP/bin/terraform" > "$TMP/resolved"
-  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
+  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:$TMP/bin:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
   check "$sh: --resolved names the binary, and nothing is resolved again" $?
   # A located error is the configuration's own, whatever network or plugin error stands beside it.
   located() { # script: a located error after an unlocated network error, at init and at validate
@@ -480,7 +525,7 @@ for sh in bash zsh; do
   # file removed, no removal at all, and removal on any git error. Each: mutation, example, PATH
   # head, and the check it must break.
   perl -pe 's/ TF_DATA_DIR="\$TFD"//' "$VP" > "$TMP/vp-dd.sh"
-  perl -pe 's/TFD="\$W\/data\/\$TFN"/TFD="\$W\/data\/1"/' "$VP" > "$TMP/vp-one.sh"
+  perl -pe 's/TFD="\$RRUN\/verify\/data\/\$TFN"/TFD="\$RRUN\/verify\/data\/1"/' "$VP" > "$TMP/vp-one.sh"
   perl -0pe 's/vl="\$\(cd[^\n]*\n\s*&& \[ -z "\$vl" \] && rm/rm/' "$VP" > "$TMP/vp-lock.sh"
   perl -0pe 's/  vl="\$\(cd[^\n]*\n[^\n]*\n//' "$VP" > "$TMP/vp-norm.sh"
   perl -0pe 's/vl="\$\(cd[^\n]*\n\s*&& \[ -z "\$vl" \] && rm/(cd "\$1\/\$3" && git ls-files --error-unmatch .terraform.lock.hcl > \/dev\/null 2>&1) || rm/' "$VP" > "$TMP/vp-err.sh"
@@ -1280,9 +1325,11 @@ $BASE" --out "$R3/x.json")"
   TMPDIR="$LONGT" run run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/v.json" --dir examples/codeok > /dev/null
   check "$sh: a caller TMPDIR of ${#LONGT} characters still validates" \
     "$(q "$R6/v.json" "$(d codeok '.head == {init:0, validate:0, record:"code-result", line:null}')")"
-  check "$sh: terraform saw a TMPDIR of at most 86 characters under /tmp, the same for every command" \
-    "$(sort -u "$TMP/tmpdir.log" | { read -r t && ! read -r _ && case "$t" in /tmp/vp.??????) [ ${#t} -le 86 ] ;; *) false ;; esac; }; echo $?)"
-  check "$sh: the short TMPDIR is gone after the run" "$(t="$(head -n 1 "$TMP/tmpdir.log")"; [ -n "$t" ] && [ ! -e "$t" ]; echo $?)"
+  # One for the pass and one of its own for the sandboxed validate, on Linux the sandbox's own tmpfs
+  sed -e 's|^/private/tmp/|/tmp/|' -e '/^\/ladder-tmp$/d' "$TMP/tmpdir.log" | sort -u > "$TMP/tmpdirs"
+  check "$sh: terraform saw only TMPDIRs of at most 86 characters under /tmp" \
+    "$([ -s "$TMP/tmpdirs" ] && [ "$(wc -l < "$TMP/tmpdirs")" -le 2 ] && ! grep -Evx '/tmp/vp\.[A-Za-z0-9]{6}' "$TMP/tmpdirs" > /dev/null; echo $?)"
+  check "$sh: every short TMPDIR is gone after the run" "$(while read -r t; do [ ! -e "$t" ] || exit 1; done < "$TMP/tmpdirs"; echo $?)"
   : > "$TMP/tmpdir.log"; : > "$R6/clone/examples/codeok/init.slow"
   # perl restores the default INT disposition a background job would otherwise ignore
   TMPDIR="$LONGT" PATH="$TMP/bin:/usr/bin:/bin" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
@@ -1295,10 +1342,13 @@ $BASE" --out "$R3/x.json")"
     "$([ "$ist" = 130 ] && case "$t" in /tmp/vp.??????) [ ! -e "$t" ] ;; *) false ;; esac; echo $?)"
   rm -f "$R6/clone/examples/codeok/init.slow"
   # The negative self-check: a copy that leaves terraform the caller's TMPDIR.
-  perl -0pe 's/ TMPDIR="\$VPT"/ TMPDIR="\$TMPDIR"/' "$VP" > "$TMP/vp-tmp.sh"
+  # macOS only: under bwrap the sandboxed validate has a TMPDIR of the sandbox's own
+  if [ "$(uname -s)" = Darwin ]; then
+  perl -0pe 's/ --tmp "\$VBT"/ --tmp "\$TMPDIR"/' "$VP" > "$TMP/vp-tmp.sh"
   TMPDIR="$LONGT" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$TMP/vp-tmp.sh" run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/m.json" --dir examples/codeok > /dev/null 2>&1
   check "$sh: the mutation that hands terraform the caller TMPDIR is caught" \
     "$( ! cmp -s "$VP" "$TMP/vp-tmp.sh" && [ "$(q "$R6/m.json" "$(d codeok '.head.record == "not-run-environment"')")" = 0 ]; echo $?)"
+  fi
 
   # Plan coverage of the selection.
   cov() { run coverage "$R4" --files "$TMP/files.json" --out "$TMP/cov.json" "$@" > /dev/null; }

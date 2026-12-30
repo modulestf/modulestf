@@ -100,6 +100,11 @@ exit "${PLAN_STUB_RC:-1}"
 EOF
 cat > "$SK/ladder-pass.sh" <<'EOF'
 #!/bin/bash
+# validate, for verify-pass.sh: the terraform stub, confined by nothing
+if [ "$1" = validate ]; then
+  while [ $# -gt 0 ]; do case "$1" in --example) x=$2 ;; --terraform) t=$2 ;; --out) o=$2 ;; esac; shift; done
+  cd "$x" && "$t" validate > "$o" 2>&1; exit $?
+fi
 echo "ladder $*" >> "${STUB_LOG:?}"
 # BASE_SWAP=1: the merge base worktree's modules/ becomes a link to a copy, before classify reads it.
 [ "$1" != acquire ] || [ -z "${BASE_SWAP-}" ] || { mv "$2/base/modules" "$2/base/real-modules" && ln -s real-modules "$2/base/modules"; }
@@ -186,7 +191,7 @@ case "$1" in
       touch "$EV_MARK.waited"; i=0; while [ ! -e "$EV_MARK" ] && [ "$i" -lt 5 ]; do sleep 0.1; i=$((i + 1)); done
       [ ! -e "$EV_MARK" ] || touch "$EV_MARK.seen"
     fi
-    [ ! -f validate.fail ] || { echo "Error: stub failure"; exit 1; } ;;
+    [ ! -f validate.fail ] || { printf 'Error: stub failure\n\n  on main.tf line 1:\n'; exit 1; } ;;
 esac
 EOF
 # mtf-facts: `depth` prints the depth DEPTH_STUB names for the real depth.sh, `affected` a document
@@ -2827,6 +2832,7 @@ mkrepo widget; ghfiles open false APPROVED
 # for a harness sandbox, with several of its sentences shortened to keep SKILL.md under 16384 bytes. The
 # warning at the top of SKILL.md is a block quote, so no sentence here.
 # Updated for Rule 5 naming the environment variables passed in place of the ones removed.
+# Updated for Rule 5 saying that validate runs in a sandbox proven first, or not at all.
 sentences() {
   cat "$@" | awk '/^```/{f=!f; next} f{next} /^#/{next} /^\|/{next} /^>/{next} {print}' |
     perl -pe 's/\]\([^)]*\)/]/g; s/^\s*-\s+//; s/\*\*//g; s/\. (?=[A-Z`\[*(])/.\n/g' |
@@ -2835,7 +2841,7 @@ sentences() {
 sentences "$SKILL/SKILL.md" "$SKILL/references/workflow.md" "$SKILL/references/inputs.md" > "$TMP/sentences"
 [ -z "${REVIEW_RUN_SENTENCES:-}" ] || cp "$TMP/sentences" "$REVIEW_RUN_SENTENCES"
 got="$(git hash-object "$TMP/sentences" | cut -c1-12)"
-want=bfaa6185811b
+want=99217a171bf0
 check "SKILL.md is at most 16384 bytes, the run guide review-run.md at most 10240" \
   "$([ "$(wc -c < "$SKILL/SKILL.md")" -le 16384 ] && [ "$(wc -c < "$SKILL/references/review-run.md")" -le 10240 ]; echo $?)"
 check "the workflow move keeps the sentence multiset ($got)" "$([ "$got" = "$want" ]; echo $?)"
