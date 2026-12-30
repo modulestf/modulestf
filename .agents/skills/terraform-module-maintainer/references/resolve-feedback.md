@@ -125,7 +125,8 @@ review adds, and one that contradicts another item of the set, such as a finding
 resource gone beside a request for an output of it. Each such item is `needs-decision`, its question names what would go,
 and the items about the same thing wait with it. When an item carries `decided`, the person has
 chosen: carry out `decided.choice` and nothing beyond it, and remove only what it names. The decision is `apply` when the choice asks for an
-edit, else `reject` with the choice as evidence.
+edit, else `reject` with the choice as evidence. An item the task lists as `For a person:` edits nothing,
+whatever its `decided` says: it stays `needs-decision`, with the `reason` the task names in its row.
 
 Every decision carries evidence: a `path:line` in the workspace, a provider document and
 version from the MCP tools, or a scope rule with its base fact. `out-of-scope` names the rule

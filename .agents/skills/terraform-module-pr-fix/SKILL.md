@@ -28,6 +28,8 @@ Turn one GitHub pull request into a fix clone, a set of feedback items and a rev
 | AWS profile and review role ARN | Optional, both or neither, for the plan pass of each pr-review run, as [Step 0](references/workflow.md#step-0) says. Without them a change that needs a plan does not end mergeable |
 | Request | Free-form text. Read from it only: an output directory, a module profile id, the AWS profile and review role ARN, and later, in new messages, the confirmations and the items to apply |
 
+`mtf-facts` is required, beside what `terraform-module-pr-review` needs: `prepare` refuses without a usable one ([Declarations](references/write-path.md#declarations)).
+
 ## Mandatory Rules
 
 ### Rule 1: Each Write Has Its Own Confirmation
@@ -77,7 +79,7 @@ This skill owns the review loop: the maintainer gets `Review loop: caller` and m
 | D | Whenever an item waits for the user: `decisions`; show each with its options; wait for the user's own message; `decide`; then the next round |
 | 7, 6, 9 | Per round: `round`; maintainer; `wrappers`; `docs`; `commit`; `verify`; reviewer; `compare` |
 | 10 | `gate` |
-| 11 | Show the gate, with its `outside findings:`, `not-convention:`, `unattributed:`, `decided:`, `not mergeable:`, `already in the pull request:` and `on code the fix did not change; the cause may be the fix:` lines; confirm; `push`; `checks` |
+| 11 | Show the gate, with its `outside findings:`, `not-convention:`, `unattributed:`, `decided:`, `open item:`, `not validated:`, `not mergeable:`, `already in the pull request:` and `on code the fix did not change; the cause may be the fix:` lines; confirm; `push`; `checks` |
 | 12 | Confirm and post the review through pr-review; confirm and `replies`; `cleanup` |
 
 ## Read When
@@ -85,7 +87,7 @@ This skill owns the review loop: the maintainer gets `Review loop: caller` and m
 | File | Read when |
 |---|---|
 | [workflow.md](references/workflow.md) | Every run: the steps and their commands |
-| [write-path.md](references/write-path.md) | A command's decision: the write path, origins, the allowed paths, the wrapper versions and inputs, the removals, the user's decisions, the docs step, the gate, attribution and the loop, the checks, the push |
+| [write-path.md](references/write-path.md) | A command's decision: the write path, origins, the allowed paths, the wrapper versions and inputs, the declarations, the removals, the user's decisions, the docs step, the gate, attribution and the loop, the checks, the push |
 | [terraform-module-pr-review](../terraform-module-pr-review/SKILL.md), [review-run.md](../terraform-module-pr-review/references/review-run.md), [github-io.md](../terraform-module-pr-review/references/github-io.md) | Step 3 and Step 12: the review, its rules and its write |
 | [resolve-feedback.md](../terraform-module-maintainer/references/resolve-feedback.md) | Step 7: what the maintainer does with the round's task |
 | [terraform-module-reviewer](../terraform-module-reviewer/SKILL.md), [findings-schema.md](../terraform-module-reviewer/references/findings-schema.md) | Step 9: the round's review and its findings |
