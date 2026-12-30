@@ -801,7 +801,7 @@ post_init() { # example key, absolute example directory
       } elsif (defined $pd && index("$pd/", "$root/") == 0) { $lim = $root }
       print "G2 $j:$k\n" unless $s =~ m{\A\.\.?/} && defined $lim && index("$r/", "$lim/") == 0 && (!defined $want || $r eq $want);
     }
-  ' "$2" "$CROOT" "$M/modules.json" "$MR" "$GMODE" > "$PLAN/out/$1-modules.txt"
+  ' "$2" "$CROOT" "$M/modules.json" "$MR" "$GMODE" > "$PLAN/out/$1-modules.txt" || echo "G2 $M/modules.json:0"
   grep -v '^dir ' "$PLAN/out/$1-modules.txt"
   sed -n 's/^dir //p' "$PLAN/out/$1-modules.txt" | sort -u | while IFS= read -r d; do
     pkg="$MR/$(printf '%s\n' "${d#"$MR"/}" | cut -d/ -f1)"
@@ -1148,7 +1148,7 @@ pd_versions() {
   CAP_BYTES=1048576 CAP_QUIET_ERR=1 run_capped "$(left 60)" "$PLAN/out/$1-tfversion.json" "${TFENV[@]}" \
     terraform version -json || return 0
   pdv="$(jq -r --arg m "$VERSIONS" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" 2> /dev/null)" && [ -n "$pdv" ] &&
-    printf '%s\n' "$pdv" | LC_ALL=C sort > "$PLAN/out/$1-versions.txt"
+    { printf '%s\n' "$pdv" | LC_ALL=C sort > "$PLAN/out/$1-versions.txt" || rm -f "$PLAN/out/$1-versions.txt"; }
   return 0
 }
 # pd_compare <base show> <head module show> <schema> <base versions> <head module versions>:
@@ -1602,6 +1602,8 @@ if [ "$PHASE" = diff-plan ]; then
     if [ "$CLASS" = ready ]; then cd "$RUN/$side/$rel_ex" || CLASS='plan gate G0 unreadable'; fi
     [ "$CLASS" = ready ] && pe_plan "$key-$side"
     echo "diff plan $side: $CLASS"
+    # only a plan that succeeded is compared: a failed or stopped one can leave a saved plan
+    case "$CLASS" in planned|planned-no-changes) : > "$PLAN/saved/$key-$side.planned" ;; esac
   done
   exit 0
 fi
@@ -1615,11 +1617,12 @@ if [ "$PHASE" = diff ]; then
   if [ -f "$PLAN/state/$key-diff.mixed" ]; then hk=$key-mixed hd=$RUN/mixed/$rel_ex
   elif [ -f "$PLAN/state/$key-diff.unchanged" ]; then hk=$key hd=$HROOT/$rel_ex
   else echo "plan-diff: not-run head-module-plan"; exit 0; fi
-  { cd "$RUN/base/$rel_ex" 2> /dev/null && [ -f "$PLAN/saved/$key-base.tfplan" ]; } || { echo "plan-diff: not-run base-plan"; exit 0; }
+  { cd "$RUN/base/$rel_ex" 2> /dev/null && [ -f "$PLAN/saved/$key-base.planned" ]; } || { echo "plan-diff: not-run base-plan"; exit 0; }
   pd_show "$key-base" || { echo "plan-diff: not-run show"; exit 0; }
   # the versions each side ran with: the lock file its init wrote and the module versions it saved
   load_state "$key-base" > /dev/null && pd_versions "$key-base"
-  { cd "$hd" 2> /dev/null && [ -f "$PLAN/saved/$hk.tfplan" ]; } || { echo "plan-diff: not-run head-module-plan"; exit 0; }
+  # an unchanged example's head plan is the plan phase's, whose class the host reads
+  { cd "$hd" 2> /dev/null && { [ "$hk" = "$key" ] || [ -f "$PLAN/saved/$hk.planned" ]; }; } || { echo "plan-diff: not-run head-module-plan"; exit 0; }
   pd_show "$hk" || { echo "plan-diff: not-run show"; exit 0; }
   pd_schema "$hk"
   load_state "$hk" > /dev/null && pd_versions "$hk"

@@ -1502,6 +1502,7 @@ init) v=6.0.0; [ ! -f "$TMP/pd/lockver-\$w" ] || v="\$(cat "$TMP/pd/lockver-\$w"
   else printf 'provider "registry.terraform.io/hashicorp/aws" {\n}\n' >> .terraform.lock.hcl; fi ;;
 plan) [ -n "\$AWS_ACCESS_KEY_ID" ] || { echo "Error: no valid credential sources"; exit 1; }
   for a; do case "\$a" in -out=*) echo saved > "\${a#-out=}" ;; esac; done
+  [ ! -f "$TMP/pd/planfail-\$w" ] || exit 1
   echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
 version) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "version with credentials" >> "$TMP/pd.log"
   [ ! -f "$TMP/pd/verfail-\$w" ] || exit 1
@@ -1940,6 +1941,8 @@ pdver() { # script, what terraform version -json prints ("fail": it fails), modu
   esac
   printf '%s' "$2" > "$d/sel.json"
   printf '#!/bin/sh\n[ "$1 $2" = "version -json" ] || exit 9\n[ "$(cat %q)" != fail ] || exit 1\ncat %q\nexit %s\n' "$d/sel.json" "$d/sel.json" "${PDVER_FAILS:-0}" > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
+  # a sort that fails part-way through its output
+  [ -z "${PDSORT_FAILS:-}" ] || { printf '#!/bin/sh\nhead -n 1; exit 2\n' > "$d/bin/sort"; chmod +x "$d/bin/sort"; }
   { sed -n "/^PDVER_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_versions() {/,/^}$/p' "$1"
     echo 'set_env() { TFENV=(env); }; left() { echo "$1"; }; run_capped() { local o=$2; shift 2; "$@" > "$o"; }'
     printf 'PLAN=%q; VERSIONS=%q; PATH=%q:$PATH; cd %q && pd_versions k\n' "$d/plan" "$3" "$d/bin" "$d/ex"; } > "$d/run.sh"
@@ -1953,6 +1956,10 @@ for sh in bash zsh; do
   check "$sh: pd_versions: no selection is no versions" "$([ "$(PDVER_SH=$sh pdver "$PP" '{"provider_selections":{}}' "$PDMOD")" = none ]; echo $?)"
 done
 pdsel() { printf '%s' "$PDSEL" | jq -c "$1"; }
+check "pd_versions: a sort that fails part-way is no versions" "$([ "$(PDSORT_FAILS=1 pdver "$PP" "$PDSEL" "$PDMOD")" = none ]; echo $?)"
+perl -0pe 's/ \|\| rm -f "\$PLAN\/out\/\$1-versions\.txt"; \}/; }/' "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that keeps a part-sorted file is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDSORT_FAILS=1 pdver "$TMP/pp-ver.sh" "$PDSEL" "$PDMOD")" != none ]; echo $?)"
 check "pd_versions: a second provider the head selects differs from one alone" \
   "$([ "$(pdver "$PP" "$PDSEL" '')" != "$(pdver "$PP" "$(pdsel 'del(.provider_selections["registry.terraform.io/hashicorp/random"])')" '')" ]; echo $?)"
 check "pd_versions: another provider version differs" \
@@ -2187,6 +2194,20 @@ rm -f "$TMP/pd"/lockver-*
 nocont "$PP" | perl -0pe 's/  load_state "\$key-base" > \/dev\/null && pd_versions "\$key-base"\n//' > "$TMP/pp-runner-m.sh"
 check "runner phases: a copy that reads no versions of the merge base side gives no equal" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+# A plan that fails or stops can leave a saved plan: only one that planned is compared.
+pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; : > "$TMP/pd/planfail-base"
+check "runner phases: a merge base plan that fails after saving is not compared" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: not-run base-plan' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/\$PLAN\/saved\/\$key-base\.planned/\$PLAN\/saved\/\$key-base.tfplan/' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that compares any saved merge base plan is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+rm -f "$TMP/pd"/planfail-*; : > "$TMP/pd/planfail-mixed"
+check "runner phases: a mixed tree plan that fails after saving is not compared" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = 'plan-diff: not-run head-module-plan' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/ \|\| \[ -f "\$PLAN\/saved\/\$hk\.planned" \]; \}/ || [ -f "\$PLAN\/saved\/\$hk.tfplan" ]; }/' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that compares any saved mixed tree plan is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/edited | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+rm -f "$TMP/pd"/planfail-*
 # A diff-init that left no decision is no evidence, and a merge base that is not a full SHA is
 # never handed to git once the base worktree exists.
 pdmark() { # script copy, marker to remove -> the diff phase's output
@@ -2278,6 +2299,18 @@ g2e() { printf ',{"Key":"%s","Source":"%s","Dir":"%s"}' "$1" "$2" "$GM/$3"; }
   g2e eks.ng.data ../../../.. ..
   printf ',{"Key":"eks.ng.ws","Source":"../../../../../clone/modules/y","Dir":"%s"}' "$G/clone/modules/y"
   printf ']}\n'; } > "$GM/modules.json"
+# A modules.json the reader dies on is a G2 hit, never a list with no modules and no versions.
+postinit() { # script copy -> what post_init prints for such a file
+  local d="$TMP/postinit"; rm -rf "$d"; mkdir -p "$d/plan/data/k/modules" "$d/plan/out" "$d/ex"
+  : > "$d/ex/.terraform.lock.hcl"; echo '{"Modules":' > "$d/plan/data/k/modules/modules.json"
+  { sed -n '/^post_init() {/,/^}$/p' "$1"
+    printf 'lock_hits() { :; }; PLAN=%q; CROOT=%q; GMODE=laptop; GATES_PL=; post_init k %q\n' "$d/plan" "$d" "$d/ex"; } > "$d/run.sh"
+  bash "$d/run.sh" 2> /dev/null
+}
+check "G2: a modules.json the reader dies on is refused" "$(postinit "$PP" | grep '^G2 .*/modules/modules\.json:0$' > /dev/null; echo $?)"
+perl -pe 's/ \|\| echo "G2 \$M\/modules\.json:0"$//' "$PP" > "$TMP/mut/g2-reader-status.sh"
+check "mutation g2-reader-status is caught" \
+  "$( ! cmp -s "$PP" "$TMP/mut/g2-reader-status.sh" && [ -z "$(postinit "$TMP/mut/g2-reader-status.sh")" ]; echo $?)"
 g2run() { perl -MJSON::PP -MCwd=realpath -e "$(g2pl "$1")" "$G/clone/examples/ex" "$G/clone" "$GM/modules.json" "$GM" laptop; }
 out="$(g2run "$PP")"
 check "G2: the program is taken from the script" "$([ -n "$(g2pl "$PP")" ]; echo $?)"
