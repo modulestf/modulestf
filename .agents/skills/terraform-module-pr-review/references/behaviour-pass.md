@@ -41,7 +41,7 @@ A not-run behaviour step is an unknown at [verdict.md](verdict.md#behaviour-evid
 behaviour: ran, <n> triggers, <c> over the cap[, inert]
 trigger <id> `<file>` line <line> <category>: <state>[, wrapper <derived|copied>][, complete][, unexercised][, identical][, outstanding <n>, digest <64 hex>]
 inert `<file>`
-claim <claim_id> on <trigger id> at <base|head>, <predicate_type>: <state|discarded>[, only in its scope][, not in <level> case <case>, ...[ and <n> more]]
+claim <claim_id> on <trigger id> at <base|head>, <predicate_type>: <state|discarded>[, <only in its scope|scope> (<input> <state>, ...)][, failed to plan in <level> case <case>, ...][, not in <level> case <case>, ...[ and <n> more]]
 change <trigger id> <level> case <case> <attribute>: <explained[ by <claim ids>]|unexplained>
 ```
 
@@ -88,7 +88,7 @@ This changes the all-inert reading of plan coverage ([verdict.md](verdict.md#the
 
 ## Limits
 
-- A claim with a scope (`cases_where`) that ends `verified` holds for the cases it names and says nothing of the others, so its record line adds `, only in its scope`. When `claims-eval` gives `outside`, the cases out of the scope where the claim does not hold, or a failed plan or a hidden value does not show it, the line names up to four of them and counts the rest. The review reads such a claim as verified for its scope alone: a description that states the behaviour with no such limit is not confirmed by it.
+- A claim with a scope (`cases_where`) that ends `verified` holds for the cases it names and says nothing of the others, so its record line adds `, only in its scope` and the scope, such as `(b empty)`; a claim in another state adds `, scope` and the same. An input whose name holds a character outside letters, digits, `.`, `_`, `*`, `[`, `]` and `-` is `an input`. `failed to plan in` names the cases in the scope whose plan failed, which support nothing: the claim is verified by the others. When `claims-eval` gives `outside`, the cases out of the scope where the claim does not hold, or a failed plan or a hidden value does not show it, the line names them after `not in`. Each list names up to four and counts the rest. The review reads such a claim as verified for its scope alone: a description that states the behaviour with no such limit is not confirmed by it.
 - A trigger the classifier marks `base_absent` or `head_absent` has the expression `null` at that revision: the provider attribute is absent there, and Terraform reads it as null. The ladder evaluates it like any other expression, and a base claim on it is valid. The flags cross to no record line and no run object.
 - A data source argument takes L1 only. A deferral of its read by `depends_on` or by a pending change of a dependency is not modelled, so no claim that a read is not deferred can verify.
 - The claims are the model's reading of the description. A claim the model leaves out is not evaluated and explains no difference. With an `mtf-facts` release after v0.23.4 a claim explains a difference and never verifies a changed expression.

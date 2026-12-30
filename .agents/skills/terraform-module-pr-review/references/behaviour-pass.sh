@@ -86,6 +86,8 @@ def cats: ["wrapper-change", "default-change", "count-for_each-conditional-chang
   "unclassified-change", "non-hcl-dependency"];
 def preds: ["expression-output-unknown", "expression-output-length-known", "expression-output-equals-for-inputs",
   "plan-attribute-unknown", "plan-attribute-unchanged-vs-prior", "plan-action", "input-filtered"];
+# The states the cases_where of a claim can name.
+def scopes: ["wholly_unknown", "unknown_element", "empty", "known", "single", "multiple", "null", "omitted"];
 # A trigger no ladder level can verify, as mtf-facts counts it apart with behaviour.off-ladder-cap: a
 # version floor that selects compat alone or a moved address that selects none, neither merged with
 # another category nor following another trigger. Any other shape counts toward the evidence cap.
@@ -515,7 +517,11 @@ evaluate() {
   # the argument size limit, so it reaches jq on a descriptor, not in argv; so does the plan diff.
   # The files list classify made module-relative; a classify with no --diff has none.
   local fm="$out/files-module.json"; [ -f "$fm" ] || fm=/dev/null
-  jq -n --slurpfile b "$out/behaviour.json" --slurpfile e "$out/eval.raw" --slurpfile fm "$fm" --slurpfile l "$ladder" --argjson c "$cf" --argjson w "$wj" --argjson nv "${nv:-[]}" --slurpfile rq <(printf '%s\n' "${rq:-[\"*\"]}") --slurpfile pd <(printf '%s\n' "${pd:-[]}") --arg pre "$prefix" "$JQ_DEFS"'
+  local sc=false
+  if printf '%s' "$cf" | jq -e 'any(.claims[]; .params | type == "object" and has("cases_where"))' > /dev/null 2>&1; then
+    facts_features; ! facts_has claims-eval.plan-scope || sc=true
+  fi
+  jq -n --argjson sc "$sc" --slurpfile b "$out/behaviour.json" --slurpfile e "$out/eval.raw" --slurpfile fm "$fm" --slurpfile l "$ladder" --argjson c "$cf" --argjson w "$wj" --argjson nv "${nv:-[]}" --slurpfile rq <(printf '%s\n' "${rq:-[\"*\"]}") --slurpfile pd <(printf '%s\n' "${pd:-[]}") --arg pre "$prefix" "$JQ_DEFS"'
     $b[0] as $b | $l[0] as $l | $rq[0] as $rq | $pd[0] as $pd
     # An unverifiable trigger at a wrapper versions.tf the host found equal to its generator output
     # is inert, with no outstanding difference: the wrapper is the module file, as the hook writes it.
@@ -664,14 +670,25 @@ evaluate() {
           + (if (.params | type == "object") and (.params.node | tid) and (.params.revision | IN("base", "head")) and (.predicate_type | IN(preds[]))
              then " on \(.params.node) at \(.params.revision), \(.predicate_type)" else "" end)
           + ": \(kstate(.claim_id))"
-          # A scoped claim is verified for the cases it names alone, so the line says so and names the
-          # first cases the scope leaves out where the claim fails; the reader never sees a bare verified.
-          + (.claim_id as $id | (first($e.claims[] | select(.claim_id == $id)) // {}) as $ec
-             | if $ec.state == "verified" and (.params | type == "object" and has("cases_where")) or ($ec.outside // []) != [] then
-                 (if $ec.state == "verified" then ", only in its scope" else "" end)
-                 + (($ec.outside // []) | if . == [] then "" else
-                      ", not in " + (.[:4] | map(sub("\\|"; " case ")) | join(", ")) + (if length > 4 then " and \(length - 4) more" else "" end) end)
-               else "" end)])}' > "$out/eval.json" || not_run "output refused"
+          # A scoped claim is verified for the cases it names alone, so the line names the scope, the first
+          # cases in it that failed to plan and the first ones out of it where the claim fails; the reader
+          # never sees a bare verified. An input name comes from the code of the head: one outside the pattern,
+          # such as a quoted index, is "an input". claims-eval lists every failed case out of the scope in
+          # outside, so a failed case it does not list is in the scope; only with claims-eval.plan-scope.
+          + (. as $cl | (first($e.claims[] | select(.claim_id == $cl.claim_id)) // {}) as $ec | ($ec.outside // []) as $away
+             | def some($word): if . == [] then "" else ", \($word) " + (.[:4] | map(sub("\\|"; " case ")) | join(", "))
+                 + (if length > 4 then " and \(length - 4) more" else "" end) end;
+             if $ec == {} or (.params | type == "object" and has("cases_where") | not) then "" else
+               (if $ec.state == "verified" then ", only in its scope (" else ", scope (" end)
+               + (.params.cases_where | to_entries | (.[:4] | map((if .key | test("^[A-Za-z_][A-Za-z0-9_.*\\[\\]-]{0,127}$") then .key else "an input" end)
+                   + " " + (if .value | IN(scopes[]) then .value else "in another state" end)) | join(", "))
+                   + (if length > 4 then " and \(length - 4) more" else "" end)) + ")"
+               + (if $sc then [$l.runs[]? | select(.trigger_id == $cl.params.node and .state == "ran" and .control == "valid"
+                       and (.fixture_sha256 // "") != ""
+                       and (.level == (if $cl.predicate_type | startswith("plan-") then "L3" else "L1" end))) | .level as $lv
+                     | .observations[$cl.params.revision][]? | select(.error == true) | .case
+                     | select(type == "string" and test("^[A-Za-z0-9_.:-]{1,64}$")) | "\($lv)|\(.)"] | unique - $away | some("failed to plan in") else "" end)
+               + ($away | some("not in")) end)])}' > "$out/eval.json" || not_run "output refused"
   jq '.run' "$out/eval.json" > "$out/run-behaviour.json"
   jq -r '.record[]' "$out/eval.json" | tee "$out/record.txt"
   rm -f -- "$out/eval.json"
