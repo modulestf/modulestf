@@ -1,3 +1,12 @@
+## [0.22.10](https://github.com/modulestf/modulestf/compare/v0.22.9...v0.22.10) (2026-12-30)
+
+
+### Bug Fixes
+
+* **review:** Run no program from a clone's .git after provider code ([#350](https://github.com/modulestf/modulestf/issues/350)) ([8513181](https://github.com/modulestf/modulestf/commit/8513181e083cec85c0b02560b074c703a229c30f))
+
+
+
 ## [0.22.9](https://github.com/modulestf/modulestf/compare/v0.22.8...v0.22.9) (2026-12-30)
 
 
