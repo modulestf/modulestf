@@ -1,3 +1,12 @@
+## [0.22.11](https://github.com/modulestf/modulestf/compare/v0.22.10...v0.22.11) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pr-review:** State that verification runs provider code as the user ([#362](https://github.com/modulestf/modulestf/issues/362)) ([e97d2c3](https://github.com/modulestf/modulestf/commit/e97d2c3172a39624cbb2c1482fe74b1bd24474fb))
+
+
+
 ## [0.22.10](https://github.com/modulestf/modulestf/compare/v0.22.9...v0.22.10) (2026-12-30)
 
 
