@@ -1,3 +1,17 @@
+# [0.23.0](https://github.com/modulestf/modulestf/compare/v0.22.17...v0.23.0) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pr-review:** Pin mtf-facts v0.24.0 ([#380](https://github.com/modulestf/modulestf/issues/380)) ([44375a1](https://github.com/modulestf/modulestf/commit/44375a109d6cda4745b620da2fc60c88ecc497e3))
+
+
+### Features
+
+* **review:** Ask for the scope of a plan claim and show what it leaves out ([#377](https://github.com/modulestf/modulestf/issues/377)) ([6dacc55](https://github.com/modulestf/modulestf/commit/6dacc55735243ef40f8c4598ad5437b1338fde75)), closes [modulestf/facts#185](https://github.com/modulestf/facts/issues/185)
+
+
+
 ## [0.22.17](https://github.com/modulestf/modulestf/compare/v0.22.16...v0.22.17) (2026-12-30)
 
 
