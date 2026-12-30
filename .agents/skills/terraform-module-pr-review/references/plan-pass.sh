@@ -843,9 +843,10 @@ run_capped() { # seconds, output file, then the command
     if [ "$n" -ge "$((lim * 10))" ]; then kill -KILL -- "-$pid" 2>/dev/null; killed=1; break; fi
     sleep 0.1; n=$((n + 1)) # tenths of a second, so a command that exits at once does not wait a whole second
   done
-  wait "$pid"; rc=$?
+  # a status of its own: a caller keeps what it set in rc across a later run
+  wait "$pid"; capst=$?
   if [ -n "$killed" ] || [ -e "$out.cap" ]; then return 124; fi
-  return "$rc"
+  return "$capst"
 }
 PLAN_T0=$SECONDS
 left() { r=$((${BUDGET:-3600} - (SECONDS - PLAN_T0))); if [ "$r" -lt "$1" ]; then echo "$r"; else echo "$1"; fi; }
@@ -1468,10 +1469,11 @@ base_ready() { # the base worktree for a re-run, added once with its G0 saved fi
 
 pd_side() { # absolute example directory, key, root, saved g0 file: one plan of the plan diff and
   # its show, before the lock file this pass wrote is removed. Status 2: no plan; 1: no show.
-  pe_init "$@"; pe_plan "$2"; rc=2
-  case "$CLASS" in planned|planned-no-changes) pd_show "$2" && rc=0 || rc=1; pd_schema "$2"; pd_versions "$2" ;; budget) rc=3 ;; esac
+  pe_init "$@"; pe_plan "$2"; pds=2
+  # the schema and the versions are read by runs of their own, which must not replace the show's status
+  case "$CLASS" in planned|planned-no-changes) pd_show "$2" && pds=0 || pds=1; pd_schema "$2"; pd_versions "$2" ;; budget) pds=3 ;; esac
   [ -z "$INCD" ] || drop_lock
-  return "$rc"
+  return "$pds"
 }
 pd_laptop() { # repository-relative example, key, place: the plan diff of an example whose head planned
   printf '%s\n' "$BASESHA" | grep -Eqx '[0-9a-f]{40}' && base_ready || { echo "plan-diff: not-run no-base"; return; }

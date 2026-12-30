@@ -1504,12 +1504,16 @@ plan) [ -n "\$AWS_ACCESS_KEY_ID" ] || { echo "Error: no valid credential sources
   for a; do case "\$a" in -out=*) echo saved > "\${a#-out=}" ;; esac; done
   echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
 version) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "version with credentials" >> "$TMP/pd.log"
+  [ ! -f "$TMP/pd/verfail-\$w" ] || exit 1
   v="\$(sed -n 's/^  version = "\\(.*\\)"\$/\\1/p' .terraform.lock.hcl 2> /dev/null | head -n 1)"
   if [ -n "\$v" ]; then printf '{"provider_selections":{"registry.terraform.io/hashicorp/aws":"%s"}}\n' "\$v"; else echo '{"provider_selections":{}}'; fi ;;
 providers) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "schema with credentials" >> "$TMP/pd.log"
   cat "$TMP/pd/schema.json" ;;
 show) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "show with credentials" >> "$TMP/pd.log"
-  if [ -f "$TMP/pd/\$w-\${PWD##*/}.json" ]; then cat "$TMP/pd/\$w-\${PWD##*/}.json"; else cat "$TMP/pd/\$w.json"; fi ;;
+  if [ -f "$TMP/pd/\$w-\${PWD##*/}.json" ]; then cat "$TMP/pd/\$w-\${PWD##*/}.json"; else cat "$TMP/pd/\$w.json"; fi
+  # a show that fails after its output, and one whose output passes the 16 MiB cap
+  [ ! -f "$TMP/pd/showfail-\$w" ] || exit 1
+  [ ! -f "$TMP/pd/showbig-\$w" ] || head -c 17000000 /dev/zero | tr '\\0' ' ' ;;
 esac
 exit 0
 PDEOF
@@ -1597,7 +1601,7 @@ for sh in bash zsh; do
     "$([ $? = 0 ] && [ "$(blk "$pout" examples\\/edited)" = 'plan-diff: equal' ]; echo $?)"
   # The mutation without pd_side's drop_lock: the base and mixed plans leave their lock files.
   rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
-  perl -0pe 's/(budget\) rc=3 ;; esac\n)  \[ -z "\$INCD" \] \|\| drop_lock\n/$1/' "$PP" > "$TMP/ppd/plan-pass.sh"
+  perl -0pe 's/(budget\) pds=3 ;; esac\n)  \[ -z "\$INCD" \] \|\| drop_lock\n/$1/' "$PP" > "$TMP/ppd/plan-pass.sh"
   o="$(pdrun "$sh" "$TMP/ppd/plan-pass.sh" --base "$PDBASE" --diff-dir . examples/same examples/edited)"
   check "$sh: plan diff: the mutation without the lock file removal after a plan diff side is caught" \
     "$( ! cmp -s "$PP" "$TMP/ppd/plan-pass.sh" && [ "$(blk "$o" examples\\/same)" = 'plan-diff: equal' ] && ! pd_clean "$(cat "$TMP/pd-last")"; echo $?)"
@@ -1644,6 +1648,26 @@ for sh in bash zsh; do
   out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
   check "$sh: plan diff: lock files that name no version are unknown versions" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ]; echo $?)"
   rm -f "$TMP/pd"/lockver-*
+  # The show of a side decides whether it is compared, whatever the schema and version reads
+  # after it end with: a show that fails or passes its cap is not-run show, never a result.
+  rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
+  perl -0pe 's/capst=\$\?/rc=\$?/; s/return "\$capst"/return "\$rc"/; s/pds=/rc=/g; s/return "\$pds"/return "\$rc"/' "$PP" > "$TMP/ppd/plan-pass.sh"
+  for f in showfail-base showbig-base showfail-mixed; do
+    case "$f" in *-mixed) e=edited ;; *) e=same ;; esac
+    pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; rm -f "$TMP/pd"/showfail-* "$TMP/pd"/showbig-* "$TMP/pd"/verfail-*; : > "$TMP/pd/$f"
+    out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . "examples/$e")"
+    check "$sh: plan diff: $f, then a schema and a version read that succeed, is not-run show" "$([ "$(blk "$out" "examples\\/$e")" = 'plan-diff: not-run show' ]; echo $?)"
+    check "$sh: plan diff: $f keeps no addresses" "$(test ! -e "$(cat "$TMP/pd-last")/plan-addresses/plan-diff-1.json"; echo $?)"
+    o="$(pdrun "$sh" "$TMP/ppd/plan-pass.sh" --base "$PDBASE" --diff-dir . "examples/$e")"
+    check "$sh: plan diff: $f: the mutation that shares the status with later runs is caught" \
+      "$( ! cmp -s "$PP" "$TMP/ppd/plan-pass.sh" && [ "$(blk "$o" "examples\\/$e")" != 'plan-diff: not-run show' ]; echo $?)"
+  done
+  for f in verfail-base verfail-head; do
+    pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; rm -f "$TMP/pd"/showfail-* "$TMP/pd"/showbig-* "$TMP/pd"/verfail-*; : > "$TMP/pd/$f"
+    out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
+    check "$sh: plan diff: $f, a version read that fails, is unknown versions" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+  done
+  rm -rf "$TMP/ppd"; rm -f "$TMP/pd"/showfail-* "$TMP/pd"/showbig-* "$TMP/pd"/verfail-*
 done
 # Mutations of the comparison and the frozen caller, each caught by the laptop pass under bash
 pdmut() { # name, perl substitution, base after, mixed after, head after, example, line it must not print
@@ -1911,7 +1935,7 @@ PDMOD='vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0;'
 pdver() { # script, what terraform version -json prints ("fail": it fails), module versions -> the versions file, or "none"
   local d="$TMP/pdver"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/ex" "$d/bin"
   case "${PDVER_LOCK:-file}" in
-    file) echo '# lock' > "$d/ex/.terraform.lock.hcl" ;;
+    file) printf '%b' "${PDVER_TEXT:-# lock\\n}" > "$d/ex/.terraform.lock.hcl" ;;
     link) echo '# lock' > "$d/real.hcl"; ln -s ../real.hcl "$d/ex/.terraform.lock.hcl" ;;
   esac
   printf '%s' "$2" > "$d/sel.json"
@@ -1972,8 +1996,21 @@ PDVER_FAILS=1 pdvnone "a terraform that prints selections and fails" "$PDSEL" ''
 perl -0pe 's/    terraform version -json \|\| return 0\n/    terraform version -json\n/' "$PP" > "$TMP/pp-ver.sh"
 check "pd_versions: the mutation that takes a terraform that fails is caught" \
   "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_FAILS=1 pdver "$TMP/pp-ver.sh" "$PDSEL" '')" != none ]; echo $?)"
-# The lock file is read by terraform itself, so its own grammar decides: a provider block that is
-# indented is a selection like any other. With no terraform installed this case is skipped.
+# The reader takes what terraform reports and reads no line of the lock file itself: with a lock
+# file whose second provider block is indented, and a stubbed terraform that reports both, both
+# are selections, and a copy that parses the lock file by line start keeps one.
+PDLOCK='provider "registry.terraform.io/hashicorp/null" {\n  version = "3.3.2"\n  hashes = [\n    "h1:a",\n  ]\n}\n'
+PDIND='\n  provider "registry.terraform.io/hashicorp/random" {\n    version = "3.9.1"\n    hashes = [\n      "h1:b",\n    ]\n  }\n'
+PDSEL2='{"provider_selections":{"registry.terraform.io/hashicorp/null":"3.3.2","registry.terraform.io/hashicorp/random":"3.9.1"}}'
+PDLINE='s/terraform version -json \|\| return 0\n/sh -c \x27printf "{\\"provider_selections\\":{"; awk "\/^provider \/ {p=\\\$2} \/^  version \/ {printf \\"%s%s:%s\\", s, p, \\\$3; s=\\",\\"}" .terraform.lock.hcl; echo "}}"\x27 || return 0\n/'
+check "pd_versions: the selections are terraform's, not a reading of the lock file's lines" \
+  "$([ "$(PDVER_TEXT="$PDLOCK$PDIND" pdver "$PP" "$PDSEL2" '')" = "$(printf 'provider registry.terraform.io/hashicorp/null 3.3.2\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
+perl -0pe "$PDLINE" "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that parses the lock file by line start is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_TEXT="$PDLOCK$PDIND" pdver "$TMP/pp-ver.sh" "$PDSEL2" '')" = 'provider registry.terraform.io/hashicorp/null 3.3.2' ]; echo $?)"
+# That terraform itself reads an indented provider block as a selection needs the real terraform:
+# these cases run where one is installed and are skipped elsewhere, the Test workflow included,
+# which installs none. The stubbed cases above hold the rule there.
 if command -v terraform > /dev/null 2>&1 && CHECKPOINT_DISABLE=1 terraform version -json 2> /dev/null | jq -e '.provider_selections | type == "object"' > /dev/null 2>&1; then
   pdreal() { # script, lock file content -> the versions file, or "none"
     local d="$TMP/pdreal"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/ex"; printf '%b' "$2" > "$d/ex/.terraform.lock.hcl"
@@ -1983,18 +2020,16 @@ if command -v terraform > /dev/null 2>&1 && CHECKPOINT_DISABLE=1 terraform versi
     bash "$d/run.sh" 2> /dev/null
     if [ -e "$d/plan/out/k-versions.txt" ]; then cat "$d/plan/out/k-versions.txt"; else echo none; fi
   }
-  PDLOCK='provider "registry.terraform.io/hashicorp/null" {\n  version = "3.3.2"\n  hashes = [\n    "h1:a",\n  ]\n}\n'
-  PDIND='\n  provider "registry.terraform.io/hashicorp/random" {\n    version = "3.9.1"\n    hashes = [\n      "h1:b",\n    ]\n  }\n'
   check "pd_versions, real terraform: an indented provider block is a selection" \
     "$([ "$(pdreal "$PP" "$PDLOCK$PDIND")" = "$(printf 'provider registry.terraform.io/hashicorp/null 3.3.2\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
   check "pd_versions, real terraform: and differs from the lock file without it" "$([ "$(pdreal "$PP" "$PDLOCK$PDIND")" != "$(pdreal "$PP" "$PDLOCK")" ]; echo $?)"
   check "pd_versions, real terraform: a lock file terraform cannot read is no versions" "$([ "$(pdreal "$PP" 'provider "x" {\n')" = none ]; echo $?)"
   check "pd_versions, real terraform: a provider with no version is no versions" "$([ "$(pdreal "$PP" 'provider "registry.terraform.io/hashicorp/null" {\n}\n')" = none ]; echo $?)"
   # a copy that reads only blocks at the start of a line, as a line parser does, misses the block
-  perl -0pe 's/terraform version -json \|\| return 0\n/sh -c \x27printf "{\\"provider_selections\\":{"; awk "\/^provider \/ {p=\\\$2} \/^  version \/ {printf \\"%s%s:%s\\", s, p, \\\$3; s=\\",\\"}" .terraform.lock.hcl; echo "}}"\x27 || return 0\n/' "$PP" > "$TMP/pp-ver.sh"
+  perl -0pe "$PDLINE" "$PP" > "$TMP/pp-ver.sh"
   check "pd_versions, real terraform: the mutation that parses the lock file by line start is caught" \
     "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK$PDIND")" = "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK")" ] && [ "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK")" != none ]; echo $?)"
-else echo "skip pd_versions, real terraform: no terraform that reports provider selections"; fi
+else echo "skip pd_versions, real terraform: no terraform that reports provider selections (the stubbed cases hold the rule)"; fi
 
 pdjmut() { # name, perl substitution, case jq update, schema file or "", the result the real comparison gives
   local m; m="$(printf '%s\n' "$PDJ" | perl -0pe "$2")"
