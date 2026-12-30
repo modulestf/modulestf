@@ -516,13 +516,14 @@ findings_at() { # round: its findings, repository-relative; from round 1 on, the
 
 decisions() { if [ -f "$RUN/decisions.json" ]; then cat "$RUN/decisions.json"; else echo '[]'; fi; }
 said() { # every round's dispositions as rows (rows_of in fix-run.jq), a refused round's among them, as JSON
-  local k basis=0 rem
+  local k basis=0 rem dn
   : > "$RUN/said.tmp"
   for k in 1 2 3; do
     if [ -f "$RUN/rounds/$k/dispositions.json" ] && [ -f "$RUN/rounds/$k/items.json" ]; then
       rem=false; ! round_counts "$k" && [ -n "$(refused_removals "$k")" ] && rem=true
-      J -c --argjson k "$k" --argjson b "$basis" --argjson rem "$rem" --slurpfile it "$RUN/rounds/$k/items.json" 'include "fix-run";
-        ($it[0] | marks) as $its | [.[] | objects | . as $r | $its[] | select(.id == $r.item) | {round: $k, basis: $b, id, lineage, fkey, unique, alone, decision: $r.decision, reason: ($r.reason // null),
+      dn=false; ! round_done "$k" || dn=true
+      J -c --argjson k "$k" --argjson b "$basis" --argjson rem "$rem" --argjson dn "$dn" --slurpfile it "$RUN/rounds/$k/items.json" 'include "fix-run";
+        ($it[0] | marks) as $its | [.[] | objects | . as $r | $its[] | select(.id == $r.item) | {round: $k, done: $dn, basis: $b, id, lineage, fkey, unique, alone, decision: $r.decision, reason: ($r.reason // null),
           question: ($r.question // null), removal: ($rem and ($r.decision == "apply"))}]' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
     fi
     ! round_counts "$k" || basis=$k
@@ -539,7 +540,7 @@ round_items() { # reviewed round: the items of the round after it: its findings,
     [($f[0][] | {id, source: "finding", origin: ($s[0] | own_role),
         file, line, text: (.summary + "\nFix: " + .suggested_fix), apply: true, fingerprint: (fp("") | tojson)}),
      ($fr[0][] | select(.source != "finding" and (.id | IN($closed[]) | not))
-       | {id, source, origin: .role, file, line, text, apply: .eligible, written_for, fingerprint: null})] | with_removes($added[0] // []; $dc) | with_decisions($dc; $at) | with_state($said[0]; $at)'
+       | {id, source, origin: .role, file, line, text, apply: .eligible, written_for, fingerprint: null})] | with_removes($added[0] // []; $dc) | with_decisions($dc | spent($said[0]); $at) | with_state($said[0]; $at)'
   local rc=$?; rm -f "$RUN/ri-f.tmp" "$RUN/ri-e.tmp" "$RUN/ri-s.tmp"; return "$rc"
 }
 refused_removals() { # [round]: the addresses a commit was refused for that no decision allows yet
@@ -563,7 +564,7 @@ mark_carried() { # reviewed round; items on stdin: carried is true for one whose
   cat > "$RUN/mc.tmp"
   if jq -e 'any(.[]; .decided)' "$RUN/mc.tmp" > /dev/null; then tree_holds || true; else echo '[]' | tee "$RUN/ds.tmp" "$RUN/done.tmp" > "$RUN/gone.tmp"; fi
   J -c --argjson dc "$(decisions)" --argjson at "$1" --slurpfile said "$RUN/ds.tmp" --slurpfile done "$RUN/done.tmp" --slurpfile gone "$RUN/gone.tmp" 'include "fix-run";
-    . as $it | map(.id as $id | .carried = (.decided != null and ($dc | carried_out($it | asked($id; $at); $said[0]; $done[0]; $gone[0]))))' "$RUN/mc.tmp"
+    . as $it | map(.id as $id | .carried = (.decided != null and ($dc | spent($said[0]) | carried_out($it | asked($id; $at); $said[0]; $done[0]; $gone[0]))))' "$RUN/mc.tmp"
   local rc=$?; rm -f "$RUN/mc.tmp" "$RUN/ds.tmp" "$RUN/done.tmp" "$RUN/gone.tmp"; return "$rc"
 }
 rounds_started() { local k n=0; for k in 1 2 3; do [ ! -d "$RUN/rounds/$k" ] || n=$k; done; echo "$n"; }
@@ -624,16 +625,16 @@ cmd_decide() {
   last="$(last_reviewed)"
   round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
   # The user may name the id an earlier round showed: the same finding, found by the rule that carries a decision.
-  x="$({ said; decisions | J 'include "fix-run"; map(as_item)'; findings_at 0 | J 'include "fix-run"; map({id, fingerprint: (fp("") | tojson)}) | marks'; } |
+  tree_holds || fail "$FACTS_NO"
+  x="$({ findings_at 0 | J 'include "fix-run"; map({id, fingerprint: (fp("") | tojson)}) | marks'; cat "$RUN/ds.tmp"; decisions | J --slurpfile said "$RUN/ds.tmp" 'include "fix-run"; spent($said[0]) | map(reach)'; } |
     J -r -s --slurpfile it "$RUN/di.tmp" --arg id "$id" 'include "fix-run"; ($it[0] | marks) as $its | if any($its[]; .id == $id) then empty else (add | [.[] | select(.id == $id)] | last // empty) as $r | [$its[] | select(kin(.; $r)) | .id] | first // empty end')"
   if [ -n "$x" ]; then echo "note: $id is $x since round $last"; id="$x"; fi
   J -n -c --slurpfile it "$RUN/di.tmp" --arg id "$id" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" 'include "fix-run";
     ($it[0] | asked($id; $b)) + {rounds: $n, choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki}' \
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/new.tmp" || fail "the decision cannot be read"
   # What the tree already holds is not taken back in this run (write-path.md, Decisions).
-  tree_holds || fail "$FACTS_NO"
   if decisions | J -e --slurpfile new "$RUN/new.tmp" --slurpfile said "$RUN/ds.tmp" --slurpfile done "$RUN/done.tmp" --slurpfile gone "$RUN/gone.tmp" \
-    'include "fix-run"; carried_out($new[0]; $said[0]; $done[0]; $gone[0])' > /dev/null; then
+    'include "fix-run"; spent($said[0]) | carried_out($new[0]; $said[0]; $done[0]; $gone[0])' > /dev/null; then
     fail "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"
   fi
   jq -e '.open' "$RUN/new.tmp" > /dev/null || fail "no open item $id, so nothing is recorded: for another answer on an item this run has closed, do not push, start a new run and give the answer there"
@@ -644,7 +645,7 @@ cmd_decide() {
     for x in ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"}; do jq -e --arg x "$x" 'index($x) != null' "$RUN/added.tmp" > /dev/null || fail "$x is not an address the pull request adds"; done
     rm -f "$RUN/added.tmp"
   fi
-  decisions | J --slurpfile new "$RUN/new.tmp" 'include "fix-run"; decide($new[0] | del(.open))' > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
+  decisions | J --slurpfile new "$RUN/new.tmp" --slurpfile said "$RUN/ds.tmp" 'include "fix-run"; spent($said[0]) | decide($new[0] | del(.open))' > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
   trust_record
   echo "decided: $id: $ch"
   permissions
@@ -1641,6 +1642,8 @@ span_same() {
   ' "$@"
 }
 
+# The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
+NEW_LABEL="new or rated higher, and the fix may be the cause"
 cmd_compare() {
   local f=""
   [ "${3-}" = --findings ] && f="${4-}" || die "compare needs --round <n> --findings <file>"
@@ -1706,8 +1709,8 @@ cmd_compare() {
   fi
   jq '{round, head, tree}' "$RD/review.json" > "$RUN/reviewed.json"
   trust_record
-  J -r --argjson pv "$(proven "$ROUND")" --arg rj "$RD/review.json" 'include "fix-run"; .attributable as $all | "round \(.round): verdict \(.verdict), \(.open | length) open, \(.introduced | length) introduced",
-    (.introduced[0:20][] | "  introduced: \(.[0]) \(.[1] | shown) \(.[2] | shown) \(.[3])"),
+  J -r --argjson pv "$(proven "$ROUND")" --arg rj "$RD/review.json" 'include "fix-run"; .attributable as $all | "round \(.round): verdict \(.verdict), \(.open | length) open, \(.introduced | length) new or rated higher",
+    (.introduced[0:20][] | "  '"$NEW_LABEL"': \(.[0]) \(.[1] | shown) \(.[2] | shown) \(.[3])"),
     (.unattributed[0:10][] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)"),
     (.unattributed | select(length > 10) | "unattributed: \(length - 10) more in \($rj)"),
     (.late[0:10] | held_lines($pv; $all)),
@@ -1803,7 +1806,7 @@ gate_check() {
     $v[0].attributable as $now | [$pin[0][] | fp("") | tojson] as $a | [$now[] | fp("") | tojson] as $b |
     (if (msub($a; $b) | length) == 0 and ([$d[] | select(.decision == "apply" and (.item | test("^[TCV]-")))] | length) == 0
      then "no item is resolved" else empty end),
-    (introduced_late($a | map(fromjson); $lb; $b | map(fromjson); [$v[0].late[]? | fp("")])[] | "introduced: \(.[0]) \(.[1] | shown) \(.[3])")'
+    (introduced_late($a | map(fromjson); $lb; $b | map(fromjson); [$v[0].late[]? | fp("")])[] | "'"$NEW_LABEL"': \(.[0]) \(.[1] | shown) \(.[3])")'
 }
 
 # Each decision with what became of it: the latest disposition of a counted round after it. A choice no
@@ -1819,13 +1822,13 @@ decided_lines() {
        elif .decision != "apply" and ($x | held($s[0]; $done[0]; $gone[0])) then "  carried out" + (if . == null then "" else "; round \(.round): \(.decision)" end)
        elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
        else "  round \(.round): \(.decision)" end),
-      ($x.remove[] | "  may remove, as decided: \(shown)"), ($x.revoked[] | "  no longer lets go, by a later decision: \(shown)")'
+      ($x.remove[] | "  may remove, as decided: \(shown)"), ($x.revoked[] | "  no longer lets go, by a later decision: \(shown)"), ($x.unkept[]? | "  no longer keeps, by a later decision: \(shown)")'
 }
 
 # --- The reply drafts (write-path.md, Reply Drafts) ------------------------------------------------
 
-# What the drafts were written on: the reviewed tree, the answers of the counted rounds, the decisions and the apply list.
-drafts_key() { { jq -r '.tree' "$RUN/reviewed.json"; counted_table dispositions.json; decisions; cat "$RUN/apply.txt"; } | shasum -a 256 | cut -d' ' -f1; }
+# What the drafts were written on: the reviewed tree, the answers of every round, the decisions and the apply list.
+drafts_key() { { jq -r '.tree' "$RUN/reviewed.json"; counted_table dispositions.json; said; decisions; cat "$RUN/apply.txt"; } | shasum -a 256 | cut -d' ' -f1; }
 cmd_drafts() {
   [ -f "$RUN/reviewed.json" ] || fail "no round was reviewed, so there is nothing to answer with"
   local why d="$RUN/drafts" last n k ws="$RUN/clone${PREFIX:+/$PREFIX}"; last="$(last_reviewed)"
@@ -1863,6 +1866,7 @@ offer_drafts() { # the drafts into $OUT/replies.json, only those written on this
   local d="$RUN/drafts" want
   want="$(J -c --argjson t "$(counted_table dispositions.json)" 'include "fix-run"; to_answer($t) | map(.id)' "$RUN/items.json")" || fail "the comment items cannot be read"
   [ "$want" != '[]' ] || return 0
+  [ -f "$d/key" ] || [ "$(jq -r '.path' "$RUN/path.json")" = A ] || { echo "reply drafts: none written: nothing is pushed on path B, so there is no fix to answer with"; return 0; }
   if [ ! -f "$d/key" ]; then echo "reply drafts: none written: drafts $RUN, then this gate again"; return 0; fi
   if [ "$(cat "$d/key")" != "$(drafts_key)" ]; then echo "reply drafts: not offered, the run changed after they were written: drafts $RUN, then this gate again"; return 0; fi
   if [ ! -f "$d/replies.json" ] || [ -L "$d/replies.json" ]; then echo "reply drafts: none written: the task is $d/task.md"; return 0; fi
@@ -1891,7 +1895,7 @@ cmd_gate() {
   local last; last="$(last_reviewed)"
   for k in $(counted_rounds); do [ -f "$RUN/rounds/$k/dispositions.json" ] || continue; cp -- "$RUN/rounds/$k/dispositions.json" "$OUT/dispositions-round-$k.json"; done
   rm -f -- "${OUT:?}/replies.json"
-  [ "$last" = 0 ] || offer_drafts
+  [ "$last" = 0 ] || [ -n "$why" ] || offer_drafts # a refused gate offers no reply
   [ "$last" = 0 ] || cp -- "$RUN/rounds/$last/findings-repo.json" "$OUT/findings-round-$last.json"
   if [ -n "$why" ]; then
     printf '%s\n' "$why" | head -n 20

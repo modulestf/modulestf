@@ -227,21 +227,29 @@ def fkey: if . == null then null else fromjson | .[0:2] | tojson end;
 def marks: ([.[].fingerprint | lineage // empty] | counts) as $n | ([.[].fingerprint | fkey // empty] | counts) as $m
   | map(.lineage = (.fingerprint | lineage) | .fkey = (.fingerprint | fkey)
     | .unique = (.lineage != null and $n[.lineage | tojson] == 1) | .alone = (.fkey != null and $m[.fkey | tojson] == 1));
+# Whether two findings match by rule and file: each is the only one of them in its round, and one of the two names no
+# block. Two that name different blocks are two findings.
+def alike($a; $b): $a.alone and $b.alone and $a.fkey == $b.fkey and any($a, $b; .lineage | fromjson | .[2] == "");
 # Whether two of them, of the same round or not, speak of one thing: ids are unique over the run, and a finding a later
-# round raises again is known by its lineage, or by its rule and file when it is the only one of them in both rounds.
-def kin($a; $b): $a.id == $b.id or ($a.unique and $b.unique and $a.lineage == $b.lineage) or ($a.alone and $b.alone and $a.fkey == $b.fkey);
+# round raises again is known by its lineage, or else by its rule and file.
+def kin($a; $b): $a.id == $b.id or ($a.unique and $b.unique and $a.lineage == $b.lineage) or alike($a; $b);
 def as_item: . + {id: .item};
+# A decision as it reaches a later finding: one a round applied reaches none by rule and file alone, since the finding
+# it was about should be gone and the one that is there may be another.
+def reach: as_item | if .spent then .alone = false else . end;
 # Input: a round's items. $dc is decisions.json, $at the reviewed round the items come from. decided: the decision that
 # holds for the item and that no later one replaced, with earlier, the item it was made on, when that is another id.
 # answered: the choice on an earlier finding of the same rule and file that may be this one or not.
 def with_decisions($dc; $at):
-  marks | map(. as $i | ([$dc[] | select((.replaced | not) and kin(as_item; $i))] | last) as $d
+  marks | map(. as $i | ([$dc[] | select((.replaced | not) and kin(reach; $i))] | last) as $d
     | .decided = (if $d == null then null else ($d | {choice, remove, keep_inputs, rounds}) + (if $d.item == $i.id then {} else {earlier: $d.item} end) end)
     | .answered = (if $d != null or $i.fkey == null then null else [$dc[] | select((.replaced | not) and .fkey == $i.fkey and .basis < $at) | .choice] | last end));
 # Whether the input, an earlier decision, answers what $new answers.
-def same($new): kin(as_item; $new | as_item);
+def same($new): kin(reach; $new | as_item);
 # Whether the input, a row of $said, is what a later round answered on the decision $x.
 def follows($x): .round > $x.rounds and kin($x | as_item; .);
+# Input: decisions.json. spent: a round whose work is in the tree applied the decision.
+def spent($said): map(. as $x | .spent = any($said[]; .done and .decision == "apply" and follows($x)));
 # Whether the tree already holds the input, a decision: an address it names is in $gone, or a round of $done applied
 # its item after it.
 def held($said; $done; $gone): . as $x | any((.remove + (.revoked // []) + (.keep // []))[]; IN($gone[]))
@@ -255,11 +263,12 @@ def asked($id; $at): marks | ([.[] | select(.id == $id)] | first) as $i
   | {item: $id, open: ($i != null), basis: $at, remove: [], keep: []} + ($i // {} | {lineage, fkey, unique, alone});
 # Input: decisions.json. $new is the decision just made, {item, basis, lineage, unique, remove, keep, ...}. The last
 # decision about an address wins: an earlier permission falls when $new speaks of the same finding, or names the
-# address to keep. An earlier choice is replaced when $new answers the same item. $new.remove is what may go.
+# address to keep, and an earlier wish to keep one falls when $new lets it go. An earlier choice is replaced when $new answers the same item. $new.remove is what may go.
 def decide($new):
   map(if same($new)
       then .replaced = true else . end
     | (.replaced or (.lineage != null and .lineage == $new.lineage)) as $same
+    | (.keep // []) as $k | .keep = ($k - $new.remove) | .unkept = ((.unkept // []) + ($k - .keep))
     | .remove as $r | .remove = [$r[] | select(($same or IN($new.keep[])) | not)] | .revoked = ((.revoked // []) + ($r - .remove)))
   + [$new + {replaced: false, revoked: []}];
 # Whether a decision that stands lets an address go: the one question commit, the gate and decisions ask.
@@ -270,7 +279,7 @@ def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | show
 # A row is {round, basis, id, its marks, decision, reason, question, removal}; removal is true for an item a
 # round applied when commit refused that round for a removal nobody decided.
 def rows_of($said; $at): . as $i |
-  [$said[] | select(.id == $i.id or (.basis != $at and ((.lineage != null and .lineage == $i.lineage) or (.alone and $i.alone and .fkey == $i.fkey))))] as $m
+  [$said[] | select(.id == $i.id or (.basis != $at and ((.lineage != null and .lineage == $i.lineage) or alike(.; $i))))] as $m
   | ([$m[].round] | max) as $l | [$m[] | select(.round == $l)];
 # The addresses of $added, what the pull request adds, that a finding's fix says to remove: a sentence that opens with
 # the verb, and its code spans up to the first word that says where they stand.
@@ -288,7 +297,8 @@ def with_removes($added; $dc): . as $all | map(. as $i | .removes = (if .source 
     + (if ($by | length) == 0 then "" else "; named by " + ($by[0:6] | join(", ")) end) end end));
 # person: the item's fix changes the inputs of a module with a generated wrapper, which no round can do;
 # it is then no item to edit for. open: why the item waits for the user, or null. settled: no round has work on it, since
-# the user answered it and a round acted on the answer, or it is a person's.
+# the user answered it and a round closed it on that answer with no edit, or it is a person's. One a round edited for and
+# the review raises again still has work.
 def with_state($said; $at):
   map(rows_of($said; $at) as $rows | (.decided.rounds // -1) as $dr
     | .person = (any($rows[]; .reason == "wrapper-inputs") and (.decided.keep_inputs != true or any($rows[]; .round > $dr)))
@@ -300,7 +310,7 @@ def with_state($said; $at):
         elif .decided == null and .removes != null then "its fix removes what the pull request adds: \(.removes | shown)"
         else null end)
     | .question = ([$rows[].question | strings] | first // null)
-    | .settled = (.person or (.decided != null and .open == null and any($rows[]; .round > $dr and (.decision | closing))))
+    | .settled = (.person or (.decided != null and .open == null and any($rows[]; .round > $dr and .decision != "apply" and (.decision | closing))))
     | del(.lineage, .fkey, .unique, .alone, .answered, .removes)
     | if .person then .apply = false else . end);
 # Input: the items after a comparison. Whether the next round would have nothing to do for any item that blocks.

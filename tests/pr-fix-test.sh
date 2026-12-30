@@ -799,13 +799,13 @@ t_loop_e2e() { # round 1 leaves the finding open and adds one: no progress stops
   fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null || return 1
   jq --argjson f "$ROUND0" '$f + [$f[0] | .id = "F-009" | .line = 9 | .summary = "Another." | .suggested_fix = "x"]' -n > "$TMP/f1.json"
   fr compare "$RUN" --round 1 --findings "$TMP/f1.json" > "$TMP/c.out" 2>&1 || return 1
-  grep -q '^loop: stop, no progress: no item of the open set closed' "$TMP/c.out" && grep -q 'introduced: structure.variable-description variables.tf  MEDIUM' "$TMP/c.out" || { cat "$TMP/c.out"; return 1; }
+  grep -q '^loop: stop, no progress: no item of the open set closed' "$TMP/c.out" && grep -q 'new or rated higher, and the fix may be the cause: structure.variable-description variables.tf  MEDIUM' "$TMP/c.out" || { cat "$TMP/c.out"; return 1; }
   fr round "$RUN" > "$TMP/c.out" 2>&1 && return 1
   grep -q 'the loop stopped' "$TMP/c.out" || return 1
   fr apply "$RUN" --item C-701 > "$TMP/c.out" 2>&1 && return 1
   grep -q 'no round reopens' "$TMP/c.out" || return 1
   fr gate "$RUN" > "$TMP/g.out" 2>&1 && return 1
-  grep -q '^introduced: ' "$TMP/g.out" && grep -q '^no item is resolved' "$TMP/g.out" && fr cleanup "$RUN" > /dev/null
+  grep -q '^new or rated higher, and the fix may be the cause: ' "$TMP/g.out" && grep -q '^no item is resolved' "$TMP/g.out" && ! grep -q '^reply drafts' "$TMP/g.out" && fr cleanup "$RUN" > /dev/null
 }
 t_loop_e2e; check "loop end to end: no progress stops, an introduced MEDIUM and no resolved item block the gate" $?
 
@@ -814,7 +814,7 @@ t_unattr() { # the cloudfront case: a finding on the title, which the fix did no
   fx_default; printf '%s\n' "$TITLE" > "$TMP/fu.json"
   reviewed_run "$ROUND0" "$TMP/fu.json" || { cat "$TMP/compare.out"; return 1; }
   grep -qx 'loop: stop, the local verdict is clean: finished among attributable findings, 1 unattributed' "$TMP/compare.out" &&
-    grep -qx 'unattributed: prose.title-typo . MEDIUM' "$TMP/compare.out" && grep -q '^round 1: verdict clean, 0 open, 0 introduced$' "$TMP/compare.out" ||
+    grep -qx 'unattributed: prose.title-typo . MEDIUM' "$TMP/compare.out" && grep -q '^round 1: verdict clean, 0 open, 0 new or rated higher$' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE || { cat "$TMP/gate.last"; return 1; }
   grep -qx 'unattributed: prose.title-typo . MEDIUM' "$TMP/gate.last" && grep -q '^new SHA: ' "$TMP/gate.last" && grep -q '^not mergeable: 1 blocking finding ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
@@ -824,9 +824,9 @@ t_unattr; check "attribution end to end: a title finding the fix did not cause i
 t_intro_attr() { # a new file-level MEDIUM on an unchanged main.tf beside the changed variables.tf is introduced and blocks the gate
   fx_default; fnd structure.x MEDIUM main.tf | jq -s '.[0].line = null' > "$TMP/fi.json"
   reviewed_run "$ROUND0" "$TMP/fi.json" || { cat "$TMP/compare.out"; return 1; }
-  grep -qx '  introduced: structure.x main.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^unattributed:' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
+  grep -qx '  new or rated higher, and the fix may be the cause: structure.x main.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^unattributed:' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
-  grep -qx 'introduced: structure.x main.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  grep -qx 'new or rated higher, and the fix may be the cause: structure.x main.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_intro_attr; check "attribution end to end: a new file-level MEDIUM on an unchanged main.tf beside a changed variables.tf is introduced" $?
@@ -838,7 +838,7 @@ t_late_e2e() { # identical spans: allowlisted findings surface late, pass the ga
     {id: "F-012", rule_id: "structure.grouping", severity: "LOW", file: "extra.tf", line: 14, summary: "Out of its group.", suggested_fix: "Move it."},
     {id: "F-013", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "notes.tf", line: 1, summary: "The comment restates the code.", suggested_fix: "Remove it."}] + $u' > "$TMP/fl.json"
   reviewed_run "$ROUND0" "$TMP/fl.json" || { cat "$TMP/compare.out"; return 1; }
-  grep -qx 'round 1: verdict open, 3 open, 0 introduced' "$TMP/compare.out" &&
+  grep -qx 'round 1: verdict open, 3 open, 0 new or rated higher' "$TMP/compare.out" &&
     grep -qx 'already in the pull request: structure.comment-redundant notes.tf:1 MEDIUM' "$TMP/compare.out" &&
     grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/compare.out" &&
     grep -qx 'already in the pull request: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/compare.out" &&
@@ -848,7 +848,7 @@ t_late_e2e() { # identical spans: allowlisted findings surface late, pass the ga
   grep -q '^information: .* more lines in ' "$TMP/gate.last" &&
     grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" &&
     grep -qx 'already in the pull request: structure.comment-redundant crlf.tf:1 MEDIUM' "$TMP/gate.last" &&
-    grep -qx 'already in the pull request: structure.grouping extra.tf:14 LOW' "$TMP/gate.last" && ! grep -q '^introduced:' "$TMP/gate.last" &&
+    grep -qx 'already in the pull request: structure.grouping extra.tf:14 LOW' "$TMP/gate.last" && ! grep -q '^new or rated higher' "$TMP/gate.last" &&
     grep -q '^new SHA: ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
@@ -873,19 +873,19 @@ t_late_refuse() { # the cross review's cases: each is introduced and the gate re
     {id: "F-040", rule_id: "structure.z", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"},
     {id: "F-041", rule_id: "structure.grouping", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"}]' > "$TMP/fx.json"
   fr compare "$RUN" --round 1 --findings "$TMP/fx.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
-  grep -q '^round 1: verdict open, 11 open, 8 introduced$' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^on code the fix did not change.* notes.tf:' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.comment-unsourced notes.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx '  introduced: scope.boundary extra.tf  HIGH' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.x extra.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.comment-redundant extra.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.comment-redundant crlf.tf  MEDIUM' "$TMP/compare.out" &&
+  grep -q '^round 1: verdict open, 11 open, 8 new or rated higher$' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^on code the fix did not change.* notes.tf:' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-unsourced notes.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: scope.boundary extra.tf  HIGH' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.x extra.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-redundant extra.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-redundant crlf.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx 'on code the fix did not change; the cause may be the fix: structure.y main.tf:1 HIGH' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.z extra.tf  MEDIUM' "$TMP/compare.out" &&
-    grep -qx '  introduced: structure.grouping extra.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.z extra.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.grouping extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx 'on code the fix did not change; the cause may be the fix: structure.argument-order extra.tf:14 LOW' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
-  grep -qx 'introduced: structure.comment-redundant extra.tf MEDIUM' "$TMP/gate.last" && grep -qx 'introduced: scope.boundary extra.tf HIGH' "$TMP/gate.last" ||
+  grep -qx 'new or rated higher, and the fix may be the cause: structure.comment-redundant extra.tf MEDIUM' "$TMP/gate.last" && grep -qx 'new or rated higher, and the fix may be the cause: scope.boundary extra.tf HIGH' "$TMP/gate.last" ||
     { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
@@ -898,7 +898,7 @@ t_late_r2() { # a finding late in round 1 and reported again in round 2 after th
   perl -pi -e 's/x = "1"/x = "2"/' "$RUN/clone/extra.tf"; printf 'fix: trigger\n' > "$RUN/rounds/2/commit-message.txt"
   fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > /dev/null 2>&1 || return 1
   fr compare "$RUN" --round 2 --findings "$TMP/f2.json" > "$TMP/c2.out" 2>&1 || { cat "$TMP/c2.out"; return 1; }
-  grep -q '^round 2: verdict open, 1 open, 0 introduced$' "$TMP/c2.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/c2.out" || { cat "$TMP/c2.out"; return 1; }
+  grep -q '^round 2: verdict open, 1 open, 0 new or rated higher$' "$TMP/c2.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/c2.out" || { cat "$TMP/c2.out"; return 1; }
   # The gate still lists it as the pull request's, which round 1 proved.
   GATE && grep -qx 'already in the pull request: structure.comment-redundant extra.tf:1 MEDIUM' "$TMP/gate.last" && grep -q '^not mergeable: 1 blocking finding ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
@@ -908,10 +908,10 @@ t_late_fix_e2e() { # a MEDIUM on the line the fix reworded is introduced and blo
   fx_default
   jq -n -c '[{id: "F-013", rule_id: "structure.comment-wording", severity: "MEDIUM", file: "variables.tf", line: 6, summary: "The description is vague.", suggested_fix: "Reword it."}]' > "$TMP/fw.json"
   reviewed_run "$ROUND0" "$TMP/fw.json" || { cat "$TMP/compare.out"; return 1; }
-  grep -qx '  introduced: structure.comment-wording variables.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/compare.out" ||
+  grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-wording variables.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^already in the pull request:\|^on code' "$TMP/compare.out" ||
     { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
-  grep -qx 'introduced: structure.comment-wording variables.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  grep -qx 'new or rated higher, and the fix may be the cause: structure.comment-wording variables.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_late_fix_e2e; check "already in the pull request, end to end: a MEDIUM on a line the fix reworded is introduced and blocks the gate" $?
@@ -919,7 +919,7 @@ t_rows_attr() { # the open set and the loop rows read attributable findings only
   fx_default; jq -n --argjson f "$ROUND0B" --argjson x "$(fnd structure.x MEDIUM modules/zzz/main.tf)" '[$f[1], $x]' > "$TMP/fr.json"
   reviewed_run "$ROUND0B" "$TMP/fr.json" || { cat "$TMP/compare.out"; return 1; }
   grep -qx 'loop: the next round may start' "$TMP/compare.out" && grep -qx 'unattributed: structure.x modules/zzz/main.tf MEDIUM' "$TMP/compare.out" &&
-    grep -q '^round 1: verdict open, 1 open, 0 introduced$' "$TMP/compare.out" && [ "$(jq '.open | length' "$RUN/rounds/1/review.json")" = 1 ] ||
+    grep -q '^round 1: verdict open, 1 open, 0 new or rated higher$' "$TMP/compare.out" && [ "$(jq '.open | length' "$RUN/rounds/1/review.json")" = 1 ] ||
     { cat "$TMP/compare.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
@@ -1256,7 +1256,7 @@ t_noident_restore() { # with no commit identity a refusal restores the last revi
   grep -qx 'path refused: work tree Makefile (suffix)' "$TMP/t.out" && [ ! -e "$RUN/clone/Makefile" ] && grep -q 'description = "Size."' "$RUN/clone/variables.tf" &&
     ! grep -q 'round 2' "$RUN/clone/main.tf" && [ "$(CG rev-parse HEAD)" = "$H" ] || { cat "$TMP/t.out"; return 1; }
   fr gate "$RUN" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
-  grep -q '^write path: B' "$TMP/t.out" && grep -q 'Size\.' "$OUT/fix.patch" && fr cleanup "$RUN" > /dev/null
+  grep -q '^write path: B' "$TMP/t.out" && grep -q 'Size\.' "$OUT/fix.patch" && grep -qx 'reply drafts: none written: nothing is pushed on path B, so there is no fix to answer with' "$TMP/t.out" && fr cleanup "$RUN" > /dev/null
 }
 t_noident_restore; check "commit identity unset: a round 2 refusal restores round 1's reviewed tree, and the gate passes on it" $?
 
@@ -2775,7 +2775,7 @@ MAY="on code the fix did not change; the cause may be the fix"
 t_held_() { # the second pilot: round 0 missed a HIGH of the pull request, round 1 finds it, the user decides it, round 3 closes it
   sq_run "$SR" "$SR0" && printf '%s\n' "$HELD" > "$TMP/held.json" && redrive_fix || return 1
   sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]'
-  sq_ok 1 && sq_compare 1 "$TMP/held.json" && sq_has "$TMP/c.out" 'round 1: verdict open, 1 open, 0 introduced' "$MAY: $HL" "open decisions: 1, the user's to make: decisions $RUN" || return 1
+  sq_ok 1 && sq_compare 1 "$TMP/held.json" && sq_has "$TMP/c.out" 'round 1: verdict open, 1 open, 0 new or rated higher' "$MAY: $HL" "open decisions: 1, the user's to make: decisions $RUN" || return 1
   # The gate passes, since the fix resolves items and introduces none, and says the pull request is not mergeable.
   GATE && sq_has "$TMP/gate.last" 'verdict: open at round 1' "$MAY: $HL" 'not mergeable: 1 blocking finding that the fix is not known to have caused still open; the push does not fix it' 'open item: R1-F-001 main.tf, waits for the user' || return 1
   # Round 2: the finding is an open item, decided needs-decision; the loop stops and only the user reopens it.
@@ -2828,7 +2828,7 @@ t_held_refuse_() { # the nearest shapes that stay introduced: any other code of 
     's/(resource "aws_sqs_queue" "dlq" \{.*?fifo_queue\s*= )var.fifo_queue/$1true/s;main.tf' 's/  tags = merge\(var.tags, var.dlq_tags\)\n//;main.tf'; do
     sq_run "$SR" "$SR0" && redrive_fix && perl -0pi -e "${e%;*}" "$RUN/clone/${e##*;}" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' || return 1
     sq_ok 1 && jq -c --argjson l "$(awk '/var.dlq_redrive_allow_policy\)/ { print NR }' "$RUN/clone/main.tf")" '.[0].line = $l' <<< "$HELD" > "$TMP/h2.json" && sq_compare 1 "$TMP/h2.json" || return 1
-    grep -qx '  introduced: structure.input-ignored-in-branch main.tf  HIGH' "$TMP/c.out" && ! GATE && sq_has "$TMP/gate.last" 'introduced: structure.input-ignored-in-branch main.tf HIGH' && sq_end || { echo "$e"; cat "$TMP/c.out"; return 1; }
+    grep -qx '  new or rated higher, and the fix may be the cause: structure.input-ignored-in-branch main.tf  HIGH' "$TMP/c.out" && ! GATE && sq_has "$TMP/gate.last" 'new or rated higher, and the fix may be the cause: structure.input-ignored-in-branch main.tf HIGH' && sq_end || { echo "$e"; cat "$TMP/c.out"; return 1; }
   done
 }
 t_held_refuse() { pilot t_held_refuse_; }
@@ -2841,7 +2841,7 @@ t_cross_() { # an allowed removal breaks an example of another directory: attrib
   RG -C "$SQ" add -A -f; RG -C "$SQ" commit -qm cross; local SX; SX="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
   sq_run "$SX" "$SR0" && fr decide "$RUN" --item F-002 --choice "Drop the output." --remove output.moved > /dev/null 2>&1 && rm "$RUN/clone/moved.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' && sq_ok 1 || return 1
   jq -n -c --argjson l "$low" '$l + [{id: "F-001", rule_id: "structure.x", severity: "MEDIUM", file: "examples/complete/uses.tf", line: 6, summary: "s", suggested_fix: "f"}]' > "$TMP/x.json"
-  sq_compare 1 "$TMP/x.json" && sq_has "$TMP/c.out" '  introduced: structure.x examples/complete/uses.tf  MEDIUM' && ! GATE && sq_has "$TMP/gate.last" 'introduced: structure.x examples/complete/uses.tf MEDIUM' && sq_end || return 1
+  sq_compare 1 "$TMP/x.json" && sq_has "$TMP/c.out" '  new or rated higher, and the fix may be the cause: structure.x examples/complete/uses.tf  MEDIUM' && ! GATE && sq_has "$TMP/gate.last" 'new or rated higher, and the fix may be the cause: structure.x examples/complete/uses.tf MEDIUM' && sq_end || return 1
   # The same MEDIUM where nothing names what the fix changed: unattributed, shown past the cap, and not mergeable with it.
   sq_run "$SO" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]' && sq_ok 1 || return 1
   jq -c 'map(.file = (if .severity == "MEDIUM" then "examples/complete/main.tf" else .file end) | .line = 1)' "$TMP/x.json" > "$TMP/x2.json"
@@ -2996,6 +2996,26 @@ t_kin_() { # a decision follows its finding by rule and file when the next revie
 }
 t_kin() { pilot t_kin_; }
 t_kin; check "decisions: an answer follows its finding by rule and file when a review words it anew, shown as answered and applied, asked again only when two findings fit; and no round starts when every blocking item was answered and acted on" $?
+t_other_() { # an answer a round applied, or one on another block, is not taken for the finding that is there now
+  local A Q why='  why | you answered a finding of this rule in this file before: Leave the inputs out.; does it hold here?'
+  A="$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005"), $o[1]]' <<< "$OAU1")"; Q="$(jq -c '[.[0] | .summary = "`resource \"aws_sqs_queue\" \"dlq\"` omits one."]' <<< "$OAU1")"
+  local e; for e in "$A|$Q|apply" "$A|$Q|reject" "$OAU|$OAU1|apply"; do
+    oau_run "${e%%|*}" && sq_disp 1 '[{"item": "F-005", "decision": "'"${e##*|}"'"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 || return 1
+    e="${e#*|}"; printf '%s\n' "${e%|*}" > "$TMP/q.json"; sq_compare 1 "$TMP/q.json" && sq_has "$TMP/c.out" 'loop: the next round may start' "open decisions: 1, the user's to make: decisions $RUN" || return 1
+    fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "$why" && ! grep -q 'in the patch' "$TMP/d.out" && fr decide "$RUN" --item R1-F-001 --choice "Add it here." > "$TMP/d.out" 2>&1 || { cat "$TMP/d.out"; return 1; }
+    GATE && sq_has "$TMP/gate.last" 'decided: F-005 (after round 0): Leave the inputs out.' "  round 1: ${e##*|}" && ! grep -q 'replaced by' "$TMP/gate.last" && sq_end || { cat "$TMP/gate.last"; return 1; }
+  done
+  # The same block, edited for and raised again: a round still has work.
+  oau_run "$A" && sq_disp 1 '[{"item": "F-005", "decision": "apply"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/oau1.json" && sq_has "$TMP/c.out" 'loop: the next round may start' && sq_not "$TMP/c.out" 'open decisions' && sq_end
+}
+t_other() { pilot t_other_; }
+t_other; check "decisions: an answer a round applied, or one on another block, is not taken for a finding of the same rule in the same file: that one is asked, can be answered, and does not stop the loop; one edited for and raised again keeps its round" $?
+t_drafts_refused_() { # a round refused after the drafts leaves the tree and its questions: the drafts are not offered
+  sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && DRAFTS '[{"item": "C-801", "body": "v1"}]' && GATE && [ -s "$OUT/replies.json" ] || return 1
+  sq_round 2 && no_alarm && sq_disp 2 '[{"item": "R1-F-002", "decision": "apply"}]' && sq_refused 2 "$RMS $ALARM" && GATE && sq_has "$TMP/gate.last" "reply drafts: not offered, the run changed after they were written: drafts $RUN, then this gate again" && [ ! -e "$OUT/replies.json" ] && sq_end
+}
+t_drafts_refused() { pilot t_drafts_refused_; }
+t_drafts_refused; check "reply drafts: a round refused after they were written takes them away" $?
 t_removes_() { # a fix that takes away what the pull request adds is an open decision before round 1, with who builds on it
   local T3; T3="$(jq -c '. + [{id: "F-007", rule_id: "structure.y", severity: "LOW", file: "main.tf", line: 41, summary: "`aws_cloudwatch_metric_alarm` has no comment.", suggested_fix: "Add one."}, {id: "F-008", rule_id: "structure.w", severity: "LOW", file: "variables.tf", line: 1, summary: "x", suggested_fix: "Remove `description` from `variable \"create_dlq_alarm\"`."}]' <<< "$SQ0")"
   use "$SQ" "$SB" "$SA"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SA"; owner_asks; new_run; round0 "$OUT" "$T3"
@@ -3087,7 +3107,10 @@ t_latest_() { # what is allowed: the last decision about an address wins
   sq_run "$SA" "$SQ0" && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 &&
     fr decide "$RUN" --item F-004 --choice "Yes." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" || return 1
   fr decide "$RUN" --item F-004 --choice "Yes." --keep "$ALARM" --remove "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
-  fr decide "$RUN" --item F-004 --choice "Yes, and the alarm stays." --keep "$ALARM" > "$TMP/d.out" 2>&1 && sq_not "$TMP/d.out" 'may remove' && no_alarm && sq_refused 1 "$RMS $ALARM" && sq_end
+  fr decide "$RUN" --item F-004 --choice "Yes, and the alarm stays." --keep "$ALARM" > "$TMP/d.out" 2>&1 && sq_not "$TMP/d.out" 'may remove' && no_alarm && sq_refused 1 "$RMS $ALARM" && sq_end || return 1
+  # The other way round: the wish to keep it falls, and the gate never calls it carried out.
+  sq_run "$SA" "$SQ0" && fr decide "$RUN" --item F-004 --choice "The alarm stays." --keep "$ALARM" > /dev/null 2>&1 && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && no_alarm && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
+  [ "$(grep -A 1 '^decided: F-004 ' "$TMP/gate.last" | tail -n 1)" = '  not carried out' ] && sq_has "$TMP/gate.last" "  no longer keeps, by a later decision: $ALARM" && sq_end
 }
 t_latest() { pilot t_latest_; }
 t_latest; check "what is allowed: a later decision on the same finding, rated apart, or --keep on any item takes a removal back, and the gate says the earlier one was replaced" $?
@@ -3115,11 +3138,11 @@ t_caller_() { # what a fix can break: a caller elsewhere by a validation, a READ
   local ex; ex="$(jq -c '.[0] | .file = "examples/complete/main.tf" | .line = 5 | [.]' <<< "$HELD")"; printf '%s\n' "$HELD" > "$TMP/held.json"
   sq_run "$SE" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
   jq -n -c --argjson a "$ex" --argjson b "$HELD" '$a + [$b[0] | .id = "F-002"]' > "$TMP/cl.json"; sq_compare 1 "$TMP/cl.json" || return 1
-  sq_has "$TMP/c.out" '  introduced: structure.input-ignored-in-branch examples/complete/main.tf  HIGH' "$MAY: $HL" && ! GATE && sq_end || { cat "$TMP/c.out"; return 1; }
+  sq_has "$TMP/c.out" '  new or rated higher, and the fix may be the cause: structure.input-ignored-in-branch examples/complete/main.tf  HIGH' "$MAY: $HL" && ! GATE && sq_end || { cat "$TMP/c.out"; return 1; }
   # A description alone: the unchanged main.tf keeps its finding, a README that names the variable does not.
   sq_run "$SE" "$SR0" && perl -pi -e 's/Which source queues/The source queues that/' "$RUN/clone/variables.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' && sq_ok 1 || return 1
   jq -c '. + [.[0] | .id = "F-002" | .file = "docs/use.md" | .line = 1]' <<< "$HELD" > "$TMP/cl.json"; sq_compare 1 "$TMP/cl.json" || return 1
-  sq_has "$TMP/c.out" "already in the pull request: $HL" '  introduced: structure.input-ignored-in-branch docs/use.md  HIGH' && sq_end
+  sq_has "$TMP/c.out" "already in the pull request: $HL" '  new or rated higher, and the fix may be the cause: structure.input-ignored-in-branch docs/use.md  HIGH' && sq_end
 }
 t_caller() { pilot t_caller_; }
 sq_head caller redrive; printf 'module "this" {\n  source = "../.."\n\n  create_dlq             = true\n  dlq_redrive_permission = "always"\n}\n' > "$SQ/examples/complete/main.tf"; mkdir "$SQ/docs"; printf 'Set dlq_redrive_permission.\n' > "$SQ/docs/use.md"
@@ -3408,7 +3431,7 @@ mutate "one disposition per fingerprint" 's/\| \[\$m\[\] \| select\(\.round == \
 mutate "a decision taken for a twin" 's/\.unique = \(\.lineage != null and [^)]*\)/.unique = (.lineage != null)/' t_twins
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
 mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
-mutate "a decision not handed to the round" 's/ \| with_decisions\(\$dc; \$at\) \| with_state/ | map(.decided = null) | with_state/' t_held
+mutate "a decision not handed to the round" 's/ \| with_decisions\(\$dc \| spent\(\$said\[0\]\); \$at\) \| with_state/ | map(.decided = null) | with_state/' t_held
 mutate "a decision on an item that is drafted only" 's/any\(\.\[\]; \.id == \$id and \(\.apply or \.person\)\)/true/' t_held
 mutate "a choice of several lines" 's/ and length <= 500 and \. == shown/ and length <= 500/' t_held
 mutate "the decision not shown at the gate" 's/    decided_lines\n//' t_held
@@ -3443,18 +3466,26 @@ mutate "the marks left out of the trust record" 's/for f in refused\.txt unchang
 mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_carried
 mutate "an emptied test file taken as there" 's/M \| T\) blank_at "\$1" "\$p" \|\| continue ;;/M | T) continue ;;/' t_kinds
 mutate "drafts of an earlier state offered" 's/if \[ "\$\(cat "\$d\/key"\)" != "\$\(drafts_key\)" \]; then/if false; then/' t_drafts
-mutate "the decisions left out of the drafts' state" 's/counted_table dispositions\.json; decisions; cat/counted_table dispositions.json; cat/' t_drafts
+mutate "the decisions left out of the drafts' state" 's/dispositions\.json; said; decisions; cat/dispositions.json; said; cat/' t_drafts
 mutate "drafts written for a gate that refuses" 's/  \[ -z "\$why" \] \|\| \{ printf \x27%s\\n\x27 "\$why" \| head -n 20; fail "the gate would refuse[^\n]*\n//' t_drafts
 mutate "a draft for a finding offered" 's/\.out = \(if \.item \| IN\(\$want\[\]\) \| not then "no comment to answer" elif/.out = (if/' t_drafts
 mutate "a missing draft not named" 's/"reply drafts missing: /"x: /' t_drafts
 mutate "a bot's notice answered" 's/\.source != "finding" and \$last\[\.id\]\.decision != "no-request"/.source != "finding"/' t_drafts
 mutate "a no-request on a person's item taken as an answer" 's/select\(\.decision != "no-request" or \(\.item \| IN\(\$bots\[\]\)\)\)/./' t_left_out
-mutate "a decision lost with the wording" 's/ or \(\$a\.alone and \$b\.alone and \$a\.fkey == \$b\.fkey\);/;/' t_kin
+mutate "a decision lost with the wording" 's/ or alike\(\$a; \$b\);/;/' t_kin
+mutate "an answer on one block taken for another block" 's/ and any\(\$a, \$b; \.lineage \| fromjson \| \.\[2\] == ""\)//' t_other
+mutate "an answer a round applied taken for the next finding" 's/if \.spent then/if false then/' t_other
+mutate "a finding edited for and raised again called settled" 's/ and \.decision != "apply" and \(\.decision \| closing\)/ and (.decision | closing)/' t_other
+mutate "a wish to keep it standing after a later removal" 's/\.keep = \(\$k - \$new\.remove\)/.keep = \$k/' t_latest
+mutate "a refused round's answers left out of the drafts' state" 's/counted_table dispositions\.json; said; decisions/counted_table dispositions.json; decisions/' t_drafts_refused
+mutate "drafts spoken of at a gate that refuses" 's/ \|\| \[ -n "\$why" \] \|\| offer_drafts/ || offer_drafts/' t_loop_e2e
+mutate "drafts asked for on path B" 's/  \[ -f "\$d\/key" \] \|\| \[ "\$\(jq -r[^\n]*path B[^\n]*\n//' t_noident_restore
+mutate "a finding that may be the author's called introduced" 's/^NEW_LABEL=.*$/NEW_LABEL=introduced/m' t_held_refuse
 mutate "a decision taken for one of two that fit" 's/\.alone = \(\.fkey != null and \$m\[\.fkey \| tojson\] == 1\)/.alone = (.fkey != null)/' t_kin
 mutate "an earlier answer not shown" 's/\(if \$d\.item == \$i\.id then \{\} else \{earlier: \$d\.item\} end\)/{}/' t_kin
 mutate "the answers not told to the round" 's/select\(\.replaced \| not\) \| "Answer of the user/select(false) | "Answer of the user/' t_kin
 mutate "a round with nothing to do started" 's/length > 0 and all\(\.\[\]; \.settled\)/false/' t_kin
-mutate "a finding settled that no round acted on" 's/\.open == null and any\(\$rows\[\]; \.round > \$dr and \(\.decision \| closing\)\)/.open == null/' t_kin
+mutate "a finding settled that no round acted on" 's/\.open == null and any\(\$rows\[\]; \.round > \$dr and \.decision != "apply" and \(\.decision \| closing\)\)/.open == null/' t_kin
 mutate "a removal not shown before its round" 's/elif \.decided == null and \.removes != null then/elif false then/' t_removes
 mutate "an argument taken for its block" 's/\\\\b\(from\|in\|inside\|of\|under\)\\\\b/zzz/' t_removes
 mutate "who builds on it not named" 's/"; named by "/"; "/' t_removes
