@@ -88,6 +88,19 @@ sha256() { perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(shift)->h
 firstline() { # file: the decisive error line, plain and bounded
   perl -ne 's/\e\[[0-9;]*m//g; if (/\A\s*Error:/ || eof) { s/\A\s+|\s+\z//g; s/[^\x20-\x7e]/?/g; print substr($_, 0, 300); exit }' "$1" 2> /dev/null
 }
+errline() { # file: first non-empty line of a sandbox error, control characters removed and bounded
+  perl -e '
+    open my $fh, "<", $ARGV[0] or exit 0;
+    read $fh, my $buf, 4096;
+    for my $l (split /\r?\n/, $buf // "") {
+      $l =~ s/\e(?:\[[0-9;?]*[ -\/]*[@-~]|\][^\a\e]*(?:\a|\e\\)|[@-Z\\-_])//g;
+      $l =~ s/[\x00-\x1f\x7f]/ /g; $l =~ s/[^\x20-\x7e]//g;
+      $l =~ s/\A\s+|\s+\z//g; $l =~ s/\s+/ /g;
+      next if $l eq "";
+      print substr($l, 0, 200); exit 0;
+    }
+  ' "$1" 2> /dev/null
+}
 
 # One command under the host's control: fds 3 and up closed, its own process group held
 # by an anchor process (so the group id cannot be reused while it is killed), a file size
@@ -432,14 +445,19 @@ prove() { # [provider]: sets SBX_OK, SBX_WHY, PROFILE_SHA and the mode; the cana
   # shellcheck disable=SC2086 # one word per name server address
   sbx "$KIND" "$S" 60 "$MIB" "$co" "$PERL" -e "$CANARY_PL" "$OS" "$S/sentinel" "$L/sentinel" "$homet" "$hostns" "$pt" "$ps" $ns
   local rc=$?
-  [ "$rc" -eq 0 ] || { SBX_WHY="the canary exited $rc"; return 1; }
+  if [ "$rc" -ne 0 ]; then
+    local err; err="$(errline "$co.err")"
+    SBX_WHY="the canary exited $rc${err:+: $err}"
+    return 1
+  fi
   SBX_WHY="$(canary_ok "$co" "$OS" "${1:-}")" || return 1
   SBX_OK=1; SBX_WHY=
 }
 why_code() { # SBX_WHY: the fixed code the record carries; the text itself stays on the host
   case "$SBX_WHY" in
     '') echo null ;; 'no sandbox tool'*) echo '"no-sandbox-tool"' ;; 'terraform is not'*) echo '"no-terraform"' ;;
-    *'is missing') echo '"no-perl"' ;; 'a path a profile'*) echo '"path-characters"' ;; 'the canary exited'*) echo '"canary-failed"' ;;
+    'the canary exited'*) echo '"canary-failed"' ;; # first: it ends in the sandbox tool's own text
+    *'is missing') echo '"no-perl"' ;; 'a path a profile'*) echo '"path-characters"' ;;
     'leak or fault'*) echo '"canary-leak"' ;; 'canary did not'*) echo '"canary-incomplete"' ;; 'no denied'*) echo '"canary-class-missing"' ;;
     'scratch not'*) echo '"scratch-unreadable"' ;; 'no network namespace'*) echo '"no-network-namespace"' ;;
     'plugin socket'*|'no plugin'*) echo '"plugin-socket"' ;; 'no provider tree'*) echo '"no-provider-tree"' ;; *) echo '"other"' ;;

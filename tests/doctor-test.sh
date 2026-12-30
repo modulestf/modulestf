@@ -51,7 +51,12 @@ case "$1" in -s) echo "${STUB_OS:-Darwin}" ;; -m) echo arm64 ;; esac
 EOF
 tool brew << 'EOF'
 #!/bin/sh
+[ "$1 $2 $3" != "list --formula gh" ] || exit "${BREW_GH:-0}"
 exit 0
+EOF
+tool id << 'EOF'
+#!/bin/sh
+[ "$1" = -u ] && echo "${STUB_UID:-501}"
 EOF
 tool apt-get << 'EOF'
 #!/bin/sh
@@ -72,7 +77,13 @@ tool gh << 'EOF'
 #!/bin/sh
 case "$1" in
   auth) [ "$*" = "auth status --hostname github.com" ] || exit 9; exit "${GH_AUTH:-0}" ;;
-  api) [ "$2 $3 $4" = "--hostname github.com user" ] || exit 9
+  api)
+    if [ "${2-}" = --help ]; then
+      echo "Usage: gh api <endpoint> [flags]"
+      [ -n "${GH_NO_SLURP-}" ] || echo "      --slurp   Use with --paginate to return an array of pages"
+      exit 0
+    fi
+    [ "$2 $3 $4" = "--hostname github.com user" ] || exit 9
     [ "${GH_API-}" = fail ] && exit 1; echo "${GH_LOGIN:-maint} ${GH_TYPE:-User}"; [ -z "${GH_EXTRA-}" ] || echo "$GH_EXTRA" ;;
 esac
 EOF
@@ -128,6 +139,13 @@ if [ "${PROBE-}" = deaf ]; then # TERM ignored, so the time limit has to end it 
   trap '' TERM; echo "$$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
 fi
 [ "${PROBE-}" = killed ] && { echo "probe killed"; kill -KILL $$; }
+[ "${PROBE-}" = perm ] && { echo "sandbox unproven: the canary exited 1: bwrap: setting up uid map: Permission denied"; exit 1; }
+[ "${PROBE-}" = proc ] && { echo "sandbox unproven: the canary exited 1: bwrap: Can't mount proc on /proc: Operation not permitted"; exit 1; }
+[ "${PROBE-}" = userns ] && { echo "sandbox unproven: the canary exited 1: bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clone=1'."; exit 1; }
+[ "${PROBE-}" = setuid ] && { echo "sandbox unproven: the canary exited 1: bwrap: Creating new namespace failed, likely because the kernel does not support user namespaces. bwrap must be installed setuid on such systems."; exit 1; }
+[ "${PROBE-}" = loopback ] && { echo "sandbox unproven: the canary exited 1: bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"; exit 1; }
+[ "${PROBE-}" = otherperm ] && { echo "mktemp: cannot create: Permission denied"; exit 1; }
+[ "${PROBE-}" = ctrl ] && { printf 'sandbox unproven: the canary exited 1: \033[31mbwrap:\007 bad\tline\r %s\033[0m\n' "$(printf 'a%.0s' $(seq 1 300))"; exit 1; }
 echo "canary: open"; echo "sandbox unproven: leak or fault: open ipv6"; exit 1
 EOF
   cat > "$1/plan-session.sh" << 'EOF'
@@ -145,7 +163,7 @@ EOF
 mkskill "$TMP/skill" "$REF/doctor.sh"
 DOC="$TMP/skill/doctor.sh" # the copy under test; the self-check swaps in mutated copies
 
-ALL="bash perl git jq curl uname brew apt-get terraform gh mtf-facts sandbox-exec bwrap docker aws"
+ALL="bash perl git jq curl uname id brew apt-get terraform gh mtf-facts sandbox-exec bwrap docker aws"
 go() { # [hide=<tools>] [VAR=value...] -- [doctor args]: one run, output in $TMP/out, status in RC
   local hide="" with="" bg="" p="$TMP/base" t vars=()
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -162,12 +180,20 @@ go() { # [hide=<tools>] [VAR=value...] -- [doctor args]: one run, output in $TMP
   env -i HOME="$TMP/home" TMPDIR="$TMP/tmpd" PATH="$p" STUB_LOG="$TMP/log" PINV="$PINV" \
     ${vars[@]+"${vars[@]}"} "$TMP/base/bash" "$DOC" "$@" > "$TMP/out" 2>&1
   RC=$?
+  sed -n 's/^  fix: //p' "$TMP/out" >> "$TMP/fixlines" # every fix line any case prints, checked after the cases
+}
+# A fix line that starts like a command runs when pasted: bash parses it and no words hang off it.
+runnable() {
+  case "$1" in brew\ * | sudo\ * | apt-get\ * | gh\ * | mkdir\ * | unset\ * | aws\ *) ;; *) return 0 ;; esac
+  bash -n -c "$1" 2> /dev/null &&
+    ! printf '%s\n' "$1" | sed "s/\\\\'//g; s/'[^']*'//g; s/\"[^\"]*\"//g" | grep -qE '[,;(]| (then|as|or|if|which|with) '
 }
 has() { grep -qxF -- "$1" "$TMP/out"; } # an exact line of the output
 hasre() { grep -qE -- "$1" "$TMP/out"; }
 alive() { local p; for p in "$@"; do kill -0 "$p" 2> /dev/null && return 0; done; return 1; } # any pid left
 clean() { [ -z "$(ls -A "$TMP/home")" ] && [ -z "$(ls -A "$TMP/tmpd")" ]; } # nothing left behind
 fixafter() { grep -A1 -F -- "$1" "$TMP/out" | tail -n 1 | grep -qxF -- "  fix: $2"; } # line start, its fix
+proseafter() { grep -A2 -F -- "$1" "$TMP/out" | tail -n 1 | grep -qxF -- "  $2"; } # line start, the words under its fix
 
 # --- the cases, each a function that returns 0 when it holds, so the self-check can rerun it
 c_ready() {
@@ -196,8 +222,12 @@ c_jq_old() { go JQV=1.5; [ "$RC" = 1 ] && fixafter "FAIL jq: 1.5, the scripts ne
 c_jq_min() { go JQV=1.6; [ "$RC" = 0 ] && has "ok   jq: 1.6"; }
 c_perl() { go hide=perl; [ "$RC" = 1 ] && fixafter "FAIL perl: not installed" "brew install perl"; }
 c_curl() { go hide=curl; [ "$RC" = 1 ] && fixafter "FAIL curl: not installed" "brew install curl"; }
-c_nobrew() { go hide="brew git"; fixafter "FAIL git: not installed" "install Homebrew from https://brew.sh, then brew install git"; }
-c_apt() { go hide=git STUB_OS=Linux SBX_NAME=bwrap; fixafter "FAIL git: not installed" "sudo apt-get install -y git" && has "ok   sandbox: sandbox proven bwrap"; }
+c_nobrew() {
+  go hide="brew git"; fixafter "FAIL git: not installed" "install Homebrew from https://brew.sh" &&
+    proseafter "FAIL git: not installed" "then run: brew install git"
+}
+c_apt() { go hide=git STUB_OS=Linux SBX_NAME=bwrap; fixafter "FAIL git: not installed" "sudo apt-get update && sudo apt-get install -y git" && has "ok   sandbox: sandbox proven bwrap"; }
+c_apt_root() { go hide=git STUB_OS=Linux SBX_NAME=bwrap STUB_UID=0; fixafter "FAIL git: not installed" "apt-get update && apt-get install -y git"; }
 c_noapt() { go hide="git apt-get" STUB_OS=Linux SBX_NAME=bwrap; fixafter "FAIL git: not installed" "install git with the system's package manager"; }
 c_terraform() {
   go hide=terraform; [ "$RC" = 1 ] && fixafter "FAIL terraform: not installed" "brew tap hashicorp/tap && brew install hashicorp/tap/terraform" &&
@@ -207,26 +237,68 @@ c_tf_empty() {
   go TF_EMPTY=1; [ "$RC" = 1 ] && fixafter "FAIL terraform: terraform version -json gave no version" "brew tap hashicorp/tap && brew install hashicorp/tap/terraform"
 }
 c_terraform_linux() { go hide=terraform STUB_OS=Linux; fixafter "FAIL terraform: not installed" "install terraform from https://developer.hashicorp.com/terraform/install"; }
-c_gh_missing() { go hide=gh; [ "$RC" = 1 ] && fixafter "FAIL gh: not installed" "brew install gh, then gh auth login"; }
-GH_NOANSWER_FIX="gh auth status --hostname github.com, then gh auth login if the token is no longer valid"
+c_gh_missing() { go hide=gh; [ "$RC" = 1 ] && fixafter "FAIL gh: not installed" "brew install gh && gh auth login"; }
+c_gh_nobrew() {
+  go hide="brew gh"; fixafter "FAIL gh: not installed" "install Homebrew from https://brew.sh" &&
+    proseafter "FAIL gh: not installed" "then run: brew install gh && gh auth login"
+}
+GH_GUIDE_LINUX="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+c_gh_linux() {
+  go hide=gh STUB_OS=Linux SBX_NAME=bwrap; [ "$RC" = 1 ] && fixafter "FAIL gh: not installed" "install gh from $GH_GUIDE_LINUX" &&
+    proseafter "FAIL gh: not installed" "then run: gh auth login"
+}
+NO_SLURP="note gh-slurp: gh api lacks --slurp; commit reviews, pr-fix and pr-merge need a newer gh"
+c_gh_no_slurp() {
+  go GH_NO_SLURP=1; [ "$RC" = 0 ] && has "ok   gh: logged in as maint" && fixafter "$NO_SLURP" "brew upgrade gh" &&
+    proseafter "$NO_SLURP" "install guide: https://github.com/cli/cli/blob/trunk/docs/install_macos.md"
+}
+c_gh_no_slurp_linux() {
+  go GH_NO_SLURP=1 STUB_OS=Linux SBX_NAME=bwrap; [ "$RC" = 0 ] && has "ok   gh: logged in as maint" &&
+    fixafter "$NO_SLURP" "install a newer gh from $GH_GUIDE_LINUX"
+}
+c_gh_no_slurp_other() { # a gh Homebrew did not install
+  go GH_NO_SLURP=1 BREW_GH=1; [ "$RC" = 0 ] &&
+    fixafter "$NO_SLURP" "install a newer gh from https://github.com/cli/cli/blob/trunk/docs/install_macos.md" &&
+    ! grep -q 'brew upgrade' "$TMP/out"
+}
+c_gh_slurp_ok() { go; [ "$RC" = 0 ] && ! grep -q '^note gh-slurp:' "$TMP/out"; }
+GH_NOANSWER_FIX="gh auth status --hostname github.com"
 c_gh_noanswer() { go GH_API=fail; [ "$RC" = 1 ] && fixafter "FAIL gh: gh api user gave no valid answer" "$GH_NOANSWER_FIX"; }
 c_gh_badtype() { go GH_TYPE=Us3r; [ "$RC" = 1 ] && fixafter "FAIL gh: gh api user gave no valid answer" "$GH_NOANSWER_FIX"; }
 c_gh_botlogin() {
   go "GH_LOGIN=app[bot]"; [ "$RC" = 0 ] &&
-    fixafter "note gh: logged in, but not as a person (app[bot], User); reviews render and are never posted" "gh auth login as yourself"
+    fixafter "note gh: logged in, but not as a person (app[bot], User); reviews render and are never posted" "gh auth login"
 }
 c_gh_multiline() { go "GH_EXTRA=other User"; [ "$RC" = 1 ] && fixafter "FAIL gh: gh api user gave no valid answer" "$GH_NOANSWER_FIX"; }
 c_gh_logout() { go GH_AUTH=1; [ "$RC" = 1 ] && fixafter "FAIL gh: not logged in" "gh auth login"; }
 c_gh_bot() {
   go GH_TYPE=Bot; [ "$RC" = 0 ] &&
-    fixafter "note gh: logged in, but not as a person (maint, Bot); reviews render and are never posted" "gh auth login as yourself"
+    fixafter "note gh: logged in, but not as a person (maint, Bot); reviews render and are never posted" "gh auth login"
 }
 c_ci_actions() { go GITHUB_ACTIONS=true; [ "$RC" = 0 ] && hasre '^note ci: '; }
 c_ci_runid() { go GITHUB_RUN_ID=1; [ "$RC" = 0 ] && hasre '^note ci: '; }
 c_ci() { go CI=true; [ "$RC" = 0 ] && fixafter "note ci: CI, GITHUB_ACTIONS or GITHUB_RUN_ID is set; reviews render and are never posted" "unset CI GITHUB_ACTIONS GITHUB_RUN_ID"; }
 c_facts_absent() {
+  local fix
   go hide=mtf-facts; [ "$RC" = 1 ] && has "FAIL mtf-facts: not installed, the pin is $PINV" &&
-    grep -A1 '^FAIL mtf-facts' "$TMP/out" | grep -qF "bash $TMP/skill/mtf-facts-install.sh ~/.local/bin" && ! grep -q '^install' "$TMP/log"
+    fix="$(grep -A1 '^FAIL mtf-facts' "$TMP/out" | tail -n 1 | sed 's/^  fix: //')" &&
+    printf '%s\n' "$fix" | grep -qF "bash '$TMP/skill/mtf-facts-install.sh' ~/.local/bin" &&
+    bash -n <<< "$fix" && ! grep -q '^install' "$TMP/log"
+}
+c_inst_fix_space() { # a skill path with a space still yields a bash -n-valid quoted fix line
+  local keep="$DOC" sp="$TMP/with space" fix
+  mkskill "$sp" "$DOC"; DOC="$sp/doctor.sh"; go hide=mtf-facts; DOC="$keep"
+  fix="$(grep -A1 '^FAIL mtf-facts' "$TMP/out" | tail -n 1 | sed 's/^  fix: //')"
+  [ "$RC" = 1 ] && printf '%s\n' "$fix" | grep -qF "bash '$sp/mtf-facts-install.sh' ~/.local/bin" && bash -n <<< "$fix"
+}
+c_inst_fix_apos() { # an apostrophe in the skill path, under the shell macOS ships when it is bash 3.2
+  local keep="$DOC" sp="$TMP/it's here" fix want
+  mkskill "$sp" "$DOC"; DOC="$sp/doctor.sh"
+  if [ -x /bin/bash ] && [ "$(/bin/bash -c 'echo ${BASH_VERSINFO[0]}')" = 3 ]; then rm -f "$TMP/base/bash"; ln -s /bin/bash "$TMP/base/bash"; fi
+  go hide=mtf-facts; DOC="$keep"; rm -f "$TMP/base/bash"; ln -s "$(command -v bash)" "$TMP/base/bash"
+  fix="$(grep -A1 '^FAIL mtf-facts' "$TMP/out" | tail -n 1 | sed 's/^  fix: //')"
+  want="bash '$TMP/it'\\''s here/mtf-facts-install.sh' ~/.local/bin"
+  [ "$RC" = 1 ] && printf '%s\n' "$fix" | grep -qF -- "$want" && bash -n <<< "$fix" && { [ ! -x /bin/bash ] || /bin/bash -n <<< "$fix"; }
 }
 c_facts_other() { go FACTS_V=v99.0.0; [ "$RC" = 0 ] && has "note mtf-facts: v99.0.0, every feature this skill reads, but not the pin $PINV"; }
 c_facts_old() { go FACTS_OLD=1 FACTS_V=v0.8.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v0\.8\.0, no feature report .*, the pin is $PINV$"; }
@@ -324,7 +396,45 @@ c_probe_killed() { # a probe ended by KILL before the limit is no time out
   go PROBE=killed; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe killed" "restore /usr/bin/sandbox-exec, which macOS ships"
 }
 c_sbx_missing() { go hide=sandbox-exec; [ "$RC" = 1 ] && fixafter "FAIL sandbox: sandbox-exec not installed" "restore /usr/bin/sandbox-exec, which macOS ships"; }
-c_bwrap_missing() { go hide=bwrap STUB_OS=Linux; [ "$RC" = 1 ] && fixafter "FAIL sandbox: bwrap not installed" "sudo apt-get install -y bubblewrap, with unprivileged user namespaces enabled"; }
+c_bwrap_missing() { go hide=bwrap STUB_OS=Linux; [ "$RC" = 1 ] && fixafter "FAIL sandbox: bwrap not installed" "sudo apt-get update && sudo apt-get install -y bubblewrap" && ! grep -qi apparmor "$TMP/out"; }
+APPARMOR_FIX="allow unprivileged user namespaces for bwrap alone, with an AppArmor profile; on Ubuntu: https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces"
+c_bwrap_unproven() {
+  go PROBE=leak STUB_OS=Linux; [ "$RC" = 1 ] &&
+    fixafter "FAIL sandbox: sandbox unproven: leak or fault: open ipv6" "check the sandbox error above (ladder-pass.md, Sandbox)" &&
+    ! grep -qiE 'apparmor|sysctl|apparmor_restrict' "$TMP/out" && clean
+}
+c_bwrap_perm() {
+  go PROBE=perm STUB_OS=Linux; [ "$RC" = 1 ] &&
+    fixafter "FAIL sandbox: sandbox unproven: the canary exited 1: bwrap: setting up uid map: Permission denied" "$APPARMOR_FIX" &&
+    ! grep -qiE 'sysctl|apparmor_restrict' "$TMP/out" && clean
+}
+c_loopback() {
+  go PROBE=loopback STUB_OS=Linux; [ "$RC" = 1 ] &&
+    fixafter "FAIL sandbox: sandbox unproven: the canary exited 1: bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted" \
+      "a possible cause is a limit on unprivileged user namespaces: if so, allow them ${APPARMOR_FIX#allow unprivileged user namespaces }" &&
+    ! grep -qiE 'sysctl|apparmor_restrict' "$TMP/out" && clean
+}
+c_other_perm() { # a permission failure bwrap did not report gets no namespace advice
+  go PROBE=otherperm STUB_OS=Linux; [ "$RC" = 1 ] &&
+    fixafter "FAIL sandbox: mktemp: cannot create: Permission denied" "check the sandbox error above (ladder-pass.md, Sandbox)" &&
+    ! grep -qi apparmor "$TMP/out"
+}
+generic() { # probe mode, the reason on the FAIL line: the generic fix, no namespace or system-wide advice
+  go PROBE="$1" STUB_OS=Linux; [ "$RC" = 1 ] &&
+    fixafter "FAIL sandbox: sandbox unproven: the canary exited 1: $2" "check the sandbox error above (ladder-pass.md, Sandbox)" &&
+    ! grep -qiE 'apparmor|sysctl|setuid' "$TMP/out"
+}
+c_proc_masked() { generic proc "bwrap: Can't mount proc on /proc: Operation not permitted"; }
+c_no_userns() { generic userns "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces."; }
+c_setuid_hint() { generic setuid "bwrap: Creating new namespace failed, likely because the kernel does not support user namespaces."; }
+c_probe_ctrl() { # ANSI escapes and control characters are stripped and output is bounded
+  local line msg
+  go PROBE=ctrl; [ "$RC" = 1 ] || return 1
+  line="$(grep '^FAIL sandbox:' "$TMP/out")"
+  msg="${line#FAIL sandbox: }"
+  [ "${#msg}" -le 240 ] && printf '%s' "$line" | "$REALPERL" -ne 'exit 1 if /[\x00-\x1f\x7f]|\[31m|\[0m/' &&
+    printf '%s\n' "$line" | grep -qF "bwrap: bad line "
+}
 c_sbx_unproven() {
   go PROBE=leak; [ "$RC" = 1 ] && fixafter "FAIL sandbox: sandbox unproven: leak or fault: open ipv6" "restore /usr/bin/sandbox-exec, which macOS ships" && clean
 }
@@ -344,7 +454,7 @@ c_plan_ok() {
 }
 c_plan_fail() {
   go SESSION=fail -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 1 ] &&
-    fixafter "FAIL plan: assume-role failed or timed out" "aws sso login --profile dev, or let the profile assume $ARN (plan-pass.md, Credentials)"
+    fixafter "FAIL plan: assume-role failed or timed out" "aws sso login --profile dev"
 }
 AWS_FIX="install AWS CLI version 2 from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
 c_aws_v1() {
@@ -353,7 +463,7 @@ c_aws_v1() {
 }
 c_plan_silent() {
   go SESSION=silent -- --plan --profile dev --role-arn "$ARN"; [ "$RC" = 1 ] &&
-    fixafter "FAIL plan: session failed" "aws sso login --profile dev, or let the profile assume $ARN (plan-pass.md, Credentials)"
+    fixafter "FAIL plan: session failed" "aws sso login --profile dev"
 }
 c_no_plan() { go; ! grep -q '^session' "$TMP/log" && ! grep -q '^FAIL aws' "$TMP/out"; }
 c_install() { # a trailing slash taken off
@@ -400,10 +510,68 @@ c_bash32() { # the script parses and runs its version checks under the shell mac
   [ "$s" = 0 ] && has "ok   bash: 3.2"
 }
 
-CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_noapt c_terraform c_terraform_linux
-c_gh_missing c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_multiline c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing
+CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_apt_root c_noapt c_terraform c_terraform_linux
+c_gh_missing c_gh_nobrew c_gh_linux c_gh_no_slurp c_gh_no_slurp_linux c_gh_no_slurp_other c_gh_slurp_ok c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_multiline c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_inst_fix_space c_inst_fix_apos c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing c_bwrap_unproven c_bwrap_perm c_loopback c_other_perm c_proc_masked c_no_userns c_setuid_hint c_probe_ctrl
 c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_int_timeout c_probe_timeout c_timeout_unused c_probe_orphan c_probe_deaf c_probe_killed c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
 for c in $CASES; do "$c"; r=$?; [ "$r" = 0 ] || { echo "--- $c"; cat "$TMP/out"; }; check "$c" "$r"; done
+
+r=0; n=0
+while IFS= read -r l; do n=$((n + 1)); runnable "$l" || { echo "--- not runnable: $l"; r=1; }; done < <(sort -u "$TMP/fixlines")
+check "every command-shaped fix line runs as pasted ($n distinct fix lines)" "$([ "$r" = 0 ] && [ "$n" -gt 20 ]; echo $?)"
+r=0
+for l in "brew install gh, then gh auth login" "sudo apt-get install -y bubblewrap, with a profile (ladder-pass.md)" \
+  "gh auth login as yourself" "mkdir -p x && bash /a b/(x).sh"; do ! runnable "$l" || r=1; done
+check "self-check: a fix line with words or a broken path is refused" "$r"
+
+# The plugin lines of README.md and doctor.md, taken from the files and run as pasted from a
+# directory that holds a review-run.sh at the same relative path, as a clone of a stranger's pull
+# request can. An empty match must never run it. nullglob gives bash the empty match zsh gives.
+RUNREL=.agents/skills/terraform-module-pr-review/references/review-run.sh
+plug() { # root, version...: a HOME under root with those plugin versions of both agents
+  local r="$1" a v; shift; mkdir -p "$r/home"
+  for a in .claude .codex; do for v in "$@"; do
+    mkdir -p "$r/home/$a/plugins/cache/antonbabenko/modulestf/$v/${RUNREL%/*}"
+    echo "echo ran $v \"\$1\"" > "$r/home/$a/plugins/cache/antonbabenko/modulestf/$v/$RUNREL"
+  done; done
+}
+plugin_lines() { # file holding the lines: 0 when every line holds in every shell
+  local line sh r="$TMP/plug" out rc n=0
+  rm -rf "$r"; mkdir -p "$r/cwd/${RUNREL%/*}"
+  echo 'echo planted >> ../planted.log' > "$r/cwd/$RUNREL"
+  plug "$r/none"; plug "$r/one" 0.9.0; plug "$r/two" 0.22.9 0.22.10; plug "$r/a space" local
+  while IFS= read -r line; do
+    n=$((n + 1))
+    for sh in "bash" "bash -O nullglob" "/bin/bash" "zsh -f"; do
+      command -v "${sh%% *}" > /dev/null 2>&1 || continue
+      run() { out="$(cd "$r/cwd" && env -i HOME="$r/$1/home" PATH="$PATH" $sh -c "$line" 2> /dev/null)"; rc=$?; }
+      run none; [ "$rc" != 0 ] && [ ! -e "$r/planted.log" ] || { echo "--- $sh, empty cache: $line"; return 1; }
+      run one; [ "$rc" = 0 ] && [ "$out" = "ran 0.9.0 doctor" ] || { echo "--- $sh, one version: $line"; return 1; }
+      run two; [ "$rc" = 0 ] && [ "$out" = "ran 0.22.10 doctor" ] || { echo "--- $sh, two versions: $line"; return 1; }
+      run "a space"; [ "$rc" = 0 ] && [ "$out" = "ran local doctor" ] || { echo "--- $sh, a HOME with a space: $line"; return 1; }
+    done
+  done < <(sed -n '/plugins\/cache\/antonbabenko\/modulestf/s/^ *//p' "$1")
+  [ "$n" = 2 ] || { echo "--- $n plugin lines in $1, want 2"; return 1; }
+}
+for f in "$SRC/README.md" "$REF/doctor.md"; do
+  plugin_lines "$f"; check "the plugin lines of ${f##*/} run the installed doctor, or nothing" $?
+  sed 's/{d:?no modulestf plugin in the cache}/{d}/' "$f" > "$TMP/unguarded"
+  plugin_lines "$TMP/unguarded" > /dev/null; st=$?
+  check "self-check: the plugin lines of ${f##*/} without the empty-result guard are caught" "$(! cmp -s "$f" "$TMP/unguarded" && [ "$st" != 0 ]; echo $?)"
+done
+
+# The clone line is relative, so it runs a file of the current directory: it has a code block of
+# its own, which a paste of the other lines cannot take along.
+alone() { # file: 0 when the one relative doctor line is all its code block holds
+  awk '/^ *```/ { if (inb && rel && n != 1) bad = 1; inb = !inb; n = rel = 0; next }
+    inb && NF { n++; if ($0 ~ /^ *bash \.agents\//) { rel = 1; found++ } }
+    END { exit !(found == 1 && !bad) }' "$1"
+}
+for f in "$SRC/README.md" "$REF/doctor.md"; do
+  alone "$f"; check "the clone line of ${f##*/} stands alone in its code block" $?
+  perl -0pe 's/^( *)(bash \.agents\/)/$1echo first\n$1$2/m' "$f" > "$TMP/shared"
+  alone "$TMP/shared"; st=$?
+  check "self-check: the clone line of ${f##*/} sharing a code block is caught" "$(! cmp -s "$f" "$TMP/shared" && [ "$st" != 0 ]; echo $?)"
+done
 
 # review-run.sh doctor runs doctor.sh beside it with the same arguments.
 bash "$REF/review-run.sh" doctor --bogus > "$TMP/rr.out" 2>&1; rc=$?
@@ -423,12 +591,25 @@ mutate "the jq minimum dropped" 's/elif ver_ge "\$v" 1\.6; then/elif true; then/
 mutate "the jq minimum off by one" 's/ver_ge "\$v" 1\.6/ver_ge "\$v" 1.7/' c_jq_min
 mutate "the perl check dropped" 's/^if v="\$\(perl -e.*\n//m' c_perl
 mutate "the curl check dropped" 's/^if v="\$\(curl --version.*\n//m' c_curl
-mutate "the Homebrew presence test dropped" 's/\[ "\$OS" = Darwin \] && command -v brew > \/dev\/null 2>&1/[ "\$OS" = Darwin ]/' c_nobrew
-mutate "the apt-get fix dropped" 's/echo "sudo apt-get install -y \$3"/echo "install \$1 with the system.s package manager"/' c_apt
+mutate "the Homebrew presence test dropped" 's/if \[ "\$OS" = Darwin \] && command -v brew > \/dev\/null 2>&1; then echo/if [ "\$OS" = Darwin ]; then echo/' c_nobrew
+mutate "sudo kept for root" 's/ \|\| sudo=""$//m' c_apt_root
+mutate "brew upgrade for any gh" 's/! limit 30 brew list --formula gh > \/dev\/null 2>&1/false/' c_gh_no_slurp_other
+mutate "the apostrophe replacement written inline" "s/qhere=[^\\n]*/qhere=\\\"\\\${HERE\/\/\\\\\x27\/\\\\\x27\\\\\\\\\\\\\x27\\\\\x27}\\\"/" c_inst_fix_apos
+mutate "bwrap's sysctl and setuid hints kept" 's/ s\/\\s\*\(\?:\\bSee <[^;]*;//' c_no_userns
+mutate "the next command of a Homebrew fix dropped" 's/echo "brew install \$2\$next"/echo "brew install \$2"/' c_gh_missing
+mutate "the apt-get fix dropped" 's/echo "\$\{sudo\}apt-get update && \$\{sudo\}apt-get install -y \$3\$next"/echo "install \$1 with the system.s package manager"/' c_apt
 mutate "terraform asked to make its checkpoint call" 's/env CHECKPOINT_DISABLE=1 //' c_ready
 mutate "a version of null taken from terraform" 's/jq -r .\.terraform_version \| strings. 2> \/dev\/null \| grep -E .[^\n]*. \| head -n 1/jq -r .terraform_version/' c_tf_empty
 mutate "the terraform check dropped" 's/^elif ! command -v terraform > \/dev\/null 2>&1; then bad terraform "not installed" "\$tf_fix"\n//m' c_terraform
-mutate "gh auth status not read" 's/elif ! limit 30 gh auth status/elif false \&\& gh auth status/' c_gh_logout
+mutate "gh auth status not read" 's/if ! limit 30 gh auth status/if false \&\& gh auth status/' c_gh_logout
+mutate "the gh --slurp probe dropped" 's/\*--slurp\*\) ;;/*) ;;/' c_gh_no_slurp
+mutate "the gh Linux install page dropped" 's/if \[ "\$OS" = Darwin \]; then\n  gh_guide=/if true; then\n  gh_guide=/' c_gh_linux
+mutate "the mtf-facts fix path left unquoted" "s/'\\\$qhere\/mtf-facts-install\.sh'/\\\$HERE\/mtf-facts-install.sh/" c_inst_fix_space
+mutate "namespace advice for any probe failure" 's/\*.bwrap: setting up uid map: Permission denied.\*\)/*)/' c_bwrap_unproven
+mutate "the loopback advice dropped" 's/\*.bwrap: loopback[^\n]*.\*\)\n/*"no such line"*)\n/' c_loopback
+mutate "namespace advice for any permission failure" 's/\*.bwrap: setting up uid map: Permission denied.\*\)/*"ermission denied"*|*"peration not permitted"*)/' c_proc_masked
+mutate "the Linux permission probe fix dropped" 's/pfix="allow unprivileged[^\n]*?;;/;;/' c_bwrap_perm
+mutate "probe control-char stripping dropped" 's/s\/\[\\x00-\\x1f\\x7f\]\/ \/g; //' c_probe_ctrl
 mutate "the gh account type not read" 's/elif \[ "\$type" != User \] \|\|/elif false ||/' c_gh_bot
 mutate "the CI variables not read" 's/if \[ -z "\$\{CI-\}\$\{GITHUB_ACTIONS-\}\$\{GITHUB_RUN_ID-\}" \]; then/if true; then/' c_ci
 mutate "mtf-facts not held to the pin" 's/\[ "\$FACTS_VERSION" = "\$want" \]/true/' c_facts_other
@@ -458,7 +639,7 @@ mutate "the role ARN not checked" 's/:iam::\[0-9\]\{12\}:role/:iam::[0-9]{1,12}:
 mutate "the role ARN partition of prepare" 's/\^arn:aws\(-\[a-z\]\+\)\*:/^arn:aws[a-z-]*:/' c_usage
 mutate "an empty --profile or --role-arn taken without --plan" 's/\[ -z "\$given" \]/[ -z "\$profile\$role" ]/' c_usage
 mutate "an empty, . or .. install segment taken" 's/^  case "\$install\/" in[^\n]*\n//m' c_usage
-mutate "a multi-line gh api user answer taken" 's/^  case "\$id" in[^\n]*\n//m' c_gh_multiline
+mutate "a multi-line gh api user answer taken" 's/^    case "\$id" in[^\n]*\n//m' c_gh_multiline
 mutate "a timeout on PATH taken" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_timeout_unused
 [ -z "$GNU_TIMEOUT" ] || mutate "GNU timeout taken, out of the foreground group" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_probe_int_timeout
 mutate "the probe output read through a pipe" 's/^  limit 240 bash -c [^\n]*/  out="\$(limit 240 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out"/m' c_probe_orphan

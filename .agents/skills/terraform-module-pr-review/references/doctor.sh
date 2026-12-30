@@ -7,8 +7,9 @@
 #   bash review-run.sh doctor ...   the same, through the run script
 #
 # One line per check: "ok", "FAIL" for a check a review needs, "note" for an optional one, each
-# FAIL and note followed by a "  fix:" line. Exit 0 when no check failed, 1 when one did, 2 a
-# usage error.
+# FAIL and note followed by a "  fix:" line. A fix that is a command is that one line, to paste as
+# it is; anything said in words about it stands on a line of its own below. Exit 0 when no check
+# failed, 1 when one did, 2 a usage error.
 set -uo pipefail
 export LC_ALL=C
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
@@ -51,9 +52,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 fails=0
+NL=$'\n'
+fixes() { echo "  fix: ${1//$NL/$NL  }"; } # the first line of the text is the fix line, each further one stands alone
 ok() { echo "ok   $1: $2"; }
-bad() { echo "FAIL $1: $2"; echo "  fix: $3"; fails=$((fails + 1)); }
-note() { echo "note $1: $2"; echo "  fix: $3"; }
+bad() { echo "FAIL $1: $2"; fixes "$3"; fails=$((fails + 1)); }
+note() { echo "note $1: $2"; fixes "$3"; }
 # seconds, command...: the command in its own process group, the whole group ended at the time
 # limit, which then exits 124, or on INT or TERM. Always perl, never timeout: GNU timeout moves
 # itself and the command out of the terminal's foreground group, where Ctrl-C does not reach them.
@@ -79,10 +82,14 @@ ver_ge() { # version, minimum: exit 0 when the first numeric version is at least
 }
 ver_of() { grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1; } # the first version in the input
 OS="$(uname -s)"
-pkg() { # tool, Homebrew name, apt name: how to install it on this machine
-  if [ "$OS" = Darwin ] && command -v brew > /dev/null 2>&1; then echo "brew install $2"
-  elif [ "$OS" = Darwin ]; then echo "install Homebrew from https://brew.sh, then brew install $2"
-  elif command -v apt-get > /dev/null 2>&1; then echo "sudo apt-get install -y $3"
+pkg() { # tool, Homebrew name, apt name, [next command]: how to install it on this machine
+  local next="${4:+ && $4}" sudo="sudo "
+  # Without Homebrew no command can be the fix line: brew would not be found when pasted.
+  if [ "$OS" = Darwin ] && command -v brew > /dev/null 2>&1; then echo "brew install $2$next"
+  elif [ "$OS" = Darwin ]; then echo "install Homebrew from https://brew.sh"; echo "then run: brew install $2$next"
+  elif command -v apt-get > /dev/null 2>&1; then
+    [ "$(id -u 2> /dev/null)" != 0 ] || sudo=""
+    echo "${sudo}apt-get update && ${sudo}apt-get install -y $3$next"
   else echo "install $1 with the system's package manager"; fi
 }
 
@@ -112,27 +119,47 @@ elif v="$(limit 30 env CHECKPOINT_DISABLE=1 terraform version -json 2> /dev/null
 else bad terraform "terraform version -json gave no version" "$tf_fix"; fi
 
 # gh: logged in as a person; a bot or a CI environment turns posting off for every run.
-gh_fix="$(pkg gh gh gh), then gh auth login"
+# Commit reviews, pr-fix and pr-merge also need gh api --slurp, probed as a feature.
+if [ "$OS" = Darwin ]; then
+  gh_guide="https://github.com/cli/cli/blob/trunk/docs/install_macos.md"
+  gh_fix="$(pkg gh gh gh "gh auth login")"
+else
+  gh_guide="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+  gh_fix="install gh from $gh_guide${NL}then run: gh auth login"
+fi
 if ! needs gh perl; then :
 elif ! command -v gh > /dev/null 2>&1; then bad gh "not installed" "$gh_fix"
-elif ! limit 30 gh auth status --hostname github.com > /dev/null 2>&1; then bad gh "not logged in" "gh auth login"
 else
-  id="$(limit 30 gh api --hostname github.com user --jq '.login + " " + .type' 2> /dev/null)" || id=""
-  login="" type="" rest=""
-  case "$id" in *$'\n'*) id="" ;; esac # one line, or no answer: read takes only the first
-  read -r login type rest <<< "$id"
-  if ! [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]] || ! [[ "$type" =~ ^[A-Za-z]{1,32}$ ]] || [ -n "$rest" ]; then
-    bad gh "gh api user gave no valid answer" "gh auth status --hostname github.com, then gh auth login if the token is no longer valid"
-  elif [ "$type" != User ] || [[ "$login" == *"[bot]" ]]; then
-    note gh "logged in, but not as a person ($login, $type); reviews render and are never posted" "gh auth login as yourself"
-  else ok gh "logged in as $login"; fi
+  if ! limit 30 gh auth status --hostname github.com > /dev/null 2>&1; then bad gh "not logged in" "gh auth login"
+  else
+    id="$(limit 30 gh api --hostname github.com user --jq '.login + " " + .type' 2> /dev/null)" || id=""
+    login="" type="" rest=""
+    case "$id" in *$'\n'*) id="" ;; esac # one line, or no answer: read takes only the first
+    read -r login type rest <<< "$id"
+    if ! [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]] || ! [[ "$type" =~ ^[A-Za-z]{1,32}$ ]] || [ -n "$rest" ]; then
+      bad gh "gh api user gave no valid answer" "gh auth status --hostname github.com${NL}then run gh auth login if the token is no longer valid"
+    elif [ "$type" != User ] || [[ "$login" == *"[bot]" ]]; then
+      note gh "logged in, but not as a person ($login, $type); reviews render and are never posted" "gh auth login${NL}log in as yourself"
+    else ok gh "logged in as $login"; fi
+  fi
+  # Read whole, not piped to grep -q: under pipefail an early exit of grep could fail the pipeline.
+  case "$(limit 30 gh api --help 2>&1 < /dev/null)" in
+    *--slurp*) ;;
+    *)
+      # brew upgrade only for a gh that Homebrew installed.
+      gh_new="install a newer gh from $gh_guide"
+      [ "$OS" != Darwin ] || ! limit 30 brew list --formula gh > /dev/null 2>&1 || gh_new="brew upgrade gh${NL}install guide: $gh_guide"
+      note gh-slurp "gh api lacks --slurp; commit reviews, pr-fix and pr-merge need a newer gh" "$gh_new" ;;
+  esac
 fi
 # The test of review-run.sh prepare: a value that is set and not empty.
 if [ -z "${CI-}${GITHUB_ACTIONS-}${GITHUB_RUN_ID-}" ]; then ok ci "CI, GITHUB_ACTIONS and GITHUB_RUN_ID empty or unset"
 else note ci "CI, GITHUB_ACTIONS or GITHUB_RUN_ID is set; reviews render and are never posted" "unset CI GITHUB_ACTIONS GITHUB_RUN_ID"; fi
 
 # mtf-facts at the pinned release. --install-mtf-facts installs it with the checked installer first.
-inst_fix="mkdir -p ~/.local/bin && bash $HERE/mtf-facts-install.sh ~/.local/bin, with ~/.local/bin on PATH"
+q="'\\''" # through a variable: bash 3.2, the one macOS ships, keeps backslashes written in the replacement
+qhere="${HERE//\'/$q}"
+inst_fix="mkdir -p ~/.local/bin && bash '$qhere/mtf-facts-install.sh' ~/.local/bin && export PATH=\"\$HOME/.local/bin:\$PATH\"${NL}also add ~/.local/bin to PATH in your shell profile"
 if [ -n "$install" ]; then
   iout="$(bash "$HERE/mtf-facts-install.sh" "$install" 2>&1)"; irc=$?
   [ -z "$iout" ] || printf '%s\n' "$iout" | sed 's/^/     /'
@@ -156,9 +183,9 @@ fi
 
 # The sandbox the ladder pass proves before any fixture runs: sandbox-exec on macOS, bwrap on Linux.
 case "$OS" in
-  Darwin) sbx=sandbox-exec sbx_fix="restore /usr/bin/sandbox-exec, which macOS ships" ;;
-  Linux) sbx=bwrap sbx_fix="$(pkg bwrap bubblewrap bubblewrap), with unprivileged user namespaces enabled" ;;
-  *) sbx="" sbx_fix="" ;;
+  Darwin) sbx=sandbox-exec sbx_fix="restore /usr/bin/sandbox-exec, which macOS ships" probe_fix="$sbx_fix" ;;
+  Linux) sbx=bwrap sbx_fix="$(pkg bwrap bubblewrap bubblewrap)" probe_fix="check the sandbox error above (ladder-pass.md, Sandbox)" ;;
+  *) sbx="" sbx_fix="" probe_fix="" ;;
 esac
 if [ -z "$sbx" ]; then bad sandbox "no sandbox for $OS" "review on macOS or Linux"
 elif ! needs sandbox perl; then :
@@ -173,11 +200,23 @@ else
   # seconds hold the probe's sandboxed steps of 60 seconds each.
   limit 240 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null; rc=$?
   proven="$(grep '^sandbox proven' "$d/probe.out" 2> /dev/null | head -n 1 | cut -c1-200)"
-  why="$(grep -v '^canary' "$d/probe.out" 2> /dev/null | grep . | tail -n 1 | cut -c1-200)"
+  why="$(grep '^sandbox unproven:' "$d/probe.out" 2> /dev/null | head -n 1)"
+  [ -n "$why" ] || why="$(grep -v '^canary' "$d/probe.out" 2> /dev/null | grep . | tail -n 1)"
+  why="$(printf '%s' "$why" | perl -pe 's/\e(?:\[[0-9;?]*[ -\/]*[@-~]|\][^\a\e]*(?:\a|\e\\)|[@-Z\\-_])//g; s/[\x00-\x1f\x7f]/ /g; s/[^\x20-\x7e]//g; s/\A\s+|\s+\z//g; s/\s+/ /g; s/\s*(?:\bSee <|\bOn e\.g\.|\S*sysctl|bwrap must be installed setuid).*//; $_ = substr($_, 0, 240)')"
+  # Namespace advice only for the two bwrap failures the AppArmor restriction can cause, the second
+  # worded as a possible cause; a masked /proc or a kernel with no user namespaces is neither. Never
+  # a system-wide setting, so the reason above also drops bwrap's own sysctl and setuid hints.
+  pfix="$probe_fix"
+  aa="for bwrap alone, with an AppArmor profile; on Ubuntu: https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces"
+  case "$why" in
+    *'bwrap: setting up uid map: Permission denied'*) pfix="allow unprivileged user namespaces $aa" ;;
+    *'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted'*)
+      pfix="a possible cause is a limit on unprivileged user namespaces: if so, allow them $aa" ;;
+  esac
   if [ "$rc" = 0 ] && [ -n "$proven" ]; then ok sandbox "$proven"
-  elif [ "$rc" = 124 ]; then bad sandbox "probe timed out" "$sbx_fix"
-  elif [ -n "$proven" ]; then bad sandbox "probe ended with status $rc" "$sbx_fix"
-  else bad sandbox "${why:-probe gave no output}" "$sbx_fix"; fi
+  elif [ "$rc" = 124 ]; then bad sandbox "probe timed out" "$probe_fix"
+  elif [ -n "$proven" ]; then bad sandbox "probe ended with status $rc" "$probe_fix"
+  else bad sandbox "${why:-probe gave no output}" "$pfix"; fi
   cleanup
 fi
 
@@ -204,7 +243,7 @@ if [ "$plan" = true ]; then
   else
     why="$(printf '%s\n' "$err" | sed 's/^plan-session: //' | grep . | head -n 1 | cut -c1-200)"
     bad plan "${why:-session failed}" \
-      "aws sso login --profile $profile, or let the profile assume $role (plan-pass.md, Credentials)"
+      "aws sso login --profile $profile${NL}or let the profile assume $role (plan-pass.md, Credentials)"
   fi
 fi
 
