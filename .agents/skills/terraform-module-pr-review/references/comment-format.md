@@ -26,9 +26,11 @@ A behaviour object with an undemonstrated trigger ([verdict.md](verdict.md#undem
 
 A behaviour object with a covered trigger that adds or removes a resource ([verdict.md](verdict.md#added-resources)) adds the Resources added or removed section after the Changes no example creates section: one `added-trigger` row per such trigger, with its file, line and category.
 
+A run file with `owner_decisions` ([verdict.md](verdict.md#owner-decisions)) adds the Decided by the owner section right after section 4, when a decision matches a finding: the `decided-intro` row, then, in the order of the findings, one `decided-finding` row per matched finding with its `rule_id`, location, severity and summary, and under it the fixed line of its rule in place of a Fix, `decided-record` for `scope.boundary` and `scope.new-submodule` and `decided-merge` for `scope.composition` and `scope.new-module`. `{choice}` is the `decided-choice-default` row, `kept as is`, unless the run opted in to the owner's wording, which then renders in a code span. A matched finding is not listed in section 4, which drops its heading when no other finding is left, and is no item of the What to do section. When the matched findings alone block and the event is `COMMENT`, the verdict line is the `verdict-decided` row, the rationale ends with the `rationale-decided` row, and the What to do section opens with `todo-lead-decided`, or does not render when its list is empty. A run file without the key, or with no decision that matches, renders no such section and nothing else changes.
+
 A behaviour object with an identical trigger ([verdict.md](verdict.md#identical-plans)) adds the Changes the examples plan the same section after the Resources added or removed section: one `identical-trigger` row per such trigger, with its file, line, category and the examples the plan diff compared. It is information and no gap.
 
-Sections 1 to 3 carry no heading: the assessment and the rationale are paragraphs and the verdict line is bold. The What to do section and sections 4 to 8 each open with a `###` heading naming the section: `### What to do`, `### Findings`, `### Checks that could not run` (`### Examples not planned` when it holds covered skips only), `### Changes no example creates`, `### Resources added or removed`, `### Review depth`, `### Profile`, `### Pull request state`, `### Existing threads`, `### Conversation comments`. An omitted section drops its heading too. Where a section above says one line, it means the content under that heading. Inside section 4 each severity is a bold label on its own line, not a heading.
+Sections 1 to 3 carry no heading: the assessment and the rationale are paragraphs and the verdict line is bold. The What to do section and sections 4 to 8 each open with a `###` heading naming the section: `### What to do`, `### Findings`, `### Decided by the owner`, `### Checks that could not run` (`### Examples not planned` when it holds covered skips only), `### Changes no example creates`, `### Resources added or removed`, `### Review depth`, `### Profile`, `### Pull request state`, `### Existing threads`, `### Conversation comments`. An omitted section drops its heading too. Where a section above says one line, it means the content under that heading. Inside section 4 each severity is a bold label on its own line, not a heading.
 
 Nothing else. No checklist outside the What to do section, no emoji, no closing pleasantry, no offer to make the change.
 
@@ -45,6 +47,7 @@ The host render chooses one of two layouts. Verification depth is the same in bo
 7. Every rule 4 cause is in the cause table below. Covered skips are no cause. Any other unknown forces STANDARD: a triage run, a host signal that is unknown, a `review.*` finding, a `could_not_run` entry other than a cut of the description, a verification gap, an unverified trigger or claim, a behaviour step that did not run, an unresolved thread, or an example not planned for a reason outside the table.
 8. No `review.tool-disputed` note is present, and the run file carries `examples`, the counts the verdict line states.
 9. host.json names no earlier request for changes by the posting login: its Earlier review section has no COMPACT form.
+10. No finding matches an owner decision: the Decided by the owner section has no COMPACT form.
 
 STANDARD is the structure of [Section Order](#section-order) with its caps: the assessment 700 characters, a summary 500 and a fix 600. COMPACT has its own: the assessment 350 characters in one paragraph, a summary 200 and a fix 250, or 600 for a fix that starts with `needs decision:`. Nothing is cut. When every condition above holds but text is over a COMPACT cap, the body renders STANDARD instead, and the script prints one line before its last that names every offender, the assessment or a finding's id and field, each with its length and its limit: `rendered STANDARD, over the COMPACT limits: finding F-001 summary is 227 characters, limit 200`. Text over a STANDARD cap is refused, exit 2: one message names each finding, field, length and limit over it, `over the STANDARD limits: finding F-001 suggested_fix is 605 characters, limit 600; send the finding back to the reviewer`. The COMPACT caps of a finding are the [Length Targets](../../terraform-module-reviewer/references/findings-schema.md#length-targets) the handover states, so the reviewer writes to them by default; a finding over them is still valid.
 
@@ -88,6 +91,8 @@ A commit comment sits on its commit, so where it appears says what it reviewed. 
 A pull request body carries `### What to do` after the rationale and before `### Findings`. It lists what would change the verdict. It is a total function of the ladder rule that fired, the host signals, the number of unresolved threads, and each finding's severity, `rule_id`, count and location. It reads no summary and no fix, except that item 5 below searches each fix for one fixed phrase. It never rewords a finding or a fix. It does not render for approve, ladder rule 8, and never for a commit or a repository target. It never collapses, and [Collapsing Findings](#collapsing-findings) does not count it.
 
 At rule 4 it also does not render when its list would hold only `todo-optional-*` items and the `todo-gaps-*` line: the findings are in section 4 and the unknowns in section 5 already. In its place the `compact-action` line follows the verdict line, built from the [Cause Table](#cause-table) as COMPACT builds it. When a rule 4 cause is outside that table, it has no action clause, and no action line renders.
+
+A finding the owner decided ([verdict.md](verdict.md#owner-decisions)) forms no group here and is no item: nobody is asked for it again. When such findings alone block and the event is `COMMENT`, the lead is `todo-lead-decided` and the list holds only items 4 and 5; with no item the section does not render.
 
 A blocking group is a group of [Grouping Findings](#grouping-findings) whose severity is CRITICAL, HIGH or MEDIUM, whatever ladder rule fired. The disputed note forms no group here, and neither does a `review.*` rule, at any severity: those findings say how far the review reached, which the author cannot act on. They stay in section 4, and rule 4 counts them in item 6.
 
@@ -437,13 +442,15 @@ Scan for a named set. Scanning for every environment value instead would match o
 
 When the plan pass ran in runner mode, as section 1 defines it, also search the body for each `code-error` kept line of that pass, whole and without its leading `Error: `, and for every maximal run of non-whitespace characters in that line that is 16 characters or longer. A match of either blocks the render the same way, and the fix is a finding that names the class instead. The control is the rule in section 1 that a finding names the class; this search is only the backstop for a quote that slipped through, and a fragment shorter than 16 characters passes it.
 
+The owner's wording of a decision, when the run opted in to showing it ([verdict.md](verdict.md#owner-decisions)), is scanned as a part of its own, named `the owner's decision on finding <id>`, before it is shown. Without the opt-in it is not in the body at all.
+
 A match is reported as a bug in the render: say which pattern matched and where the text came from. Do not quietly strip the string and continue - a path in the body means something upstream is putting local state into findings, and that is worth knowing.
 
 ## At-mentions
 
 Finding summaries are rendered verbatim, and an at-sign can still reach the body through one, through a path, or through a code span. A quoted `@org/team` notifies a whole team that never asked.
 
-Before the body is shown, wrap every at-mention that is not already inside a code span in backticks: an at-sign followed by a name character, anywhere in the body. This neutralizes rather than blocks, because a path or a code span can legitimately contain one, and a blocked render would help nobody.
+Before the body is shown, wrap every at-mention that is not already inside a code span in backticks: an at-sign followed by a name character, anywhere in the body. This neutralizes rather than blocks, because a path or a code span can legitimately contain one, and a blocked render would help nobody. The owner's wording of a decision renders inside a code span and holds no backtick, so an at-sign in it notifies nobody.
 
 ## Host Render Strings
 
@@ -462,6 +469,14 @@ The rationale of section 3 takes one row per ladder rule. Rule 4 takes `rational
 | `rationale-3-conflict` | The branch has a merge conflict, and no finding or other host signal blocks merge, so this review is a comment and requests no changes (ladder rule 3). |
 | `rationale-3-conflict-unknown` | Some checks could not run, so a maintainer must also check them. |
 | `verdict-conflict` | Rebase needed before merge. |
+| `verdict-decided` | Blocked only by findings the owner has decided. No change is requested. |
+| `rationale-decided` | The owner decided every finding that blocks, as listed below, so this review is a comment and requests no changes. |
+| `todo-lead-decided` | No change is requested. The items below are optional. |
+| `decided-intro` | The owner decided the findings below after an earlier review. Each rule still applies, and this review does not ask for them again. |
+| `decided-finding` | - `{rule_id}` - {location} - {severity} - {summary} |
+| `decided-record` |   - Decided by the owner: {choice}. The rule still applies; record the exception in `docs/SCOPE.md` on the base branch, or change the code. |
+| `decided-merge` |   - Decided by the owner: {choice}. The rule still applies and no record clears it; merging the change accepts the exception. |
+| `decided-choice-default` | kept as is |
 | `rationale-4-triage` | A triage run leaves its deferred checks unknown. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4). |
 | `rationale-4-checks` | The check results could not be read, so a failing check may exist. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4). |
 | `rationale-4-checks-jobless` | A workflow ended without starting a job, so the repository's CI did not run. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4). |
