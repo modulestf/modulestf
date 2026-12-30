@@ -106,7 +106,7 @@ if [ -n "$old" ]; then
   [[ -n $parent && -z $more ]] && git merge-base --is-ancestor "$parent" "$base" &&
     [ "$(git diff --no-renames --name-only "$parent" "$old")" = "$PIN" ] &&
     [[ $(git log -1 --format=%s "$old") =~ ^fix\(pr-review\):\ Pin\ mtf-facts\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    die "stops: $BRANCH is not one commit of this job changing only the pin file. To resume, save what you need from it and delete the branch"
+    die "stops: $BRANCH is not one commit of this job changing only the pin file. To resume, merge its pull request, or save what you need from it and delete the branch"
 fi
 pr="$(jq -r '[.[] | select(.state == "open" and .base.ref == "master")][0].number // empty' <<< "$pulls")"
 # A person may amend the job's commit and keep its shape. With a pull request open, only the
