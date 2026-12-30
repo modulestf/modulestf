@@ -1,3 +1,12 @@
+## [0.22.16](https://github.com/modulestf/modulestf/compare/v0.22.15...v0.22.16) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pr-fix:** Keep what the pull request adds and take the user's decisions ([#369](https://github.com/modulestf/modulestf/issues/369)) ([5a27c3c](https://github.com/modulestf/modulestf/commit/5a27c3c263f5757191cfcd9f0fa4dcb9e55c1ea1))
+
+
+
 ## [0.22.15](https://github.com/modulestf/modulestf/compare/v0.22.14...v0.22.15) (2026-12-30)
 
 
