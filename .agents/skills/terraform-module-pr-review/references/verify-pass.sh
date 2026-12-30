@@ -49,7 +49,7 @@ DIR="$RUN/clone"
 CROOT="$(cd "$DIR" && pwd -P)"
 shift 2
 
-FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800
+FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800; RESOLVED=
 PLANREC=; ADDRS=; HOSTED=; NOPLAN=
 NL='
 '
@@ -68,6 +68,7 @@ while [ $# -gt 0 ]; do
     --results) RESULTS=${2:-} ;;
     --dir) ONLY="$ONLY${2:-}$NL" ;;
     --outside) OUTSIDE=${2:-} ;;
+    --resolved) [ "$CMD" = run ] && [ -f "${2:-}" ] || die "--resolved is for run and must name a readable file"; RESOLVED=$2 ;;
     --fix-paths) [ "$CMD" = run ] && [ -f "${2:-}" ] || die "--fix-paths is for run and must name a readable file"; FIXPATHS=$2 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -418,9 +419,10 @@ for my $l (split /\n/, $text) {
   push @{$cur->{lines}}, $l if $cur;
 }
 my $env = 0;
-unless ($infiles) {
+# A diagnostic that names a file and line is the configuration'"'"'s own, whatever stands beside it.
+my @located = grep { $_->{kind} eq "Error" && grep { /\A\s*on .+ line [0-9]+/ } @{$_->{lines}} } @diag;
+unless ($infiles || @located) {
   for my $g (grep { $_->{kind} eq "Error" } @diag) {
-    next if grep { /\A\s*on .+ line [0-9]+/ } @{$g->{lines}};
     my $t = lc join "\n", @{$g->{lines}};
     for my $m (@markers) {
       next unless index($t, $m) >= 0;
@@ -429,7 +431,7 @@ unless ($infiles) {
     }
   }
 }
-my ($line) = grep { /\A\s*Error:/ } split /\n/, $text;
+my ($line) = @located ? $located[0]{lines}[0] : grep { /\A\s*Error:/ } split /\n/, $text;
 ($line) = reverse grep { /\S/ } split /\n/, $text unless defined $line;
 $line //= "";
 $line =~ s/\A\s+|\s+\z//g;
@@ -813,6 +815,9 @@ def pnorm: if . == "equal" then {result: ., reason: null}
   exit 0
 fi
 
+# Commands below run in the clone, where a relative or empty entry of PATH would name the head's files.
+CALLERPATH=$PATH
+PATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | grep '^/' | paste -sd: -)"; export PATH
 HEAD="$(git -C "$DIR" rev-parse HEAD 2> /dev/null)"
 sha_ok "$HEAD" || die "the clone has no head commit"
 dirs_list "$W/list.tsv"
@@ -902,7 +907,15 @@ verify() { # tree root, module root, example directory: sets SIDEJ, then drops a
 }
 verify_side() { # tree root, module root, example directory: sets SIDEJ to one side object
   INIT=; VALID=; LINE=
+  if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"; return; fi
   if [ -z "$TFV" ]; then SIDEJ="$(side 127 "" not-run-environment "$NOTF")"; return; fi # nothing to run
+  # The version recorded is the version that runs here, asked before anything else does
+  CAP_QUIET_ERR=1 tf 30 "$1/$3" version -json
+  if [ "$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)" != "$TFV" ]; then
+    if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"
+    else SIDEJ="$(side 127 "" not-run-environment "terraform printed another version in this example than the $TFV this run recorded (verify-pass.md, The terraform binary)")"; fi
+    return
+  fi
   if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"; return; fi
   # The acquired tree only for an example with no lock file: terraform cannot check a lock
   # file's zip hashes against an unpacked tree, while a download checks them.
@@ -965,32 +978,21 @@ base_ready() { # the merge base worktree for a re-run, added once; a fetch or ad
     { rm -rf -- "$BTREE"; BASEFAIL=1; return 1; }
 }
 
-# The terraform binary itself, found once by tf-resolve.sh, before any code of the head runs: every
-# command after it starts the binary directly, never a version manager's shim.
-TFV=; TFBIN=
-NOTF="no terraform binary found behind the terraform on PATH: set a default version in your version manager, or put the real terraform binary first on PATH (verify-pass.md, Environment)"
-tf_find() { # [version]: sets TFBIN and TFV, with a binary that prints its version in the environment above
-  bl=$(left); [ "$bl" -lt 60 ] || bl=60
-  CAP_QUIET_ERR=1 run_capped "$bl" "$W/found.txt" / bash "$HERE/tf-resolve.sh" "$W/empty" "$@" || return 1
-  TFBIN="$(sed -n 1p "$W/found.txt")"
-  case "$TFBIN" in '' | "$RUN"/* | "$CROOT"/*) TFBIN=; return 1 ;; esac
-  CAP_QUIET_ERR=1 tf 30 "$W/empty" version -json
-  TFV="$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)"
-  printf '%s\n' "$TFV" | grep -Eqx '[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*' || { TFV=; TFBIN=; return 1; }
-}
-if command -v terraform > /dev/null 2>&1; then
-  mkdir "$W/empty"
-  if ! tf_find; then
-    # No default version: the one the clone's root names, read as text, a plain X.Y.Z and installed.
-    v="$({ git -C "$DIR" cat-file blob HEAD:.terraform-version; git -C "$DIR" cat-file blob HEAD:.tool-versions | sed -n 's/^terraform[[:space:]]\{1,\}//p'; } 2> /dev/null |
-      sed 's/[[:space:]]*$//' | grep -Ex '[0-9]{1,4}[.][0-9]{1,4}[.][0-9]{1,4}' | head -n 1)"
-    [ -z "$v" ] || tf_find "$v"
-  fi
-  [ -n "$TFV" ] || echo "verify-pass.sh: $NOTF" >&2
-  HAVE_TF=1
-else
-  HAVE_TF=0
-fi
+# The terraform binary, resolved once by tf-resolve.sh before any code of the head runs, or by a
+# caller that ran it before it cleared the environment (--resolved). Every command starts that file.
+TFV=; TFBIN=; NOTF=; HAVE_TF=1
+mkdir "$W/empty"
+if [ -n "$RESOLVED" ]; then cp -- "$RESOLVED" "$W/found.txt"
+else bl=$(left); [ "$bl" -lt 120 ] || bl=120; CAP_QUIET_ERR=1 run_capped "$bl" "$W/found.txt" "$PWD" env PATH="$CALLERPATH" bash "$HERE/tf-resolve.sh" "$W/empty" "$DIR"; fi
+IFS="$(printf '\t')" read -r st a b < "$W/found.txt" || st=
+case "$st" in
+  ok) TFV=$a; TFBIN=$b ;;
+  absent) HAVE_TF=0 ;;
+  *) # the record, which can become public, gets the code; the message, which names a local file, the log
+    [ "$st" = no ] || { a=no-answer; b="tf-resolve.sh gave no answer"; }
+    NOTF="no certain terraform binary: $a; MTF_TERRAFORM names one by its absolute path (verify-pass.md, The terraform binary)"
+    echo "verify-pass.sh: $b" >&2 ;;
+esac
 
 TAB="$(printf '\t')"
 : > "$W/dirs.jsonl"

@@ -31,10 +31,8 @@ cat > "$TMP/bin/terraform" <<EOF
 # provider code of the head writes the clone's .git (hostile-git/plant.sh)
 [ ! -f "$TMP/plant.on" ] || case "\$(git rev-parse --show-toplevel)" in */clone) sh "$PLANT" "\$(git rev-parse --show-toplevel)" "$TMP/planted" "\$(cat "$TMP/plant.on")" ;; esac
 echo "\${PWD##*/} \$*" >> "$TMP/tf.log"
-# as terraform does: the path it was started by, in its log
-[ "\${TF_LOG:-}" != info ] || { echo "2026-01-01T00:00:00Z [INFO]  CLI args: []string{\"\$0\", \"version\"}"; exit 0; }
-# tf-resolve.sh asks each candidate for its version, with an empty directory as its home
-case "\$HOME" in */verify/empty) echo '{"terraform_version":"1.9.8"}'; exit 0 ;; esac
+# tf-resolve.sh asks for its version, with a new empty directory as its home
+case "\$HOME" in */tfr.??????) echo '{"terraform_version":"1.9.8"}'; exit 0 ;; esac
 # every variable name terraform gets, but the ones this shell sets itself
 perl -e 'print join(" ", shift, grep { !/\A(PWD|OLDPWD|SHLVL|_)\z/ } sort keys %ENV), "\n"' "\$1" >> "$TMP/env.log"
 EXPECT_CACHE="\${TF_DATA_DIR%/verify/data/*}/plugin-cache"
@@ -51,7 +49,8 @@ h="\$(git config --get credential.helper)"; [ -z "\$h" ] || echo "credential hel
 echo "\${TMPDIR:-}" >> "$TMP/tmpdir.log"
 echo "\$PWD \$1 \${TF_DATA_DIR:-none}" >> "$TMP/dd.log"
 case "\$1" in
-version) echo '{"terraform_version":"1.9.8","platform":"darwin_arm64"}' ;;
+version) # an example with version.other is one where the file named starts another terraform
+  if [ -f version.other ]; then echo '{"terraform_version":"1.5.7"}'; else echo '{"terraform_version":"1.9.8","platform":"darwin_arm64"}'; fi ;;
 init)
   # an init with the acquired tree fails
   if [ "\$TF_CLI_CONFIG_FILE" != /dev/null ] && [ -f "$TMP/mirror.absent" ]; then
@@ -60,6 +59,9 @@ init)
   # as terraform does: the data directory, and a lock file in the working directory
   mkdir -p "\${TF_DATA_DIR:-.terraform}/modules"
   [ -e .terraform.lock.hcl ] || echo '# generated' > .terraform.lock.hcl
+  if [ -f init.both ]; then
+    printf 'Error: Failed to query available provider packages\n\nGet "https://registry.example.invalid/x": dial tcp: no route\n\nError: Unsupported argument\n\n  on main.tf line 1, in module "b":\n   1: module "b" { bogus = 1 }\n'; exit 1
+  fi
   if [ -f init.slow ]; then
     (sleep 3; : > "$TMP/survivor") &
     sleep 30
@@ -81,6 +83,9 @@ validate)
   if [ \${#TMPDIR} -gt 86 ]; then
     printf 'Error: Failed to load plugin schemas\n\nError while loading schemas for plugin components: Failed to obtain provider schema: Could not load the schema for provider registry.terraform.io/hashicorp/aws: failed to instantiate provider "registry.terraform.io/hashicorp/aws" to obtain schema: Unrecognized remote plugin message:\n'; exit 1
   fi
+  if [ -f validate.both ]; then
+    printf 'Error: Failed to query available provider packages\n\nGet "https://registry.example.invalid/x": dial tcp: no route\n\nError: Unsupported argument\n\n  on main.tf line 1, in module "b":\n   1: module "b" { bogus = 1 }\n'; exit 1
+  fi
   if [ -f validate.fail ]; then
     printf 'Error: Missing required argument\n\n  on main.tf line 1:\n   1: dial tcp\n'; exit 1
   fi ;;
@@ -88,6 +93,9 @@ esac
 exit 0
 EOF
 chmod +x "$TMP/bin/terraform"
+# The stub is a script, so it is named by the user's own setting; tests/tf-resolve-test.sh has the
+# cases with native binaries and version managers.
+export MTF_TERRAFORM="$TMP/bin/terraform"
 
 # mtf-facts affected, stubbed: logs its arguments and prints facts.out, or fails.
 mkdir -p "$TMP/facts"
@@ -310,7 +318,7 @@ for sh in bash zsh; do
   check "$sh: a version bump across a major is verified" \
     "$(q "$O" "$(d bumpmajor '.reason == "verified" and .head.record == "code-result"')")"
   check "$sh: terraform runs only init -backend=false, validate and version" \
-    "$(grep -vE '^[^ ]+ (init -backend=false -input=false -no-color|validate -no-color)$|^empty version( -json)?$' "$TMP/tf.log" | grep . > /dev/null; [ $? = 1 ]; echo $?)"
+    "$(grep -vE '^[^ ]+ (init -backend=false -input=false -no-color|validate -no-color)$|^[^ ]+ version -json$' "$TMP/tf.log" | grep . > /dev/null; [ $? = 1 ]; echo $?)"
   check "$sh: a skipped example runs nothing" "$(grep -q '^bump ' "$TMP/tf.log"; [ $? = 1 ]; echo $?)"
   check "$sh: no credential or inherited terraform setting reaches terraform, the cache is the run's" \
     "$([ ! -s "$TMP/leak.log" ]; echo $?)"
@@ -378,58 +386,62 @@ for sh in bash zsh; do
   perl -pe 's/grep \{ defined \$ENV\{\$_\} \} //' "$VP" > "$TMP/vp-undef.sh"
   got="$(unsetrun "$TMP/vp-undef.sh")"
   check "$sh: the mutation that sets an unset listed variable is caught" "$( ! cmp -s "$VP" "$TMP/vp-undef.sh" && [ -n "$got" ] && [ "$got" != "$(names init "$OWN")" ]; echo $?)"
-  # A version manager's shim: started once, in an empty directory with the caller's environment, to
-  # find the binary; it needs SHIM_DATA, loads SHIM_SECRET, and starts version 1.9.8 only.
-  # Without SHIM_DEFAULT it has no default version, as asdf with no version file.
-  mkdir -p "$TMP/shim"
-  cat > "$TMP/shim/terraform" <<SHIM
-#!/bin/sh
-echo "\$PWD \$*" >> "$TMP/shim.log"
-export SHIM_SECRET=loaded
-v="\${ASDF_TERRAFORM_VERSION:-\${SHIM_DEFAULT:-}}"
-if [ -z "\${SHIM_DATA:-}" ] || [ "\$v" != 1.9.8 ]; then echo "No version is set for command terraform"; exit 126; fi
-exec "$TMP/bin/terraform" "\$@"
-SHIM
-  chmod +x "$TMP/shim/terraform"
-  shimrun() { # script, example, version file, its text, assignments: the messages; results in $Rs/v.json
-    Rs="$(newrun)"; : > "$TMP/shim.log"; : > "$TMP/env.log"; sx=$1 se=$2 sf=$3 st=$4; shift 4
-    if [ -n "$sf" ]; then printf '%s\n' "$st" > "$Rs/clone/$sf"; git -C "$Rs/clone" add -A; git -C "$Rs/clone" -c user.name=t -c user.email=t@example.invalid commit -qm v; fi
-    env -u SHIM_DATA -u SHIM_DEFAULT -u ASDF_TERRAFORM_VERSION PATH="$TMP/shim:/usr/bin:/bin" "$@" "$sh" "$sx" run "$Rs" --files "$TMP/files.json" \
-      --base "$BASE" --out "$Rs/v.json" --dir "examples/$se" > "$TMP/shim.msg" 2>&1
+  # The terraform binary (tf-resolve.sh). No certain one: nothing starts, the record holds the code
+  # alone, and the message with the file's path goes to standard error.
+  mkdir -p "$TMP/wrap"; printf '#!/bin/sh\necho started >> "%s"\nexec "%s" "$@"\n' "$TMP/wrap.log" "$TMP/bin/terraform" > "$TMP/wrap/terraform"; chmod +x "$TMP/wrap/terraform"
+  tfrun() { # script, example, PATH, more arguments: the results in $Rs/v.json, the messages in tf.msg
+    Rs="$(newrun)"; : > "$TMP/tf.log"; rm -f "$TMP/wrap.log"; sx=$1 se=$2 sp=$3; shift 3
+    [ ! -f "$TMP/other" ] || : > "$Rs/clone/examples/$se/version.other"
+    (cd "${WHERE:-$TMP}" && PATH="$sp" "$sh" "$sx" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir "examples/$se" "$@") > "$TMP/tf.msg" 2>&1
   }
-  shimok() { # the example ran, and the shim ran only in the empty directory and handed nothing on
-    [ "$(q "$Rs/v.json" ".terraform_version == \"1.9.8\" and ($(d codeok '.head.record == "code-result" and .head.validate == 0'))")" = 0 ] &&
-      ! grep -Ev '/verify/empty version( -json)?$' "$TMP/shim.log" > /dev/null && grep '^validate ' "$TMP/env.log" > /dev/null && ! grep SHIM_ "$TMP/env.log" > /dev/null; }
-  shimrun "$VP" codeok "" "" SHIM_DATA=x SHIM_DEFAULT=1.9.8
-  check "$sh: behind a shim the binary runs directly, with nothing the shim needs or loads" "$(shimok && [ ! -s "$TMP/shim.msg" ]; echo $?)"
-  perl -pe 's/TF_CLI_CONFIG_FILE="\$TFCFG" "\$TFBIN" "\$@"/TF_CLI_CONFIG_FILE="\$TFCFG" SHIM_DATA=x SHIM_DEFAULT=1.9.8 terraform "\$@"/' "$VP" > "$TMP/vp-shim.sh"
-  shimrun "$TMP/vp-shim.sh" codeok "" "" SHIM_DATA=x SHIM_DEFAULT=1.9.8
-  check "$sh: the mutation that starts the shim for every command is caught" "$( ! cmp -s "$VP" "$TMP/vp-shim.sh" && ! shimok; echo $?)"
-  shimrun "$VP" initfail "" "" SHIM_DATA=x SHIM_DEFAULT=1.9.8
-  check "$sh: behind a shim a located diagnostic stays the change's own" \
-    "$(q "$Rs/v.json" "$(d initfail '.head.record == "init-failed" and .head.line == "Error: Unsupported argument"')")"
-  for x in ".terraform-version 1.9.8" ".tool-versions terraform 1.9.8"; do
-    shimrun "$VP" codeok "${x%% *}" "${x#* }" SHIM_DATA=x
-    check "$sh: with no default version, ${x%% *} at the clone's root names an installed one" "$(shimok; echo $?)"
-  done
-  # What the clone may not choose: a version that is not installed, a path, a second word.
-  broken() { q "$Rs/v.json" ".terraform_version == null and ($(d codeok '.head.record == "not-run-environment" and .head.init == 127 and .head.validate == null and (.head.line | test("set a default version")) and .base == null'))"; }
-  notstarted() { [ "$(broken)" = 0 ] && [ ! -s "$TMP/env.log" ] && ! grep -Ev '/verify/empty version( -json)?$' "$TMP/shim.log" > /dev/null; }
-  for x in ".tool-versions terraform 1.0.0" ".tool-versions terraform path:./evil" ".terraform-version latest:^1" ".tool-versions terraform 1.9.8 path:./evil"; do
-    shimrun "$VP" codeok "${x%% *}" "${x#* }" SHIM_DATA=x
-    check "$sh: with no default version, \"${x#* }\" in ${x%% *} starts no terraform" "$(notstarted; echo $?)"
-  done
-  shimrun "$VP" codeok "" ""
-  check "$sh: a shim with no binary behind it is not run: environment, and the message says what to do" \
-    "$(notstarted && case "$(cat "$TMP/shim.msg")" in "verify-pass.sh: no terraform binary found behind the terraform on PATH: set a default version"*) true ;; *) false ;; esac; echo $?)"
+  uncertain() { # code, text of the message
+    [ "$(q "$Rs/v.json" ".terraform_version == null and ($(d codeok ".head.record == \"not-run-environment\" and .head.init == 127 and .head.validate == null and .base == null and (.head.line | startswith(\"no certain terraform binary: $1; MTF_TERRAFORM \"))"))")" = 0 ] &&
+      [ ! -s "$TMP/tf.log" ] && [ ! -e "$TMP/wrap.log" ] && grep "^verify-pass.sh: .*$2" "$TMP/tf.msg" > /dev/null && ! grep -F "$TMP" "$Rs/v.json" > /dev/null; }
+  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin"; uncertain unknown-file "$TMP/wrap/terraform is neither")
+  check "$sh: a wrapper on PATH is not run: environment, never started, and only the message names it" $?
+  Rs="$(ls -td "$TMP"/pr-review.* | head -n 1)"
   check "$sh: results with no terraform binary pass the shape check" \
     "$([ "$(run check "$Rs" --files "$TMP/files.json" --base "$BASE" --head "$HEAD" --results "$Rs/v.json" | grep -c 'rejected: shape')" = 0 ]; echo $?)"
-  # mise, whose shim starts terraform by its bare name: "mise which terraform" names the binary.
-  mkdir -p "$TMP/mise"; printf '#!/bin/sh\n[ "$1 $2" = "which terraform" ] && echo "%s"\n' "$TMP/bin/terraform" > "$TMP/mise/mise"
-  printf '#!/bin/sh\necho "[INFO]  CLI args: []string{\\"terraform\\", \\"version\\"}"\n' > "$TMP/mise/terraform"; chmod +x "$TMP/mise/mise" "$TMP/mise/terraform"
-  : > "$TMP/shim.log"; : > "$TMP/env.log"; Rs="$(newrun)"
-  PATH="$TMP/mise:/usr/bin:/bin" "$sh" "$VP" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1
-  check "$sh: a shim that names no path is resolved by mise which" "$(shimok; echo $?)"
+  mkdir -p "$TMP/caller/bin"; cp "$TMP/wrap/terraform" "$TMP/caller/bin/terraform"
+  (unset MTF_TERRAFORM; WHERE="$TMP/caller"; tfrun "$VP" codeok "bin:$TMP/bin:/usr/bin:/bin"; uncertain relative-path "no absolute path: bin")
+  check "$sh: a relative PATH entry of the caller's directory that holds terraform is refused" $?
+  # A relative entry never reaches a command in the clone, where the head could put a git of its own.
+  headgit() { # script
+    Rs="$(newrun)"; mkdir "$Rs/clone/examples/codeok/bin"; printf '#!/bin/sh\ntouch "%s"\n' "$TMP/headgit" > "$Rs/clone/examples/codeok/bin/git"
+    chmod +x "$Rs/clone/examples/codeok/bin/git"; rm -f "$TMP/headgit"
+    (cd "$TMP" && PATH="bin2:bin:$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1)
+    [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/headgit" ]; }
+  check "$sh: a relative PATH entry runs no program of the head" "$(headgit "$VP"; echo $?)"
+  perl -ne 'print unless /^PATH="\$\(printf .*export PATH$/' "$VP" > "$TMP/vp-relpath.sh"
+  check "$sh: the mutation that keeps relative PATH entries is caught" "$( ! cmp -s "$VP" "$TMP/vp-relpath.sh" && ! headgit "$TMP/vp-relpath.sh"; echo $?)"
+  # The version recorded is the version that ran: a file that starts another terraform in the example.
+  : > "$TMP/other"
+  otherv() { [ "$(q "$Rs/v.json" ".terraform_version == \"1.9.8\" and ($(d codeok '.head.record == "not-run-environment" and .head.init == 127 and (.head.line | startswith("terraform printed another version"))'))")" = 0 ] && ! grep -E ' (init|validate) ' "$TMP/tf.log" > /dev/null; }
+  tfrun "$VP" codeok "$TMP/bin:/usr/bin:/bin"; check "$sh: another version in the example than the one recorded is no result, and nothing else runs" "$(otherv; echo $?)"
+  perl -0pe 's/  # The version recorded is the version that runs here.*?\n  fi\n//s' "$VP" > "$TMP/vp-ver.sh"
+  tfrun "$TMP/vp-ver.sh" codeok "$TMP/bin:/usr/bin:/bin"
+  check "$sh: the mutation without the version comparison is caught" "$( ! cmp -s "$VP" "$TMP/vp-ver.sh" && ! otherv; echo $?)"
+  rm -f "$TMP/other"
+  # A resolution that uses up the budget is not-run-budget: the machine is not what to change.
+  spent() { # script: a manager that hangs, under a budget of 3 seconds
+    mkdir -p "$TMP/hang"; printf '#!/bin/sh\nsleep 6\n' > "$TMP/hang/tfenv"; cp "$TMP/hang/tfenv" "$TMP/hang/terraform"; chmod +x "$TMP/hang/tfenv" "$TMP/hang/terraform"
+    (unset MTF_TERRAFORM; tfrun "$1" codeok "$TMP/hang:$TMP/bin:/usr/bin:/bin" --budget 3; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ]); }
+  check "$sh: a budget spent on finding terraform is not-run-budget" "$(spent "$VP"; echo $?)"
+  # --resolved: the answer of a caller that asked before it cleared the environment.
+  printf 'ok\t1.9.8\t%s\n' "$TMP/bin/terraform" > "$TMP/resolved"
+  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
+  check "$sh: --resolved names the binary, and nothing is resolved again" $?
+  # A located error is the configuration's own, whatever network or plugin error stands beside it.
+  located() { # script: a located error after an unlocated network error, at init and at validate
+    for k in init validate; do
+      Rs="$(newrun)"; : > "$Rs/clone/examples/codeok/$k.both"
+      PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1
+      case "$k" in init) w='.head.record == "init-failed"' ;; *) w='.head.record == "code-result" and .head.validate == 1 and .base.record == "absent-at-base"' ;; esac
+      [ "$(q "$Rs/v.json" "$(d codeok "$w and .head.line == \"Error: Unsupported argument\"")")" = 0 ] || return 1
+    done; }
+  check "$sh: a located error beside a network error is a result of the change, with its own line" "$(located "$VP"; echo $?)"
+  perl -pe 's/unless \(\$infiles \|\| \@located\)/unless (\$infiles)/' "$VP" > "$TMP/vp-loc2.sh"
+  check "$sh: the mutation that lets the network error win is caught" "$( ! cmp -s "$VP" "$TMP/vp-loc2.sh" && ! located "$TMP/vp-loc2.sh"; echo $?)"
   # A path the caller's own fix changed ends the skip for its example alone; a sibling name, or the
   # copy without the test, does not. After the checks above, which read the logs of the first run.
   printf 'examples/bump/versions.tf\0README.md\0' > "$TMP/fix-paths"; printf 'examples/bump2/versions.tf\0' > "$TMP/fix-paths2"
@@ -563,7 +575,8 @@ SHIM
     W="$TMP/vs" MIRROR="$TMP/vs/m.tfrc" FN="$fn" bash -c '
       TFCFG=/dev/null TFV=1.9.8
       left() { if [ -e "$W/spent" ]; then echo 0; else echo 5; fi; }
-      tf() { : > "$W/spent"; echo "$TFCFG" >> "$W/tf.log"; return 1; }
+      tf() { if [ "$3" = version ]; then echo "{\"terraform_version\":\"1.9.8\"}" > "$W/out.txt"; return 0; fi
+        : > "$W/spent"; echo "$TFCFG" >> "$W/tf.log"; return 1; }
       side() { printf "%s\n" "$3"; }; classify() { CLASS=code; LINE=; }; limited() { echo limit; }
       eval "$FN"; verify_side /r m ex; printf "%s %s\n" "$SIDEJ" "$(wc -l < "$W/tf.log" | tr -d " ")"'
   }
@@ -756,7 +769,7 @@ SHIM
 
   # No terraform at all.
   R3="$(newrun)"
-  PATH="$TMP/none:/usr/bin:/bin" "$sh" "$VP" run "$R3" --files "$TMP/files.json" --base "$BASE" --out "$R3/v.json" > /dev/null 2>&1
+  MTF_TERRAFORM= PATH="$TMP/none:/usr/bin:/bin" "$sh" "$VP" run "$R3" --files "$TMP/files.json" --base "$BASE" --out "$R3/v.json" > /dev/null 2>&1
   check "$sh: without terraform the version is null" "$(q "$R3/v.json" '.terraform_version == null')"
   check "$sh: without terraform every verified example is terraform-absent" \
     "$(q "$R3/v.json" 'all(.dirs[] | select(.reason == "verified"); .head == {init:null, validate:null, record:"terraform-absent", line:null} and .base == null)')"

@@ -74,14 +74,6 @@ exec "$REALGIT" -c "url.file://$REM/.insteadOf=https://github.com/" "\$@"
 EOF
 cat > "$BIN/terraform" <<EOF
 #!/bin/bash
-# With TF_LOG=info, as pr-review's tf-resolve.sh starts it once with the user's environment: the path of
-# the binary, as terraform logs it. Shim mode: under its own name this file is a version manager's
-# shim, which needs SHIM_DATA; terraform-real is the binary behind it.
-real=; case "\$0" in */terraform-real | */tf/terraform) real=\$0 ;; esac
-if [ -e "$TMP/shim-mode" ] && [ -z "\$real" ] && { [ -z "\${SHIM_DATA:-}" ] || [ "\${TF_LOG:-}" != info ]; }; then
-  echo "\$*" >> "$TMP/shim-direct.log"; exit 126
-fi
-[ "\${TF_LOG:-}" != info ] || { echo "[INFO]  CLI args: []string{\"\${real:-$BIN/terraform-real}\", \"version\"}"; exit 0; }
 env >> "$TMP/tf-env.log"
 { pwd -P; "$REALGIT" rev-parse --absolute-git-dir 2> /dev/null; "$REALGIT" config --get-regexp '^remote\.' 2> /dev/null; } >> "$TMP/tf-cwd.log"
 # Slow mode: a validate that takes a while, for the interrupt case.
@@ -158,7 +150,8 @@ else
 fi
 if [ -n "$q" ]; then printf '%s\n' "$out" | jq -r "$q"; else printf '%s\n' "$out"; fi
 EOF
-chmod +x "$BIN/git" "$BIN/terraform" "$BIN/gh"; cp "$BIN/terraform" "$BIN/terraform-real"
+chmod +x "$BIN/git" "$BIN/terraform" "$BIN/gh"
+export MTF_TERRAFORM="$BIN/terraform" # a script, so named by the user's own setting (tf-resolve-test.sh has the rest)
 # mtf-facts: the real one answers the version, changes and behaviour commands fix-run.sh reads; affected
 # fails, so verify-pass.sh selects every example. The rest of PATH stays whole.
 printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; esac\nexit 1\n' "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
@@ -193,6 +186,7 @@ mkdir -p "$M/examples/complete"
 printf 'resource "null_resource" "this" {}\n' > "$M/main.tf"
 printf 'variable "name" {\n  type = string\n}\n' > "$M/variables.tf"
 printf 'terraform {\n  required_version = ">= 1.5"\n}\n' > "$M/versions.tf"
+printf 'terraform 1.16.0\n' > "$M/.tool-versions"
 printf 'module "this" {\n  source = "../.."\n  name   = "x"\n}\n' > "$M/examples/complete/main.tf"
 printf '# module\n' > "$M/README.md"
 printf '%s\n' '# The name comes from the input.' 'resource "null_resource" "a" {' '  count = 1' '' '  triggers = {' '    x = "1"' '  }' '' \
@@ -663,13 +657,27 @@ t_e2e() {
   grep -q 'leak scan: the value of AWS_SECRET_ACCESS_KEY in C-701' "$TMP/r.out" || { cat "$TMP/r.out"; return 1; }
   fr cleanup "$RUN" > /dev/null && [ ! -e "$RUN" ] && [ -d "$OUT" ]
 }
-t_shim() { # behind a version manager's shim the round's examples still validate, by the binary itself
-  : > "$TMP/shim-mode"; rm -f "$TMP/shim-direct.log"; local s=1
-  SHIM_DATA=x reviewed_run > /dev/null 2>&1 && SHIM_DATA=x fr verify "$RUN" --round 1 > "$TMP/shim.out" 2>&1 &&
-    grep '^verify: 1 validate passed' "$TMP/shim.out" > /dev/null && [ ! -e "$TMP/shim-direct.log" ] && s=0
-  rm -f "$TMP/shim-mode"; fr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+t_shim() { # a version manager's shim with no default version, and the version the round's tree pins: found as pr-review finds it
+  command -v cc > /dev/null 2>&1 || return 0
+  local s=1 m="$TMP/asdf"; mkdir -p "$m/shims" "$m/1.16.0"
+  printf '#include <unistd.h>\nint main(int c, char **v) { execv("%s", v); return 1; }\n' "$BIN/terraform" > "$m/t.c" && cc -o "$m/1.16.0/terraform" "$m/t.c" || return 1
+  printf '#!/usr/bin/env bash\nexec asdf exec "terraform" "$@"\n' > "$m/shims/terraform"
+  printf '#!/bin/bash\n[ "$1 $2" = "which terraform" ] && [ -n "$SHIM_DATA" ] && [ "${ASDF_TERRAFORM_VERSION:-}" = 1.16.0 ] && echo "%s"\n' "$m/1.16.0/terraform" > "$m/asdf"
+  chmod +x "$m/shims/terraform" "$m/asdf"
+  (unset MTF_TERRAFORM; export SHIM_DATA=x PATH="$m/shims:$m:$PATH"
+    reviewed_run > /dev/null 2>&1 && fr verify "$RUN" --round 1 > "$TMP/shim.out" 2>&1 && grep '^verify: 1 validate passed' "$TMP/shim.out" > /dev/null; s=$?
+    fr cleanup "$RUN" > /dev/null 2>&1; exit "$s")
 }
-t_shim; check "verify: behind a version manager's shim the terraform binary itself validates the round" $?
+t_shim; check "verify: behind a version manager's shim with no default, the version the repository pins validates the round" $?
+t_hang() { # a version manager that hangs in a child of its own ends with its limit, and the round goes on without terraform
+  local m="$TMP/hang" t=$SECONDS; mkdir -p "$m"
+  printf '#!/bin/sh\nsleep 53.%s\n' "$$" > "$m/tfenv"; cp "$m/tfenv" "$m/terraform"; chmod +x "$m/tfenv" "$m/terraform"
+  (unset MTF_TERRAFORM; export PATH="$m:$PATH"; reviewed_run > /dev/null 2>&1 && t=$SECONDS && fr verify "$RUN" --round 1 > "$TMP/hang.out" 2>&1 &&
+    grep '^verify: 1 not-run-environment' "$TMP/hang.out" > /dev/null && grep "^verify-pass.sh: $m/terraform is a shim of tfenv, which gave no answer" "$TMP/hang.out" > /dev/null &&
+    [ $((SECONDS - t)) -le 45 ] && [ -z "$(ps -Ao command | grep -F "sleep 53.$$" | grep -v grep)" ]; s=$?
+    fr cleanup "$RUN" > /dev/null 2>&1; exit "$s")
+}
+t_hang; check "verify: a version manager that hangs is ended with its child, and the round says what to do" $?
 t_e2e; check "end to end: GIT_CONFIG_COUNT ignored, no credential in env, argv, run dir or clone, gate, confirm-branch, push argv, checks, replies" $?
 
 t_items() { # the frozen set: origins, eligibility, endpoints
@@ -3118,8 +3126,8 @@ mutate "the plan timestamp anchor loose" 's/Z\\\\z"\);\n  \[\.comments\[\] \| se
 mutate "the edited-comment check of a plan dropped" 's/\[ -z "\$x" \] \|\| fail "a comment changed after the review: \$x; review again"/true/' t_plan_edited
 mutate "the pin check of a plan dropped" 's/\[ -z "\$x" \] \|\| fail "the plan is of another pull request state: \$x differs"/true/' t_plan_pin
 mutate "the git wrapper without env -i" 's/^  env -i PATH="\$PATH" HOME="\$RUN\/home" GIT_CONFIG_GLOBAL/  env PATH="\$PATH" HOME="\$RUN\/home" GIT_CONFIG_GLOBAL/m' t_e2e
-mutate "a version manager's shim started without the user's environment" 's/env -i PATH="\$tfp" HOME/env -i PATH="\$PATH" HOME/' t_shim
-mutate "verification without env -i" 's/  env -i PATH="\$tfp" HOME="\$RUN\/home" TMPDIR/  env PATH="\$tfp" HOME="\$RUN\/home" TMPDIR/' t_e2e
+! command -v cc > /dev/null 2>&1 || mutate "a terraform resolved after the environment is cleared" 's/ --resolved "\$v\/terraform\.txt"//' t_shim
+mutate "verification without env -i" 's/  env -i PATH="\$PATH" HOME="\$RUN\/home" TMPDIR/  env PATH="\$PATH" HOME="\$RUN\/home" TMPDIR/' t_e2e
 mutate "a push with force" 's/push --no-follow-tags/push --force --no-follow-tags/' t_e2e
 mutate "the confirm-branch guard dropped" 's/\[ -n "\$cb" \] && \[ "\$cb" = "\$ref" \] \|\|/true ||/' t_e2e
 mutate "the symbolic link check dropped" 's/\$2 ~ \/\^\(120000\|160000\)\$\//\$2 ~ \/^(160000)\$\//' t_gate_symlink

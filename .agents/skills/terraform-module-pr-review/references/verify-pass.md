@@ -12,7 +12,7 @@ The script runs the same under bash and zsh. It is invoked by an absolute path t
 ```
 <bash|zsh> /abs/path/verify-pass.sh run <run-dir> --files <files.json> --base <sha> \
     --out <out.json> [--prefix <module-root>] [--budget <seconds>] [--dir <example-dir>]...
-    [--fix-paths <file>]
+    [--fix-paths <file>] [--resolved <file>]
 <bash|zsh> /abs/path/verify-pass.sh select <run-dir> --files <files.json> [--prefix <module-root>]
 <bash|zsh> /abs/path/verify-pass.sh check <run-dir> --files <files.json> --base <sha> \
     --head <sha> --results <results.json> [--prefix <module-root>]
@@ -88,14 +88,33 @@ Every terraform command runs through the script's `tf` function, which clears th
 - Passed from the caller, when set: `PATH`; and, for every command but `validate`, the proxy and CA settings, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` in both letter cases, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NIX_SSL_CERT_FILE`, `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`. A proxy URL can hold a password: `init` gets it, the providers `validate` starts do not get it in their environment.
 - Set by the script: the settings below. Each example's `init` and `validate`, and its merge base re-run, get a `TF_DATA_DIR` of their own under `$RUN/verify/data`, so no `.terraform/` is written in the clone or the merge base worktree.
 - Every other variable is dropped, a cloud, forge or CI credential, `TF_VAR_*`, `TF_TOKEN_*`, `TF_LOG` and `SSH_AUTH_SOCK` among them. A dropped variable is not hidden: other processes of the same user, the shell that started the review among them, can still hold it where a provider can read it. Start the review from a shell that holds no secret.
-- The terraform binary is found once, by [tf-resolve.sh](tf-resolve.sh), before any code of the head runs, and every command starts it directly. With `tfenv`, `tenv`, `asdf` or `mise` the `terraform` on `PATH` is a shim, which needs variables of its own and can load more from the user's configuration, so the shim runs for this one step only: with the caller's environment, in an empty directory, with automatic installs off. The binary is the path terraform logs as its own, else the file on `PATH`, else what `mise which terraform` names, and it must print its version in the environment above. The version is the user's default. No file of the clone chooses it, since a version file can name a path or, with `mise`, run code. Only when there is no default does the script read `.terraform-version`, then the `terraform` line of `.tool-versions`, at the clone's root, as text: a plain `X.Y.Z` that is installed is used, anything else is not.
-- When no binary is found, the script says so on standard error, terraform is not started, and each example is `not-run-environment` with a line that says what to do: set a default version in the version manager, or put the real terraform binary first on `PATH`.
+- `PATH` is passed without its relative and empty entries, since those name the head's files in a directory of the clone, where `init` runs git.
+- terraform is started by the path of the one binary the run resolved first ([The terraform binary](#the-terraform-binary)), never by its name.
 - `HOME` is an empty directory of the script's own, so terraform's own lookups find no `~/.terraformrc`, `~/.terraform.d`, `~/.netrc`, `~/.gitconfig` or `~/.aws`. This does not confine a provider, which can still read them ([Limits](#limits)). `NETRC`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are `/dev/null`, and so is `TF_CLI_CONFIG_FILE`, but for an `init` that takes [the acquired provider tree](#the-acquired-provider-tree).
 - `TMPDIR` is a short directory of the run, `/tmp/vp.XXXXXX`, made private and removed by its exact path when the script ends or is interrupted. Terraform starts each provider on a unix socket at `$TMPDIR/plugin<digits>`, and a socket path has at most 103 bytes on macOS and 107 on Linux, so a long caller `TMPDIR` would fail every provider schema load. When the directory cannot be made, the script stops with an error before any terraform command.
 - Git, which `init` runs to fetch a module, reads no system or global configuration (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), runs no hook (`core.hooksPath=/dev/null`), has no credential helper (`credential.helper` empty) and never prompts.
 - Instance metadata is off, input is off, and no checkpoint call is made.
 
 Every `init`, the merge base re-runs included, carries `TF_PLUGIN_CACHE_DIR="$RUN/plugin-cache"` and `TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true`. The cache is a directory this run creates empty beside the clone, so the provider is downloaded once per run rather than once per example directory. The second variable is what lets an example with no committed lock file use the cache at all; the lock file it writes is removed after `validate` when `git ls-files` answers and does not list it, so a git error keeps the file, so a committed lock file stays and no untracked one is left for the later reads of the clone. Never point the cache at a shared directory or one under the home directory: the head chooses which provider binaries land in it, and a shared cache hands them to a later run or to the owner's own terraform. It sits beside the clone rather than inside it, so no file in the head can seed it. The `init` calls run one at a time, because the cache is not safe for concurrent writers.
+
+### The terraform binary
+
+A version recorded from one binary and a result from another is a false result, and the `terraform` on `PATH` is often no terraform but a version manager's shim, which picks a version by directory. So [tf-resolve.sh](tf-resolve.sh) names one binary per run, before any code of the head runs, with the caller's environment, from what the file is. It never starts a file it does not know. The first row that applies:
+
+| The caller has | Result |
+|---|---|
+| `MTF_TERRAFORM`, the user's own setting | The file it names by an absolute path, when it prints a terraform version. A manager's shim is refused, and nothing else is tried |
+| A `terraform` that a relative or empty `PATH` entry supplies in the caller's directory | None: `relative-path`. Such an entry that supplies no terraform is ignored |
+| The shim of `asdf` or `mise` | What that manager's `which terraform` names |
+| The shim of `tfenv` or the proxy of `tenv`, which have no such command | The version `tfenv version-name` or `tenv tf detect` names, in that manager's directory of versions, when the binary there prints that version |
+| A native executable, ELF or Mach-O | That file, every link followed |
+| Anything else, such as a wrapper script | None: `unknown-file` |
+
+- A manager is known by its own file: `mise` links the shim to itself, `tenv`'s proxy is built from its Go module, `tfenv`'s shim stands beside `tfenv`, and `asdf`'s script ends in `asdf exec`. Only the manager that owns the file on `PATH` is asked, in an empty directory with automatic installs off, so its answer is the user's default. Its answer must be a native executable. It has 10 seconds, after which its whole process group is ended and it is not asked again. With a native `terraform`, the usual case, no manager is started.
+- With no default, it is asked once more for the version the clone's root pins, in `.terraform-version`, else in the `terraform` line of `.tool-versions`. The pin is read as text and must be a plain `X.Y.Z`; a path, a range or a second word is no pin. A version that is not installed gives none. `tenv` with no default names its newest installed version itself, so the pin is not asked about there.
+- With no certain binary, terraform is not started. Each example is `not-run-environment` with the line `no certain terraform binary: <code>`, and standard error names the file found and the setting, which `review-run.sh verify` and `fix-run.sh verify` print. The codes are `relative-path`, `unknown-file`, `no-manager`, `no-default`, `manager-timeout`, `no-version` and `setting-unusable`.
+- Before anything else runs in an example, at the head and at the base, the binary prints its version there. Another version than the one recorded ends that side as `not-run-environment`.
+- The fix rounds of `terraform-module-pr-fix` run the same resolver before they clear the environment, and hand its answer over with `--resolved <file>`.
 
 ### The acquired provider tree
 
@@ -119,7 +138,7 @@ Each verified example directory ends at the head in one of six records:
 
 - **`code-result`.** `init` succeeded and `validate` completed: its exit status and first decisive error line describe the configuration. Only a failed code result is re-run at the merge base.
 - **`init-failed`.** `init` exited non-zero on the configuration itself, such as a module source or a provider constraint that does not resolve, so `validate` did not run.
-- **`not-run-environment`.** `init` or `validate` did not complete for a reason outside the configuration: the provider plugin failed to start or to finish its handshake, the operating system or a sandbox denied an operation, or a network request to a registry or a source host failed, or no terraform binary was found behind the `terraform` on the path, so none was started ([Environment](#environment)). It is not re-run at the merge base, where it would fail the same way and read as a failure that predates the change.
+- **`not-run-environment`.** `init` or `validate` did not complete for a reason outside the configuration: the provider plugin failed to start or to finish its handshake, the operating system or a sandbox denied an operation, or a network request to a registry or a source host failed, or no terraform binary was certain, or it printed another version in the example than the one recorded ([The terraform binary](#the-terraform-binary)). It is not re-run at the merge base, where it would fail the same way and read as a failure that predates the change.
 - **`terraform-absent`.** `terraform` is not on the path, so nothing ran.
 - **`not-run-limit`.** `init` or `validate` was killed at its time limit or at the output cap, so it did not finish. Its exit status is recorded as 124 and its line is null.
 - **`not-run-budget`.** The pass's budget ran out before the example finished: the budget cut the command short, or no command started. An example the budget never reached has every field null but the record.
@@ -129,13 +148,13 @@ Both are gaps: the example could as well fail as pass. They render as `not run: 
 The test for `not-run-environment` is a closed list of markers, matched case-insensitively: `failed to instantiate provider`, `Unrecognized remote plugin message`, `plugin exited before we could connect`, `operation not permitted`, `dial tcp`, `no such host`, `TLS handshake timeout`. Terraform quotes the head's own source lines in its errors, so a marker counts only under all of these:
 
 - It appears in a diagnostic's `Error:` summary line or its detail text, never in a quoted source line: the `on <file> line <n>` location line and the numbered snippet lines under it.
-- The diagnostic carries no `on <file> line <n>` location. A located diagnostic is always a code result, or `init-failed` when `init` printed it.
+- No `Error:` diagnostic in the output carries an `on <file> line <n>` location. A located diagnostic is always a code result, or `init-failed` when `init` printed it, whatever network or plugin error stands beside it.
 - No marker appears in the tree's own files: `grep -rqiF --exclude-dir=.git --exclude-dir=.terraform` with each marker as an `-e` pattern, over the module root, which holds the example directory, or over the whole tree for an example at the repository root outside it, finds nothing. `.terraform/` is excluded because `init` fills it with downloaded modules and provider binaries, which are not the head's text. A match there makes the failure a code result, or `init-failed` when `init` printed it.
 - It is not a network marker, `dial tcp`, `no such host` or `TLS handshake timeout`, in a diagnostic that names a host from a module or provider `source` on a line the change adds to a `.tf` file. That is `init-failed`, because the head chose the host.
 
 Output with no marker that counts is a code result or `init-failed`. Measured with Terraform 1.16: a provider binary that exits before the handshake fails `validate` with `Error: Failed to load plugin schemas`, the markers in the detail text and no location, while an unsupported argument whose line carries a marker in a comment is reported `on main.tf line 2` with that line quoted.
 
-The decisive line of a failed command is its first `Error:` line, or its last non-empty line when it printed none, trimmed, with every byte outside printable ASCII replaced by `?`, and cut to 300 characters. It is text the head's configuration chose.
+The decisive line of a failed command is the `Error:` line of its first located diagnostic, else its first `Error:` line, or its last non-empty line when it printed none, trimmed, with every byte outside printable ASCII replaced by `?`, and cut to 300 characters. It is text the head's configuration chose.
 
 ## Merge base re-run
 

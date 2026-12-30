@@ -1458,13 +1458,12 @@ cmd_verify() {
   rm -f "$v/index"
   # Provider code runs as this user; every trust file must come out of the pass unchanged.
   local before; before="$(trust_lines)"
-  # The same no-credential exception as pr-review, with no inherited environment at all. The binary
-  # behind a version manager's shim is found first, while the shim still has the user's environment.
-  local tfb tfp=$PATH
-  mkdir "$v/empty" "$v/tf" && tfb="$(bash "$PRR/tf-resolve.sh" "$v/empty" 2> /dev/null)" && ln -s "$tfb" "$v/tf/terraform" && tfp="$v/tf:$PATH"
-  env -i PATH="$tfp" HOME="$RUN/home" TMPDIR="$ROOT" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  # Which terraform binary: asked while the user's environment is still there, as pr-review asks it.
+  mkdir "$v/empty" && bash "$PRR/tf-resolve.sh" "$v/empty" "$vr/clone" > "$v/terraform.txt" || { delete_vtree; fail "tf-resolve.sh failed"; }
+  # The same no-credential exception as pr-review, with no inherited environment at all.
+  env -i PATH="$PATH" HOME="$RUN/home" TMPDIR="$ROOT" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     bash "$PRR/verify-pass.sh" run "$vr" --files "$v/files.json" --base "$lb" --out "$v/verify.json" \
-    --prefix "$PREFIX" --fix-paths "$v/fix-paths" > "$v/verify.out" 2>&1
+    --prefix "$PREFIX" --fix-paths "$v/fix-paths" --resolved "$v/terraform.txt" > "$v/verify.out" 2>&1
   local rc=$?
   cp -- "$v/verify.out" "$RD/verify.out" 2> /dev/null
   [ "$rc" != 0 ] || cp -- "$v/verify.json" "$RD/verify.json" || rc=1
@@ -1475,6 +1474,7 @@ cmd_verify() {
   [ -z "$left" ] || abort "$left; providers of the head ran meanwhile, so this run ends"
   [ "$rc" = 0 ] || fail "verify-pass.sh failed (rounds/$ROUND/verify.out)"
   printf '%s\n' "$c" > "$RD/verified.txt"
+  grep '^verify-pass.sh: ' "$RD/verify.out" | sort -u | head -n 3 # what this machine lacks, for the user
   # verify-pass.sh validates examples only, so each wrapper is named as not validated.
   local wd; wd="$(wrapper_dirs "$c")"
   jq -r --arg w "$wd" '"verify: " + ([.dirs[] | if .reason != "verified" then .reason
