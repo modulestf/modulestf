@@ -2110,7 +2110,7 @@ ghfiles open false APPROVED
 # mutation of a copy of the script that must make its case fail.
 ER_SRC() { # [script]: the post record functions and what they use
   local f="${1:-$RR}"
-  sed -n '/^repo_re=/p; /^die() /p; /^fail() /p' "$f"
+  sed -n '/^repo_re=/p; /^die() /p; /^fail() /p; /^git_in() {/,/^}/p; /^clone_git() /p' "$f"
   awk '/^# --- the post record/ { on = 1 } /^# --- prepare/ { on = 0 } on' "$f"
   awk '/^earlier_of\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "$f"
   awk '/^# --- record ---/ { on = 1 } /^# --- cleanup/ { on = 0 } on' "$f"
