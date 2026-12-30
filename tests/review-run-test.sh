@@ -1143,7 +1143,7 @@ printf '#!/bin/sh\necho "${AWS_STUB_VER:-aws-cli/2.15.0 Python/3.11.6}"\n' > "$T
 cat > "$TMP/snap-bin/cp" <<EOF
 #!/bin/sh
 if [ "\${SNAP_FAIL:-0}" = 1 ] && [ "\$1" = -PR ]; then
-  case "\$3" in */runner-clone) mkdir -p "\$3" 2> /dev/null; exit 1 ;; esac
+  case "\$3" in */runner-clone) mkdir -p "\$3" 2> /dev/null; echo "cp: pr-secret-file: No space left on device" >&2; exit 1 ;; esac
 fi
 exec "$REAL_CP" "\$@"
 EOF
@@ -1156,7 +1156,10 @@ snap_rr() { # review-run.sh copy -> 0 when failed snapshot ends with no plan and
   [ -n "$RUN" ] && [ "$(cat "$RUN/state/mode")" = snapshot-failed ] &&
     [ "$(jq -r .plan "$RUN/index.json")" = snapshot-failed ] &&
     [ "$(cat "$RUN/state/runner")" = "plan pass runner: snapshot failed" ] &&
-    [ ! -e "$RUN/runner-clone" ] || return 1
+    [ ! -e "$RUN/runner-clone" ] &&
+    grep -F 'No space left on device' "$RUN/state/snapshot.err" > /dev/null &&
+    grep -F 'plan: runner snapshot failed (state/snapshot.err); check free disk space and start a new run' <<< "$out" > /dev/null &&
+    ! grep -F 'pr-secret-file' <<< "$out" > /dev/null || return 1
   (cd "$TMP/cwd" && "$SH" "$1" verify "$RUN") > /dev/null 2>&1 || return 1
   (cd "$TMP/cwd" && "$SH" "$1" schema "$RUN") > /dev/null 2>&1 || return 1
   n="$(wc -l < "$STUB_LOG")"
@@ -1167,7 +1170,8 @@ snap_rr() { # review-run.sh copy -> 0 when failed snapshot ends with no plan and
   l="$(tail -n +"$((n + 1))" "$STUB_LOG")"
   ! grep '^plan-pass plan ' <<< "$l" > /dev/null && [ ! -e "$RUN/plan-out.txt" ] &&
     [ ! -e "$RUN/plan-record" ] && [ ! -e "$RUN/state/plan" ] &&
-    grep -E '^plan: plan pass did not run: failed \([0-9]+s\)$' "$TMP/snap-pl.out" > /dev/null &&
+    grep -E '^plan: runner snapshot failed \(state/snapshot\.err\); check free disk space and start a new run \([0-9]+s\)$' "$TMP/snap-pl.out" > /dev/null &&
+    ! grep -F 'pr-secret-file' "$TMP/snap-pl.out" > /dev/null &&
     [ "$(jq -r '[.unplanned[].reason] | unique | join(",")' "$RUN/coverage.json")" = "plan pass did not run: failed" ] &&
     grep -xF 'plan pass runner: snapshot failed' "$RUN/handover/record.txt" > /dev/null &&
     grep -xF 'not planned: examples/one: plan pass did not run: failed' "$RUN/handover/record.txt" > /dev/null &&
@@ -1195,12 +1199,14 @@ snap_lap() {
 snap_lap; check "snapshot: laptop mode stays available when selected for a host check (aws CLI not v2)" $?
 run_rr cleanup "$RUN" > /dev/null 2>&1
 snap_mut() { # name, perl substitution
-  perl -0pe "$2" "$RR" > "$SK/review-run-snap.sh"
-  check "self-check: $1 is caught" "$( ! cmp -s "$RR" "$SK/review-run-snap.sh" && ! snap_rr "$SK/review-run-snap.sh"; echo $?)"
+  perl -0pe "$2" "$RR" > "$SK/review-run-snap.sh" && [ -s "$SK/review-run-snap.sh" ] &&
+    "$SH" -n "$SK/review-run-snap.sh" 2> /dev/null && ! cmp -s "$RR" "$SK/review-run-snap.sh" &&
+    ! snap_rr "$SK/review-run-snap.sh"
+  check "self-check: $1 is caught" $?
   run_rr cleanup "$RUN" > /dev/null 2>&1; rm -rf "$TMP/snap-render"
 }
 snap_mut "failed snapshot falls back to laptop mode" 's/mode=snapshot-failed; note runner "plan pass runner: snapshot failed"/mode=laptop; note runner "plan pass runner: not available (snapshot failed)"/'
-snap_mut "cmd_plan runs laptop mode on snapshot-failed" 's/\n  elif \[ "\$mode" = snapshot-failed \]; then missed="plan pass did not run: failed"//; s/elif \[ "\$\{#dirs\[@\]\}" -gt 0 \] && \[ "\$mode" = laptop \]; then/elif [ "${#dirs[@]}" -gt 0 ]; then/'
+snap_mut "cmd_plan runs laptop mode on snapshot-failed" 's/\n  elif \[ "\$mode" = snapshot-failed \]; then missed="plan pass did not run: failed"//; s/ && \[ "\$mode" = laptop \]; then/; then/'
 
 # The plan diff (plan-pass.md, Plan diff): plan passes each directory diff-dirs prints as
 # --diff-dir, drops one outside the pattern and keeps the pass, and ladder hands eval the coverage
