@@ -1,3 +1,12 @@
+## [0.22.9](https://github.com/modulestf/modulestf/compare/v0.22.8...v0.22.9) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pr-fix:** Accept the plan inputs for each review of the run ([#358](https://github.com/modulestf/modulestf/issues/358)) ([b568014](https://github.com/modulestf/modulestf/commit/b56801412d98635bc3484757c39b843d4b0fef4c)), closes [#355](https://github.com/modulestf/modulestf/issues/355) [#347](https://github.com/modulestf/modulestf/issues/347)
+
+
+
 ## [0.22.8](https://github.com/modulestf/modulestf/compare/v0.22.6...v0.22.8) (2026-12-29)
 
 
