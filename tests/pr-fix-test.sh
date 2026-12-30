@@ -2986,6 +2986,10 @@ t_kin_() { # a decision follows its finding by rule and file when the next revie
   grep -q '^Decided by the user: R1-F-001 ' "$RUN/rounds/2/task.md" && grep -qx 'Answer of the user on F-005: Leave the inputs out.' "$RUN/rounds/2/task.md" && grep -q '^Each answer binds every item: ' "$RUN/rounds/2/task.md" || { cat "$RUN/rounds/2/task.md"; return 1; }
   # The user says otherwise: the earlier answer is replaced.
   fr decide "$RUN" --item R1-F-001 --choice "Add them." > /dev/null 2>&1 && [ "$(jq -c 'map([.item, .replaced])' "$RUN/decisions.json")" = '[["F-005",true],["R1-F-001",false]]' ] && sq_end || return 1
+  # Two findings of the rule in the file, told apart by their blocks: the answer follows its own, rated apart too.
+  local TB; TB="$(jq -c '[.[0], (.[0] | .id = "F-009" | .summary = "`resource \"aws_sqs_queue\" \"dlq\"` omits one.")]' <<< "$OAU1")"
+  oau_run "$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005"), .[1], $o[1]]' <<< "$TB")" && sq_disp 1 '[{"item": "F-006", "decision": "apply"}]' && sq_ok 1 && jq -c '.[0].severity = "LOW"' <<< "$TB" > "$TMP/tb.json" && sq_compare 1 "$TMP/tb.json" && sq_round 2 &&
+    [ "$(jq -c 'map(select(.source == "finding") | [.id, .decided.earlier])' "$RUN/rounds/2/items.json")" = '[["R1-F-001","F-005"],["R1-F-009",null]]' ] && sq_end || { cat "$RUN/rounds/2/items.json"; return 1; }
   # Two findings of the rule in the file: the one left may be the other, so it is asked, with the answer given before.
   oau_run "$(jq -c '. + [.[0] | .id = "F-007" | .line = 12 | .summary = "The queue omits one."]' <<< "$OAU")" && sq_disp 1 '[{"item": "F-005", "decision": "reject"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/oau1.json" && sq_has "$TMP/c.out" "open decisions: 1, the user's to make: decisions $RUN" || return 1
   fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" '  why | you answered a finding of this rule in this file before: Leave the inputs out.; does it hold here?' && sq_end
@@ -3397,7 +3401,7 @@ mutate "changed code not seen" 's/def code_changed: \.capped > 0 or/def code_cha
 mutate "a second finding of a proven tuple called proven" 's/if \$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\)/if \$c[\$k] != null/' t_held_label
 mutate "a pinned tuple counted twice across rounds" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/msub(\$pin + \$lb; \$late)/' t_late
 mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/([\$pin, \$lb] | mmax)/' t_late
-mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/' t_late_r2
+mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/g' t_late_r2
 mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
 mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | select/; s/, \(\$un\[\] \| "unattributed[^\n]*?\\\(\.severity\)"\)\x27/\x27/' t_cross
 mutate "one disposition per fingerprint" 's/\| \[\$m\[\] \| select\(\.round == \$l\)\];/| [\$m[] | select(.round == \$l)] | (if length > 0 then [last] else . end);/' t_twins
@@ -3418,7 +3422,7 @@ mutate "the output directory of a closed pull request kept" 's/    \[ -z "\$made
 mutate "the gate naming a review of the fix on path B" 's/= B \]; then echo "plan/= X ]; then echo "plan/' t_wrap_b_outdated
 mutate "a later choice on the finding leaving its permission" 's/select\(\(\$same or IN\(\$new\.keep\[\]\)\) \| not\)/select(IN(\$new.keep[]) | not)/' t_latest
 mutate "keep not taking a permission back" 's/select\(\(\$same or IN\(\$new\.keep\[\]\)\) \| not\)/select(\$same | not)/' t_latest
-mutate "a decision tied to the severity" 's/fromjson \| \.\[0:3\] \| tojson end/fromjson | tojson end/' t_latest
+mutate "a decision tied to the severity" 's/fromjson \| \.\[0:3\] \| tojson end/fromjson | tojson end/' t_kin
 mutate "standing permissions not shown" 's/(echo "decided: \$id: \$ch"\n)  permissions\n/$1/' t_latest
 mutate "blocks without a name left out" 's/, "moved", "import", "removed", "check", "provider"\)/)/' t_kinds
 mutate "blocks of one address not counted" 's/n: \(map\(\.n\) \| add\)/n: (if any(.[]; .n == 0) then 0 else (map(.n) | add) end)/' t_kinds
