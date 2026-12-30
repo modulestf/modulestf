@@ -2746,6 +2746,9 @@ mkrepo widget; ghfiles open false APPROVED
 # Updated for the binary rule 4 (verdict.md, Binary Resolution): the rule 4 sentences of SKILL.md
 # and Step 5.5 say not approved in place of inconclusive.
 # Updated for Step 5.5's merge base re-run running in a tree of its own, not a worktree of the clone.
+# Updated for Rule 5 saying that nothing confines the default pass and that the skill does not check
+# for a harness sandbox, with several of its sentences shortened to keep SKILL.md under 16384 bytes. The
+# warning at the top of SKILL.md is a block quote, so no sentence here.
 sentences() {
   cat "$@" | awk '/^```/{f=!f; next} f{next} /^#/{next} /^\|/{next} /^>/{next} {print}' |
     perl -pe 's/\]\([^)]*\)/]/g; s/^\s*-\s+//; s/\*\*//g; s/\. (?=[A-Z`\[*(])/.\n/g' |
@@ -2754,7 +2757,7 @@ sentences() {
 sentences "$SKILL/SKILL.md" "$SKILL/references/workflow.md" "$SKILL/references/inputs.md" > "$TMP/sentences"
 [ -z "${REVIEW_RUN_SENTENCES:-}" ] || cp "$TMP/sentences" "$REVIEW_RUN_SENTENCES"
 got="$(git hash-object "$TMP/sentences" | cut -c1-12)"
-want=4d873a1931f9
+want=e5f0aaf298f1
 check "SKILL.md is at most 16384 bytes, the run guide review-run.md at most 10240" \
   "$([ "$(wc -c < "$SKILL/SKILL.md")" -le 16384 ] && [ "$(wc -c < "$SKILL/references/review-run.md")" -le 10240 ]; echo $?)"
 check "the workflow move keeps the sentence multiset ($got)" "$([ "$got" = "$want" ]; echo $?)"

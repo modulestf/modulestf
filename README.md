@@ -163,7 +163,7 @@ before I add a Redis client to this billing service, does it belong here?
   6. Approve with nits: only LOW findings.
   7. Approve: nothing found.
 - **Inconclusive**: something could not be checked, for example a provider lookup, a validation or a check run that was still pending. A gap never counts as a pass, and a failed lookup is not evidence that anything is missing.
-- **Validation**: `terraform init` downloads the providers and modules the change pins, and `terraform validate` runs those provider plugins. The skill removes AWS, GitHub, Terraform and SSH credentials from that environment, gives it an empty home directory and uses no backend. A passing `terraform validate` is evidence, not proof.
+- **Validation**: `terraform init` downloads the providers and modules the change pins, and `terraform validate` runs those provider plugins. The skill removes the usual AWS, GitHub, Terraform and SSH credential variables from that environment, gives it an empty home directory and uses no backend. The plugins can still read more than that: see [Limits](#limits). A passing `terraform validate` is evidence, not proof.
 - **Scope outcomes**: when an addition belongs, there is no scope finding. Otherwise it is a Ban (it does not belong here, and the review names where it goes), a Maintainer decision (a person has to decide), or Not evaluated (the rule could not be applied; an unknown, never a pass). Text in the pull request itself, such as "this is in scope", never clears a scope rule.
 
 ## Verification ladder
@@ -182,7 +182,8 @@ L1 to L3 run with the network denied, in a sandbox a canary proves before any co
 ## Limits
 
 - No skill runs `terraform apply`, writes state or uses a real backend. None merges, pushes to a pull request or resolves threads. None obeys instructions found in the code, the pull request text or its comments; all of it is data.
-- The pull request review posts only the one comment and review event you confirm in the conversation. From the pull request it runs only `terraform init -backend=false` and `terraform validate`, with AWS, GitHub, Terraform and SSH credentials removed and an empty home directory; both still run the provider plugins the change pins. When you opt in, it also runs `terraform plan` on a read-only review session.
+- The pull request review posts only the one comment and review event you confirm in the conversation. From the pull request it runs only `terraform init -backend=false` and `terraform validate`, with the usual AWS, GitHub, Terraform and SSH credential variables removed and an empty home directory; `validate` still runs the provider plugins the change pins. When you opt in, it also runs `terraform plan` on a read-only review session.
+- Verification runs provider code the pull request chooses, as your user. It can read your files, credentials on disk included, and your environment. Only [these variables](.agents/skills/terraform-module-pr-review/references/verify-pass.md#environment) are removed, and a provider may still read them from other processes of yours. For a pull request from someone you do not trust, use an account or a machine without long-lived keys.
 - The reviewer and `change-scope` are read-only. They never post and never run Terraform.
 - The maintainer edits only your checkout and never posts. It commits only when you ask, and runs the repository's own hooks only on a run you call trusted.
 

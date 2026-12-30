@@ -7,6 +7,8 @@ description: Reviews a GitHub pull request against a Terraform module repository
 
 Review one GitHub pull request afresh with `terraform-module-pr-review`, check every merge precondition live, show the merge, and squash merge it after the user confirms. It is the merge stage of the pull request skills: its only write is the merge. It produces no finding of its own: the verdict is the fresh review's, and every other decision is a function of live reads written out in [workflow.md](references/workflow.md).
 
+> **Warning.** The pull request's provider code runs as your user: read [the warning](../terraform-module-pr-review/SKILL.md#terraform-module-pull-request-review) of the review skill first.
+
 ## When to Use This Skill
 
 **Activate when:**
