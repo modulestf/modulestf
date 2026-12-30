@@ -839,18 +839,20 @@ TFCFG=/dev/null
 # provider schema load: terraform gets a short directory of this run instead.
 VPT="$(mktemp -d /tmp/vp.XXXXXX)" || { VPT=; die "cannot create a short TMPDIR under /tmp for terraform"; }
 chmod 700 "$VPT" || die "cannot make $VPT private"
-env | sed -n 's/^\(TF_TOKEN_[A-Za-z0-9_]*\)=.*/\1/p' > "$W/tokens.txt"
-# terraform with no credential and no inherited terraform settings
-TFENV=(env)
-while IFS= read -r v; do TFENV+=(-u "$v"); done < "$W/tokens.txt"
-TFENV+=(-u AWS_PROFILE -u AWS_DEFAULT_PROFILE -u AWS_ACCESS_KEY_ID
-  -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_SECURITY_TOKEN -u AWS_ROLE_ARN
-  -u AWS_WEB_IDENTITY_TOKEN_FILE -u AWS_CONTAINER_CREDENTIALS_FULL_URI
-  -u AWS_CONTAINER_CREDENTIALS_RELATIVE_URI -u AWS_CONTAINER_AUTHORIZATION_TOKEN
-  -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN
-  -u SSH_AUTH_SOCK -u SSH_ASKPASS -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND
-  -u TF_CLI_ARGS -u TF_CLI_ARGS_init -u TF_CLI_ARGS_validate -u TF_DATA_DIR -u TF_WORKSPACE
-  -u CAP_QUIET_ERR
+# terraform gets the variables set here and, of the caller's own, those named here alone
+# (verify-pass.md, Environment): PATH, where a version manager keeps terraform and its version,
+# and for each command but validate, which needs no network, the proxy and CA settings. KEEP_PL
+# clears the rest by name, so no value, such as a proxy password, stands in a command line.
+KEEP_PL='
+my %k = map { $_ => $ENV{$_} } grep { defined $ENV{$_} } split / /, shift;
+%ENV = %k; exec @ARGV; exit 127;
+'
+KEEP="PATH TFENV_ROOT TFENV_CONFIG_DIR TFENV_TERRAFORM_VERSION TFENV_AUTO_INSTALL"
+KEEP="$KEEP ASDF_DIR ASDF_DATA_DIR ASDF_CONFIG_FILE ASDF_TOOL_VERSIONS_FILENAME ASDF_TERRAFORM_VERSION"
+KEEP="$KEEP MISE_DATA_DIR MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_TERRAFORM_VERSION"
+KEEPNET="$KEEP HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy"
+KEEPNET="$KEEPNET SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE GIT_SSL_CAINFO GIT_SSL_CAPATH"
+TFENV=(env
   HOME="$W/home" TMPDIR="$VPT" NETRC=/dev/null TF_CLI_CONFIG_FILE=/dev/null
   AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
   TF_PLUGIN_CACHE_DIR="$RUN/plugin-cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
@@ -869,7 +871,8 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
   bl=$(left); LIMBUDGET=0
   if [ "$bl" -lt "$tl" ]; then tl=$bl; LIMBUDGET=1; fi
   [ "$tl" -ge 1 ] || tl=1 # alarm 0 would mean no limit at all
-  run_capped "$tl" "$W/out.txt" "$td" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" terraform "$@"
+  tk=$KEEPNET; [ "$1" != validate ] || tk=$KEEP
+  run_capped "$tl" "$W/out.txt" "$td" perl -e "$KEEP_PL" "$tk" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" terraform "$@"
 }
 side() { # init validate record line: one JSON object
   jq -cn --argjson init "${1:-null}" --argjson validate "${2:-null}" --arg record "$3" --arg line "$4" \
@@ -918,6 +921,8 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
   if [ "$INIT" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side "$INIT" "" "$(limited)" "")"; return; fi
   if [ "$INIT" -ne 0 ]; then
     classify "$W/out.txt" "$2"
+    # a terraform that cannot print its version either: the host's setup, never the change
+    [ -n "$TFV" ] || { CLASS=environment; LINE=$NOTF; }
     if [ "$CLASS" = environment ]; then SIDEJ="$(side "$INIT" "" not-run-environment "$LINE")"
     else SIDEJ="$(side "$INIT" "" init-failed "$LINE")"; fi
     return
@@ -964,11 +969,13 @@ base_ready() { # the merge base worktree for a re-run, added once; a fetch or ad
 }
 
 TFV=
+NOTF="terraform on PATH gave no version in the environment of this pass: put the real terraform binary first on PATH, or export the data directory and terraform version variables of your version manager (verify-pass.md, Environment)"
 if command -v terraform > /dev/null 2>&1; then
   mkdir "$W/empty"
   CAP_QUIET_ERR=1 tf 30 "$W/empty" version -json
   TFV="$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)"
   printf '%s\n' "$TFV" | grep -Eqx '[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*' || TFV=
+  [ -n "$TFV" ] || echo "verify-pass.sh: $NOTF" >&2
   HAVE_TF=1
 else
   HAVE_TF=0

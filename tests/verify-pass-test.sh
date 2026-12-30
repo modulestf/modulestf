@@ -30,10 +30,10 @@ cat > "$TMP/bin/terraform" <<EOF
 # provider code of the head writes the clone's .git (hostile-git/plant.sh)
 [ ! -f "$TMP/plant.on" ] || case "\$(git rev-parse --show-toplevel)" in */clone) sh "$PLANT" "\$(git rev-parse --show-toplevel)" "$TMP/planted" "\$(cat "$TMP/plant.on")" ;; esac
 echo "\${PWD##*/} \$*" >> "$TMP/tf.log"
-env | grep -E '^(AWS_PROFILE|AWS_ACCESS_KEY_ID|GITHUB_TOKEN|GH_TOKEN|TF_CLI_ARGS|TF_CLI_ARGS_init)=' >> "$TMP/leak.log"
+# every variable name terraform gets, but the ones this shell sets itself
+perl -e 'print join(" ", shift, grep { !/\A(PWD|OLDPWD|SHLVL|_)\z/ } sort keys %ENV), "\n"' "\$1" >> "$TMP/env.log"
+EXPECT_CACHE="\${TF_DATA_DIR%/verify/data/*}/plugin-cache"
 [ "\$TF_PLUGIN_CACHE_DIR" = "\$EXPECT_CACHE" ] || echo "cache \$TF_PLUGIN_CACHE_DIR" >> "$TMP/leak.log"
-[ -z "\${SSH_AUTH_SOCK:-}" ] || echo ssh-agent >> "$TMP/leak.log"
-env | grep '^TF_TOKEN_' > /dev/null && echo tf-token >> "$TMP/leak.log"
 [ "\$TF_CLI_CONFIG_FILE" = /dev/null ] || [ "\$TF_CLI_CONFIG_FILE" = "\${EXPECT_CACHE%/plugin-cache}/verify/mirror.tfrc" ] \\
   || echo "cli config \$TF_CLI_CONFIG_FILE" >> "$TMP/leak.log"
 # the acquired provider tree's configuration: logged with its command, and kept for the test
@@ -274,7 +274,7 @@ for sh in bash zsh; do
 
   R="$(newrun)"; O="$R/verify.json"
   : > "$TMP/tf.log"; : > "$TMP/leak.log"; : > "$TMP/dd.log"
-  out="$(EXPECT_CACHE="$R/plugin-cache" AWS_PROFILE=demo AWS_ACCESS_KEY_ID=AKIAFIXTURE GITHUB_TOKEN=x \
+  out="$(AWS_PROFILE=demo AWS_ACCESS_KEY_ID=AKIAFIXTURE GITHUB_TOKEN=x \
     TF_CLI_ARGS_init=-backend=true SSH_AUTH_SOCK=/nonexistent TF_TOKEN_app_terraform_io=fixture \
     TF_CLI_CONFIG_FILE=/nonexistent NETRC=/nonexistent \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=store run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$O")"
@@ -330,6 +330,55 @@ for sh in bash zsh; do
   }
   check "$sh: each example side has its own data directory in the run, shared by its init and validate" \
     "$(dirs_per_side "$R"; echo $?)"
+  # The environment is an allow list: exactly the names verify-pass.md gives reach terraform, the
+  # proxy and CA settings for every command but validate, and no secret under any other name.
+  OWN="AWS_CONFIG_FILE AWS_EC2_METADATA_DISABLED AWS_SHARED_CREDENTIALS_FILE CHECKPOINT_DISABLE GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL
+    GIT_CONFIG_KEY_0 GIT_CONFIG_KEY_1 GIT_CONFIG_NOSYSTEM GIT_CONFIG_VALUE_0 GIT_CONFIG_VALUE_1 GIT_TERMINAL_PROMPT HOME NETRC PATH TF_CLI_CONFIG_FILE
+    TF_DATA_DIR TF_INPUT TF_IN_AUTOMATION TF_PLUGIN_CACHE_DIR TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE TMPDIR"
+  MGR="TFENV_ROOT TFENV_CONFIG_DIR TFENV_TERRAFORM_VERSION TFENV_AUTO_INSTALL ASDF_DIR ASDF_DATA_DIR ASDF_CONFIG_FILE ASDF_TOOL_VERSIONS_FILENAME
+    ASDF_TERRAFORM_VERSION MISE_DATA_DIR MISE_CONFIG_DIR MISE_GLOBAL_CONFIG_FILE MISE_TERRAFORM_VERSION"
+  NETV="HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE
+    GIT_SSL_CAINFO GIT_SSL_CAPATH"
+  SECRETS="AWS_PROFILE AWS_ACCESS_KEY_ID AWS_BEARER_TOKEN_BEDROCK TF_VAR_password TF_TOKEN_app_terraform_io TF_CLI_ARGS TF_CLI_ARGS_init TF_LOG
+    GITHUB_TOKEN GH_TOKEN MISE_GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN SSH_AUTH_SOCK GIT_SSH_COMMAND CAP_QUIET_ERR XDG_DATA_HOME MTF_MARKER"
+  names() { printf '%s' "$1"; printf '%s\n' $2 | LC_ALL=C sort | while IFS= read -r x; do printf ' %s' "$x"; done; echo; } # bash only: $2 is split
+  envrun() { # script: sets GOT, the names each command saw, one line per distinct command and list
+    Re="$(newrun)"; : > "$TMP/env.log"
+    # shellcheck disable=SC2046
+    env $(for x in $MGR $NETV $SECRETS; do printf '%s=marker ' "$x"; done) PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Re" \
+      --files "$TMP/files.json" --base "$BASE" --out "$Re/v.json" --dir examples/regress > /dev/null 2>&1
+    GOT="$(LC_ALL=C sort -u "$TMP/env.log")"
+  }
+  want="$(names init "$OWN $MGR $NETV"; names validate "$OWN $MGR"; names version "$OWN $MGR $NETV")"
+  envrun "$VP"
+  check "$sh: terraform sees exactly the named variables, and validate no proxy or CA setting" "$([ "$GOT" = "$want" ]; echo $?)"
+  # The mutations: the block list this pass had, no filter at all, and validate with the network names.
+  perl -pe 's/perl -e "\$KEEP_PL" "\$tk" "\$\{TFENV/env -u AWS_PROFILE -u AWS_ACCESS_KEY_ID -u GITHUB_TOKEN -u GH_TOKEN -u SSH_AUTH_SOCK -u GIT_SSH_COMMAND -u TF_CLI_ARGS -u TF_CLI_ARGS_init -u TF_TOKEN_app_terraform_io -u CAP_QUIET_ERR "\${TFENV/' "$VP" > "$TMP/vp-block.sh"
+  perl -pe 's/^%ENV = %k; //' "$VP" > "$TMP/vp-nofilter.sh"
+  perl -pe 's/ \[ "\$1" != validate \] \|\| tk=\$KEEP$//' "$VP" > "$TMP/vp-valnet.sh"
+  for m in block nofilter valnet; do
+    envrun "$TMP/vp-$m.sh"
+    check "$sh: the mutation vp-$m of the environment is caught" \
+      "$( ! cmp -s "$VP" "$TMP/vp-$m.sh" && [ "$(q "$Re/v.json" "$(d regress '.head.init == 0')")" = 0 ] && [ "$GOT" != "$want" ]; echo $?)"
+  done
+  # A version manager's shim that needs its data directory: it works when the caller exports it, and
+  # without it no failure is put on the change, and the record and the log say what to do.
+  mkdir -p "$TMP/shim"
+  printf '#!/bin/sh\n[ -n "${ASDF_DATA_DIR:-}" ] || { echo "No version is set for command terraform"; exit 126; }\nexec "%s" "$@"\n' "$TMP/bin/terraform" > "$TMP/shim/terraform"
+  chmod +x "$TMP/shim/terraform"
+  shimrun() { # script: its messages; the results in $Rs/v.json
+    PATH="$TMP/shim:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok 2>&1
+  }
+  Rs="$(newrun)"
+  check "$sh: a shim whose data directory is exported runs" \
+    "$([ -z "$(ASDF_DATA_DIR=/x shimrun "$VP")" ] && [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result" and .head.validate == 0')")" = 0 ]; echo $?)"
+  Rs="$(newrun)"; msg="$(shimrun "$VP")"
+  broken() { q "$Rs/v.json" ".terraform_version == null and ($(d codeok '.head.record == "not-run-environment" and .head.init == 126 and (.head.line | test("real terraform binary first on PATH.*version manager")) and .base == null'))"; }
+  check "$sh: a shim that cannot run is not run: environment, and the message says what to do" \
+    "$(case "$msg" in "verify-pass.sh: terraform on PATH gave no version"*"put the real terraform binary first on PATH"*) broken ;; *) echo 1 ;; esac)"
+  perl -ne 'print unless /CLASS=environment; LINE=\$NOTF/' "$VP" > "$TMP/vp-notf.sh"
+  Rs="$(newrun)"; shimrun "$TMP/vp-notf.sh" > /dev/null
+  check "$sh: the mutation that puts a broken shim on the change is caught" "$( ! cmp -s "$VP" "$TMP/vp-notf.sh" && [ "$(broken)" != 0 ]; echo $?)"
   # A path the caller's own fix changed ends the skip for its example alone; a sibling name, or the
   # copy without the test, does not. After the checks above, which read the logs of the first run.
   printf 'examples/bump/versions.tf\0README.md\0' > "$TMP/fix-paths"; printf 'examples/bump2/versions.tf\0' > "$TMP/fix-paths2"
@@ -359,7 +408,7 @@ for sh in bash zsh; do
   printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = ls-files ] && exit 128; done\nexec "%s" "$@"\n' "$REALGIT" > "$TMP/badgit/git"
   chmod +x "$TMP/badgit/git"
   Rg="$(newrun)"
-  EXPECT_CACHE="$Rg/plugin-cache" PATH="$TMP/badgit:$TMP/bin:/usr/bin:/bin" "$sh" "$VP" run "$Rg" --files "$TMP/files.json" --base "$BASE" --out "$Rg/v.json" --dir examples/regress > /dev/null 2>&1
+  PATH="$TMP/badgit:$TMP/bin:/usr/bin:/bin" "$sh" "$VP" run "$Rg" --files "$TMP/files.json" --base "$BASE" --out "$Rg/v.json" --dir examples/regress > /dev/null 2>&1
   lock_kept() { [ "$(cat "$1/clone/examples/regress/.terraform.lock.hcl" 2> /dev/null)" = '# committed' ] \
     && [ "$(cat "$1/verify-base/examples/regress/.terraform.lock.hcl" 2> /dev/null)" = '# committed' ]; }
   check "$sh: a git that fails keeps the committed lock file at the head and the base" \
@@ -378,7 +427,7 @@ for sh in bash zsh; do
     case "$3" in badgit) mp="$TMP/badgit:$TMP/bin:/usr/bin:/bin" ;; *) mp="$TMP/bin:/usr/bin:/bin" ;; esac
     case "$2" in regress) bv=0 ;; *) bv=1 ;; esac
     Rm="$(newrun)"; : > "$TMP/dd.log"
-    EXPECT_CACHE="$Rm/plugin-cache" PATH="$mp" "$sh" "$TMP/vp-$1.sh" run "$Rm" --files "$TMP/files.json" --base "$BASE" --out "$Rm/v.json" --dir "examples/$2" > /dev/null 2>&1
+    PATH="$mp" "$sh" "$TMP/vp-$1.sh" run "$Rm" --files "$TMP/files.json" --base "$BASE" --out "$Rm/v.json" --dir "examples/$2" > /dev/null 2>&1
     check "$sh: the mutation vp-$1 is caught" \
       "$( ! cmp -s "$VP" "$TMP/vp-$1.sh" && [ "$(q "$Rm/v.json" "$(d "$2" ".base.validate == $bv")")" = 0 ] && ! "$4" "$Rm"; echo $?)"
   done
@@ -399,7 +448,7 @@ for sh in bash zsh; do
   }
   treerun() { # verify-pass.sh copy, example, run directory: the pass on one example with a tree
     : > "$TMP/tf.log"; : > "$TMP/leak.log"; : > "$TMP/mirror.log"; rm -f "$TMP/mirror.seen"
-    EXPECT_CACHE="$3/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$3" --files "$TMP/files.json" --base "$BASE" --out "$3/v.json" --dir "examples/$2" > /dev/null 2>&1
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$3" --files "$TMP/files.json" --base "$BASE" --out "$3/v.json" --dir "examples/$2" > /dev/null 2>&1
   }
   Rt="$(newrun)"; mktree "$Rt"; treerun "$VP" codeok "$Rt"
   check "$sh: tree: init takes the acquired tree, validate the default configuration" \
@@ -528,7 +577,7 @@ for sh in bash zsh; do
   # A marker in the tree's own files: the same output is no longer the environment.
   echo 'operation not permitted' > "$R/clone/examples/env/notes.txt"
   O2="$R/only.json"
-  out="$(EXPECT_CACHE="$R/plugin-cache" run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$O2" --dir examples/env)"
+  out="$(run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$O2" --dir examples/env)"
   check "$sh: --dir limits the pass to the named directory" "$(q "$O2" '[.dirs[].dir] == ["examples/env"]')"
   check "$sh: a marker in the head's own files makes it init-failed" "$(q "$O2" "$(d env '.head.record == "init-failed"')")"
   out="$(run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$O2" --dir examples/other)"
@@ -542,13 +591,13 @@ for sh in bash zsh; do
 
   # The run outside the sandbox, merged: only an entry that ended not-run-environment inside.
   rm -f "$R/clone/examples/env/init.env" "$R/clone/examples/env/notes.txt"
-  EXPECT_CACHE="$R/plugin-cache" run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$R/outside.json" --dir examples/env > /dev/null
+  run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$R/outside.json" --dir examples/env > /dev/null
   out="$(run merge "$R" --results "$O" --outside "$R/outside.json" --out "$R/merged.json")"
   check "$sh: merge replaces the entry and marks it outside" \
     "$(q "$R/merged.json" "$(d env '.outside == true and .head.record == "code-result"')")"
   check "$sh: merge leaves every other entry as it was" \
     "$(jq -e --slurpfile a "$O" '[.dirs[] | select(.dir != "examples/env")] == [$a[0].dirs[] | select(.dir != "examples/env")]' "$R/merged.json" > /dev/null; echo $?)"
-  EXPECT_CACHE="$R/plugin-cache" run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$R/other.json" --dir examples/codeok > /dev/null
+  run run "$R" --files "$TMP/files.json" --base "$BASE" --out "$R/other.json" --dir examples/codeok > /dev/null
   out="$(run merge "$R" --results "$O" --outside "$R/other.json" --out "$R/bad.json")"
   check "$sh: merge refuses an entry that did not end not-run-environment inside" \
     "$([ ! -e "$R/bad.json" ] && printf '%s' "$out" | grep 'do not pair' > /dev/null; echo $?)"
@@ -559,7 +608,7 @@ for sh in bash zsh; do
     Rh="$(newrun)"
     [ "$2" = full ] || { rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"; }
     rm -f "$TMP/planted"/*; printf '%s' "${3:-}" > "$TMP/plant.on"
-    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
     rm -f "$TMP/plant.on"
     [ -z "$(ls "$TMP/planted")" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result" and .base.validate == 0')")" = 0 ]
   }
@@ -600,7 +649,7 @@ for sh in bash zsh; do
       empty="$(git -C "$Rh/clone" -c user.name=t -c user.email=t@example.invalid commit-tree -m empty "$(git -C "$Rh/clone" mktree < /dev/null)")"
       git -C "$Rh/clone" replace "$BASE" "$empty"
     fi
-    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
     [ ! -e "$TMP/planted/lazy" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result" and .base.validate == 0')")" = 0 ]
   }
   for g in "lazy GIT_NO_LAZY_FETCH" "replace GIT_NO_REPLACE_OBJECTS"; do
@@ -616,7 +665,7 @@ for sh in bash zsh; do
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
     git -C "$Rh/clone" config remote.origin.url "ssh://git@example.invalid/x.git"
     rm -f "$TMP/planted"/*
-    GIT_SSH_COMMAND="touch $TMP/planted/ssh; false" EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    GIT_SSH_COMMAND="touch $TMP/planted/ssh; false" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
     [ ! -e "$TMP/planted/ssh" ] && [ "$(q "$Rh/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]
   }
   overssh "$VP"; check "$sh: an ssh origin is refused: the base is unavailable" $?
@@ -626,7 +675,7 @@ for sh in bash zsh; do
   # An exported CDPATH makes cd print the directory it takes: the objects path stays one line.
   cdp() { # script -> 0 when a shallow clone fetched the base with CDPATH exported
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
-    CDPATH=. EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    CDPATH=. PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
     [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result"')")" = 0 ]
   }
   cdp "$VP"; check "$sh: an exported CDPATH does not reach the objects path" $?
@@ -639,7 +688,7 @@ for sh in bash zsh; do
   relative() { # script -> 0 when a shallow clone with a relative origin fetched the base
     Rh="$(newrun)"; rm -rf "$Rh/clone"; git clone -q --depth=1 "file://$up" "$Rh/clone"
     git -C "$Rh/clone" config remote.origin.url "../../${up##*/}"
-    EXPECT_CACHE="$Rh/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rh" --files "$TMP/files.json" --base "$BASE" --out "$Rh/v.json" --dir examples/regress > /dev/null 2>&1
     [ "$(q "$Rh/v.json" "$(d regress '.base.record == "code-result"')")" = 0 ]
   }
   relative "$VP"; check "$sh: a relative origin URL fetches the merge base" $?
@@ -650,7 +699,7 @@ for sh in bash zsh; do
 
   # A merge base the clone cannot fetch.
   R2="$(newrun)"; X="$(printf 'f%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40)"
-  EXPECT_CACHE="$R2/plugin-cache" run run "$R2" --files "$TMP/files.json" --base "$X" --out "$R2/v.json" --dir examples/regress > /dev/null
+  run run "$R2" --files "$TMP/files.json" --base "$X" --out "$R2/v.json" --dir examples/regress > /dev/null
   check "$sh: a merge base that cannot be fetched is base-unavailable" \
     "$(q "$R2/v.json" "$(d regress '.base == {init:null, validate:null, record:"base-unavailable", line:null}')")"
 
@@ -1080,7 +1129,7 @@ $BASE" --out "$R3/x.json")"
       echo "skip $sh: live module root comparison ($why)"
     fi
   fi
-  EXPECT_CACHE="$R9/plugin-cache" run run "$R9" --files "$TMP/files9.json" --base "$BASE" --out "$R9/v.json" --prefix modules/b > /dev/null
+  run run "$R9" --files "$TMP/files9.json" --base "$BASE" --out "$R9/v.json" --prefix modules/b > /dev/null
   check "$sh: the pass verifies a root example that calls the submodule" \
     "$(q "$R9/v.json" '[.dirs[] | {dir, reason}] == [{dir:"examples/commented", reason:"verified"}, {dir:"examples/other", reason:"verified"}] and .dirs[1].head.record == "code-result"')"
   mv "$C9/modules/a" "$C9/outside/a"; ln -s ../outside/a "$C9/modules/a"
@@ -1134,7 +1183,7 @@ $BASE" --out "$R3/x.json")"
   # The selection reaches the results and the check binds it.
   facts '{schema_version:1, inert:false, fallback:null, changed:["main.tf"],
     examples:([{dir:"examples/regress", reason:"touched"}] + [$r[] | select(. != "regress") | {dir:"examples/\(.)", reason:"all"}])}'
-  PATH="$TMP/facts:$TMP/bin:/usr/bin:/bin" EXPECT_CACHE="$R4/plugin-cache" "$sh" "$VP" run "$R4" --files "$TMP/files.json" --base "$BASE" --out "$R4/v.json" > /dev/null 2>&1
+  PATH="$TMP/facts:$TMP/bin:/usr/bin:/bin" "$sh" "$VP" run "$R4" --files "$TMP/files.json" --base "$BASE" --out "$R4/v.json" > /dev/null 2>&1
   check "$sh: the results carry the selection and each example's reason" \
     "$(q "$R4/v.json" '.selection.tool == "mtf-facts" and .dirs[0].dir == "examples/regress" and .dirs[0].affected == "touched"')"
   out="$(PATH="$TMP/facts:$TMP/bin:/usr/bin:/bin" "$sh" "$VP" check "$R4" --files "$TMP/files.json" --base "$BASE" --head "$HEAD" --results "$R4/v.json" 2>&1)"
@@ -1145,7 +1194,7 @@ $BASE" --out "$R3/x.json")"
   # The budget, the command limits and the process groups.
   R5="$(newrun)"; rm -f "$TMP/survivor"
   : > "$R5/clone/examples/brokenbase/init.slow"
-  EXPECT_CACHE="$R5/plugin-cache" run run "$R5" --files "$TMP/files.json" --base "$BASE" --out "$R5/v.json" --budget 2 > /dev/null
+  run run "$R5" --files "$TMP/files.json" --base "$BASE" --out "$R5/v.json" --budget 2 > /dev/null
   check "$sh: a command the budget stops is not-run-budget" \
     "$(q "$R5/v.json" "$(d brokenbase '.head.record == "not-run-budget" and .head.validate == null and .base == null')")"
   check "$sh: an example the budget does not reach is not-run-budget, nothing run" \
@@ -1154,7 +1203,7 @@ $BASE" --out "$R3/x.json")"
   sleep 3
   check "$sh: the stopped command's process group is gone" "$([ ! -e "$TMP/survivor" ]; echo $?)"
   rm -f "$R5/clone/examples/brokenbase/init.slow"; : > "$R5/clone/examples/codeok/init.big"
-  EXPECT_CACHE="$R5/plugin-cache" run run "$R5" --files "$TMP/files.json" --base "$BASE" --out "$R5/c.json" --dir examples/codeok > /dev/null
+  run run "$R5" --files "$TMP/files.json" --base "$BASE" --out "$R5/c.json" --dir examples/codeok > /dev/null
   check "$sh: a command over the 1 MiB output cap is not-run-limit" \
     "$(q "$R5/c.json" "$(d codeok '.head == {init:124, validate:null, record:"not-run-limit", line:null}')")"
   out="$(run run "$R5" --files "$TMP/files.json" --base "$BASE" --out "$R5/x.json" --budget 0)"
@@ -1164,7 +1213,7 @@ $BASE" --out "$R3/x.json")"
   # the end and on an interrupt.
   LONGT="$TMP/$(printf 't%.0s' $(seq 1 $((119 - ${#TMP}))))"; mkdir -p "$LONGT"
   R6="$(newrun)"; : > "$TMP/tmpdir.log"
-  TMPDIR="$LONGT" EXPECT_CACHE="$R6/plugin-cache" run run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/v.json" --dir examples/codeok > /dev/null
+  TMPDIR="$LONGT" run run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/v.json" --dir examples/codeok > /dev/null
   check "$sh: a caller TMPDIR of ${#LONGT} characters still validates" \
     "$(q "$R6/v.json" "$(d codeok '.head == {init:0, validate:0, record:"code-result", line:null}')")"
   check "$sh: terraform saw a TMPDIR of at most 86 characters under /tmp, the same for every command" \
@@ -1172,7 +1221,7 @@ $BASE" --out "$R3/x.json")"
   check "$sh: the short TMPDIR is gone after the run" "$(t="$(head -n 1 "$TMP/tmpdir.log")"; [ -n "$t" ] && [ ! -e "$t" ]; echo $?)"
   : > "$TMP/tmpdir.log"; : > "$R6/clone/examples/codeok/init.slow"
   # perl restores the default INT disposition a background job would otherwise ignore
-  TMPDIR="$LONGT" EXPECT_CACHE="$R6/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+  TMPDIR="$LONGT" PATH="$TMP/bin:/usr/bin:/bin" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
     "$sh" "$VP" run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/i.json" --dir examples/codeok --budget 3 > /dev/null 2>&1 &
   ipid=$!; n=0
   while [ ! -s "$TMP/tmpdir.log" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
@@ -1182,9 +1231,9 @@ $BASE" --out "$R3/x.json")"
     "$([ "$ist" = 130 ] && case "$t" in /tmp/vp.??????) [ ! -e "$t" ] ;; *) false ;; esac; echo $?)"
   rm -f "$R6/clone/examples/codeok/init.slow"
   # The negative self-check: a copy that leaves terraform the caller's TMPDIR.
-  perl -0pe 's/ TMPDIR="\$VPT"//' "$VP" > "$TMP/vp-tmp.sh"
-  TMPDIR="$LONGT" EXPECT_CACHE="$R6/plugin-cache" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$TMP/vp-tmp.sh" run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/m.json" --dir examples/codeok > /dev/null 2>&1
-  check "$sh: the mutation without TMPDIR in the terraform environment is caught" \
+  perl -0pe 's/ TMPDIR="\$VPT"/ TMPDIR="\$TMPDIR"/' "$VP" > "$TMP/vp-tmp.sh"
+  TMPDIR="$LONGT" PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$TMP/vp-tmp.sh" run "$R6" --files "$TMP/files.json" --base "$BASE" --out "$R6/m.json" --dir examples/codeok > /dev/null 2>&1
+  check "$sh: the mutation that hands terraform the caller TMPDIR is caught" \
     "$( ! cmp -s "$VP" "$TMP/vp-tmp.sh" && [ "$(q "$R6/m.json" "$(d codeok '.head.record == "not-run-environment"')")" = 0 ]; echo $?)"
 
   # Plan coverage of the selection.
@@ -1334,7 +1383,7 @@ $BASE" --out "$R3/x.json")"
   mkdir -p "$TMP/slowgit"
   printf '#!/bin/sh\ncase " $* " in *" fetch "*) sleep 30 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$TMP/slowgit/git"; chmod +x "$TMP/slowgit/git"
   R8="$(newrun)"; t8=$SECONDS
-  PATH="$TMP/slowgit:$TMP/bin:/usr/bin:/bin" EXPECT_CACHE="$R8/plugin-cache" "$sh" "$VP" run "$R8" --files "$TMP/files.json" --base "$X" --out "$R8/v.json" --dir examples/regress --budget 3 > /dev/null 2>&1
+  PATH="$TMP/slowgit:$TMP/bin:/usr/bin:/bin" "$sh" "$VP" run "$R8" --files "$TMP/files.json" --base "$X" --out "$R8/v.json" --dir examples/regress --budget 3 > /dev/null 2>&1
   check "$sh: a merge base fetch over the budget is base-unavailable, the pass ends in time" \
     "$([ $((SECONDS - t8)) -lt 15 ] && [ "$(q "$R8/v.json" "$(d regress '.base.record == "base-unavailable"')")" = 0 ]; echo $?)"
   out="$(run coverage "$R4" --files "$TMP/files.json" --out "$TMP/cov2.json" --no-plan --plan "$TMP/rec.txt")"
