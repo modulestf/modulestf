@@ -2747,7 +2747,7 @@ mkrepo widget; ghfiles open false APPROVED
 # and Step 5.5 say not approved in place of inconclusive.
 # Updated for Step 5.5's merge base re-run running in a tree of its own, not a worktree of the clone.
 # Updated for Rule 5 saying that nothing confines the default pass and that the skill does not check
-# for a harness sandbox, with five of its sentences shortened to keep SKILL.md under 16384 bytes. The
+# for a harness sandbox, with several of its sentences shortened to keep SKILL.md under 16384 bytes. The
 # warning at the top of SKILL.md is a block quote, so no sentence here.
 sentences() {
   cat "$@" | awk '/^```/{f=!f; next} f{next} /^#/{next} /^\|/{next} /^>/{next} {print}' |
