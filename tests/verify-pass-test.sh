@@ -193,25 +193,28 @@ for sh in bash zsh; do
   mkdir -p "$TMP/fr/bin" "$TMP/fr/refused"
   frstub() { printf '#!/bin/sh\n%s\n' "$1" > "$2/mtf-facts"; chmod +x "$2/mtf-facts"; }
   frline() { PATH="${1:-$TMP/fr/bin}:/usr/bin:/bin" "$sh" -c '. "$1"; facts_resolve "$2"; printf "%s|" "$FACTS_STATE"; facts_line' sh "$FR" "$TMP/fr/refused"; }
-  frstub 'echo "{\"schema_version\":1,\"version\":\"v0.13.0\",\"features\":[\"flag:affected:module-root\",\"flag:profile-check:profile-dir\"]}"' "$TMP/fr/bin"
+  frstub 'echo "{\"schema_version\":1,\"version\":\"v0.13.0\",\"features\":[\"flag:affected:module-root\",\"flag:profile-check:profile-dir\",\"claims-eval.plan-scope\"]}"' "$TMP/fr/bin"
   check "$sh: resolver: a binary with every feature is one plain line" "$([ "$(frline)" = "ok|mtf-facts: v0.13.0" ]; echo $?)"
-  frstub 'echo "{\"schema_version\":1,\"version\":\"v0.11.1\",\"features\":[\"flag:profile-check:profile-dir\"]}"' "$TMP/fr/bin"
+  frstub 'echo "{\"schema_version\":1,\"version\":\"v0.11.1\",\"features\":[\"flag:profile-check:profile-dir\",\"claims-eval.plan-scope\"]}"' "$TMP/fr/bin"
   check "$sh: resolver: a binary one release too old names the feature and the release it needs" \
     "$([ "$(frline)" = "ok|mtf-facts: v0.11.1, missing flag:affected:module-root (v0.12.0 or later reports it); the steps that need it use their older path" ]; echo $?)"
+  frstub 'echo "{\"schema_version\":1,\"version\":\"v0.23.8\",\"features\":[\"flag:affected:module-root\",\"flag:profile-check:profile-dir\"]}"' "$TMP/fr/bin"
+  check "$sh: resolver: a binary that takes no scope on a plan claim names the feature and its release" \
+    "$([ "$(frline)" = "ok|mtf-facts: v0.23.8, missing claims-eval.plan-scope (v0.24.0 or later reports it); the steps that need it use their older path" ]; echo $?)"
   frstub '[ "$2" = --json ] && exit 2; echo v0.8.0' "$TMP/fr/bin"
   check "$sh: resolver: a release before the version report names its version and the one it needs" \
-    "$([ "$(frline)" = "old|mtf-facts: v0.8.0, no feature report (v0.12.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
+    "$([ "$(frline)" = "old|mtf-facts: v0.8.0, no feature report (v0.24.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
   # A build from a commit reports a pseudo-version or "(devel)": the line prints it as reported, and
   # the features, never the version, decide what it can do.
   PSEUDO=v0.19.1-0.20261126120000-abcdef123456
-  frstub "echo '{\"schema_version\":1,\"version\":\"$PSEUDO\",\"features\":[\"flag:affected:module-root\",\"flag:profile-check:profile-dir\"]}'" "$TMP/fr/bin"
+  frstub "echo '{\"schema_version\":1,\"version\":\"$PSEUDO\",\"features\":[\"flag:affected:module-root\",\"flag:profile-check:profile-dir\",\"claims-eval.plan-scope\"]}'" "$TMP/fr/bin"
   check "$sh: resolver: a pseudo-version with every feature prints as reported" "$([ "$(frline)" = "ok|mtf-facts: $PSEUDO" ]; echo $?)"
-  frstub 'echo "{\"schema_version\":1,\"version\":\"(devel)\",\"features\":[\"flag:profile-check:profile-dir\"]}"' "$TMP/fr/bin"
+  frstub 'echo "{\"schema_version\":1,\"version\":\"(devel)\",\"features\":[\"flag:profile-check:profile-dir\",\"claims-eval.plan-scope\"]}"' "$TMP/fr/bin"
   check "$sh: resolver: a (devel) build is judged by its features, not assumed new" \
     "$([ "$(frline)" = "ok|mtf-facts: (devel), missing flag:affected:module-root (v0.12.0 or later reports it); the steps that need it use their older path" ]; echo $?)"
   frstub "[ \"\$2\" = --json ] && exit 2; echo $PSEUDO" "$TMP/fr/bin"
   check "$sh: resolver: a pseudo-version before the version report prints as reported" \
-    "$([ "$(frline)" = "old|mtf-facts: $PSEUDO, no feature report (v0.12.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
+    "$([ "$(frline)" = "old|mtf-facts: $PSEUDO, no feature report (v0.24.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
   frstub 'echo "{\"schema_version\":1,\"version\":\"v0.13.0; rm -rf x\",\"features\":[]}"' "$TMP/fr/bin"
   check "$sh: resolver: a version that is not plain text is not printed" \
     "$(case "$(frline)" in "ok|mtf-facts: version unknown, missing "*) echo 0 ;; *) echo 1 ;; esac)"
@@ -219,10 +222,10 @@ for sh in bash zsh; do
   # even when one of the lines looks like one.
   frstub '[ "$2" = --json ] && exit 2; printf "%s\n" "version info" unknown "built from source"' "$TMP/fr/bin"
   check "$sh: resolver: a plain version of several lines is not a version" \
-    "$([ "$(frline)" = "old|mtf-facts: version unknown, no feature report (v0.12.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
+    "$([ "$(frline)" = "old|mtf-facts: version unknown, no feature report (v0.24.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
   frstub '[ "$2" = --json ] && exit 2; printf "%s\n" v0.8.0 "built from source"' "$TMP/fr/bin"
   check "$sh: resolver: a plain version of two lines, one of them a version, is not a version" \
-    "$([ "$(frline)" = "old|mtf-facts: version unknown, no feature report (v0.12.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
+    "$([ "$(frline)" = "old|mtf-facts: version unknown, no feature report (v0.24.0 or later reports every feature this skill reads); every step uses its older path" ]; echo $?)"
   perl -0pe 's/          \*"\n"\*\) ;;\n//' "$FR" > "$TMP/fr-ml.sh"
   check "$sh: resolver: the mutation that takes a several-line plain version is caught" \
     "$( ! cmp -s "$FR" "$TMP/fr-ml.sh" && [ "$(PATH="$TMP/fr/bin:/usr/bin:/bin" "$sh" -c '. "$1"; facts_resolve; echo "$FACTS_VERSION"' sh "$FR")" = "" ] \

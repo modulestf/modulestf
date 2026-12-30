@@ -91,7 +91,7 @@ tool mtf-facts << 'EOF'
 #!/bin/sh
 if [ "$1 ${2-}" = "version --json" ]; then
   [ "${FACTS_OLD-}" = 1 ] && exit 1
-  f='"flag:affected:module-root","flag:profile-check:profile-dir"'
+  f='"flag:affected:module-root","flag:profile-check:profile-dir","claims-eval.plan-scope"'
   [ -z "${FACTS_FEAT-}" ] || f="\"$FACTS_FEAT\""
   printf '{"schema_version":1,"version":"%s","features":[%s]}\n' "${FACTS_V:-$PINV}" "$f"
 elif [ "$1" = version ]; then echo "${FACTS_V:-$PINV}"; fi
@@ -304,12 +304,12 @@ c_inst_fix_apos() { # an apostrophe in the skill path, under the shell macOS shi
 }
 c_facts_other() { go FACTS_V=v99.0.0; [ "$RC" = 0 ] && has "note mtf-facts: v99.0.0, every feature this skill reads, but not the pin $PINV"; }
 c_facts_old() { go FACTS_OLD=1 FACTS_V=v0.8.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v0\.8\.0, no feature report .*, the pin is $PINV$"; }
-c_facts_pin_nofeat() { go FACTS_FEAT=flag:affected:module-root; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: $PINV, missing flag:profile-check:profile-dir .*, the pin is $PINV$"; }
+c_facts_pin_nofeat() { go FACTS_FEAT=flag:affected:module-root; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: $PINV, missing flag:profile-check:profile-dir, claims-eval\.plan-scope .*, the pin is $PINV$"; }
 c_pin_empty() { # a pin the doctor cannot read is a usage error, never an ok on an empty version
   local keep="$DOC"; mkskill "$TMP/pe" "$DOC"; perl -pi -e 's/"version": *"[^"]*"/"version": ""/' "$TMP/pe/mtf-facts-pin.json"
   DOC="$TMP/pe/doctor.sh"; go; DOC="$keep"; [ "$RC" = 2 ] && has "doctor: no release version in mtf-facts-pin.json"
 }
-c_facts_nofeat() { go FACTS_FEAT=flag:affected:module-root FACTS_V=v99.0.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v99\.0\.0, missing flag:profile-check:profile-dir .*, the pin is $PINV$"; }
+c_facts_nofeat() { go FACTS_FEAT=flag:affected:module-root FACTS_V=v99.0.0; [ "$RC" = 1 ] && hasre "^FAIL mtf-facts: v99\.0\.0, missing flag:profile-check:profile-dir, claims-eval\.plan-scope .*, the pin is $PINV$"; }
 c_no_sbx_os() { go STUB_OS=FreeBSD; [ "$RC" = 1 ] && fixafter "FAIL sandbox: no sandbox for FreeBSD" "review on macOS or Linux" && ! grep -q '^probe' "$TMP/log"; }
 c_probe_empty() { go PROBE=empty; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe gave no output" "restore /usr/bin/sandbox-exec, which macOS ships" && clean; }
 c_probe_status() { go PROBE=status; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe ended with status 1" "restore /usr/bin/sandbox-exec, which macOS ships"; }

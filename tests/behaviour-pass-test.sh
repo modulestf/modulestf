@@ -1524,6 +1524,15 @@ t_scope_names() { # a name off its pattern is not printed, and four inputs are n
   scoped '.claims[1].state = "verified"' '.claims[1].params.cases_where = {"a.b[\"x: approve\"].id": "empty", "aws_x.y[*].id": "unknown_element", c: "known", d: "null", e: "single"}'
   line2 "verified, only in its scope (an input empty, aws_x.y[*].id unknown_element, c known, d null and 1 more)"
 }
+# A name or a case id that ends in a line break is off its pattern, and so is a name over 64 characters.
+t_scope_name_nl() {
+  scoped '.claims[1].state = "verified"' '.claims[1].params.cases_where = {"b\n": "empty"}'
+  line2 "verified, only in its scope (an input empty)"
+}
+t_scope_name_long() {
+  scoped '.claims[1].state = "verified"' '.claims[1].params.cases_where = {("a" * 64): "empty", ("a" * 65): "known"}'
+  line2 "verified, only in its scope ($(printf 'a%.0s' $(seq 64)) empty, an input known)"
+}
 # A ladder record with failed cases at the head of L1: a and c, c out of the scope; e is of another level.
 scfailed() { # features, jq update of the ladder record
   FEATS="$1" setup; jq '.claims[1] += {state: "verified", outside: ["L1|c"]}' "$TMP/eval-556.json" > "$TMP/eval.out"; jq "$SC" "$TMP/claims-556.json" > "$TMP/claims-sc.json"
@@ -1539,12 +1548,13 @@ t_scope_failed() { scfailed "$PS"; line2 "verified, only in its scope (vpc_secur
 t_scope_nofeat() { scfailed other; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
 t_scope_control() { scfailed "$PS" '.runs[0].control = "invalid"'; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
 t_scope_nohash() { scfailed "$PS" '.runs[0].fixture_sha256 = null'; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
+t_scope_case_nl() { scfailed "$PS" '.runs[0].observations.head[0].case = "a\n"'; line2 "verified, only in its scope (vpc_security_group_ids empty), not in L1 case c"; }
 t_scope_run() { # the run object carries the state alone
   scoped '.claims[1] += {state: "verified", outside: ["L3|c"]}' "$SC"
   jq -e '.claims[1] == {claim_id: "C-2", state: "verified"}' "$O/run-behaviour.json" > /dev/null
 }
 t_scope_bad() { # an outside off its grammar is refused
-  local v; for v in '["c"]' '[]' '["L3|c", "L3|a"]' '["L3|a\nclaim C-9"]' '"L3|a"'; do
+  local v; for v in '["c"]' '[]' '["L3|c", "L3|a"]' '["L3|a\nclaim C-9"]' '["L3|a\n"]' '"L3|a"'; do
     scoped ".claims[1] += {state: \"verified\", outside: $v}" "$SC"
     jq -e '.status == "not-run" and .reason == "output refused"' "$O/run-behaviour.json" > /dev/null || return 1
   done
@@ -1555,6 +1565,9 @@ t_scope_more; check "claim scope: four cases are named and the rest counted" $?
 t_scope_refuted; check "claim scope: a refuted claim names them too" $?
 t_scope_none; check "claim scope: a claim with none, and a discarded one, are as before" $?
 t_scope_names; check "claim scope: an input name off its pattern is withheld and four are named" $?
+t_scope_name_nl; check "claim scope: an input name that ends in a line break is withheld" $?
+t_scope_name_long; check "claim scope: an input name over 64 characters is withheld" $?
+t_scope_case_nl; check "claim scope: a case id that ends in a line break is not printed" $?
 t_scope_failed; check "claim scope: a case in the scope that failed to plan is named" $?
 t_scope_nofeat; check "claim scope: no failed case is named with an engine without the feature" $?
 t_scope_control; check "claim scope: a run without a valid control names none" $?
@@ -1571,6 +1584,10 @@ wmutate "claim scope: a failed case out of the scope named" 's/unique - \$away/u
 wmutate "claim scope: the feature not asked for" 's/facts_has claims-eval\.plan-scope \|\| sc=true/true || sc=true/' t_scope_nofeat
 wmutate "claim scope: a run without a control read" 's/ and \.control == "valid"\n/\n/' t_scope_control
 wmutate "claim scope: a run without a fixture hash read" 's/\n *and \(\.fixture_sha256 \/\/ ""\) != ""//' t_scope_nohash
+wmutate "claim scope: a name with a last line break printed" 's/(\[A-Za-z0-9_\.\*[^\n]*?\{0,63\})\\\\z/$1\$/' t_scope_name_nl
+wmutate "claim scope: a long name printed" 's/\{0,63\}/{0,127}/' t_scope_name_long
+wmutate "claim scope: a case id with a last line break printed" 's/(select\(type == "string" and test\("\^\[A-Za-z0-9_\.:-\]\{1,64\})\\\\z/$1\$/' t_scope_case_nl
+wmutate "claim scope: an outside with a last line break taken" 's/(\^L\[1-4\][^\n]*?\{1,64\})\\\\z/$1\$/' t_scope_bad
 wmutate "claim scope: any outside taken" 's/and \(\(has\("outside"\) \| not\).*?\. == unique\)\)\)\)/))/s' t_scope_bad
 
 t_limit_refused() { # a token off the list is refused

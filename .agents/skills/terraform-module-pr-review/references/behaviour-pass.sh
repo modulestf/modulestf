@@ -154,7 +154,7 @@ def valid_eval($b; $c):
   and (.claims | type == "array" and all(.[]; type == "object" and (.state | IN("verified", "refuted", "unverifiable"))
         # Contract 9: the cases out of the scope of a claim where it does not hold or is not shown.
         and ((has("outside") | not) or (.outside | type == "array" and length >= 1 and length <= 256
-              and all(.[]; type == "string" and test("^L[1-4]\\|[A-Za-z0-9_.:-]{1,64}$")) and . == unique))))
+              and all(.[]; type == "string" and test("^L[1-4]\\|[A-Za-z0-9_.:-]{1,64}\\z")) and . == unique))))
   and (.discarded_claims | type == "array" and all(.[]; type == "object"))
   and (((.claims + .discarded_claims) | map(.claim_id) | sort) == ($c.claims | map(.claim_id) | sort));
 # A files list, module-relative: every changed path, a rename at its old path too, has an entry.
@@ -673,21 +673,21 @@ evaluate() {
           # A scoped claim is verified for the cases it names alone, so the line names the scope, the first
           # cases in it that failed to plan and the first ones out of it where the claim fails; the reader
           # never sees a bare verified. An input name comes from the code of the head: one outside the pattern,
-          # such as a quoted index, is "an input". claims-eval lists every failed case out of the scope in
+          # such as a quoted index, or over 64 characters is "an input" (\z, since $ takes a last line break). claims-eval lists every failed case out of the scope in
           # outside, so a failed case it does not list is in the scope; only with claims-eval.plan-scope.
           + (. as $cl | (first($e.claims[] | select(.claim_id == $cl.claim_id)) // {}) as $ec | ($ec.outside // []) as $away
              | def some($word): if . == [] then "" else ", \($word) " + (.[:4] | map(sub("\\|"; " case ")) | join(", "))
                  + (if length > 4 then " and \(length - 4) more" else "" end) end;
              if $ec == {} or (.params | type == "object" and has("cases_where") | not) then "" else
                (if $ec.state == "verified" then ", only in its scope (" else ", scope (" end)
-               + (.params.cases_where | to_entries | (.[:4] | map((if .key | test("^[A-Za-z_][A-Za-z0-9_.*\\[\\]-]{0,127}$") then .key else "an input" end)
+               + (.params.cases_where | to_entries | (.[:4] | map((if .key | test("^[A-Za-z_][A-Za-z0-9_.*\\[\\]-]{0,63}\\z") then .key else "an input" end)
                    + " " + (if .value | IN(scopes[]) then .value else "in another state" end)) | join(", "))
                    + (if length > 4 then " and \(length - 4) more" else "" end)) + ")"
                + (if $sc then [$l.runs[]? | select(.trigger_id == $cl.params.node and .state == "ran" and .control == "valid"
                        and (.fixture_sha256 // "") != ""
                        and (.level == (if $cl.predicate_type | startswith("plan-") then "L3" else "L1" end))) | .level as $lv
                      | .observations[$cl.params.revision][]? | select(.error == true) | .case
-                     | select(type == "string" and test("^[A-Za-z0-9_.:-]{1,64}$")) | "\($lv)|\(.)"] | unique - $away | some("failed to plan in") else "" end)
+                     | select(type == "string" and test("^[A-Za-z0-9_.:-]{1,64}\\z")) | "\($lv)|\(.)"] | unique - $away | some("failed to plan in") else "" end)
                + ($away | some("not in")) end)])}' > "$out/eval.json" || not_run "output refused"
   jq '.run' "$out/eval.json" > "$out/run-behaviour.json"
   jq -r '.record[]' "$out/eval.json" | tee "$out/record.txt"
