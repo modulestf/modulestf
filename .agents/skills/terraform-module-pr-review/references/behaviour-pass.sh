@@ -149,7 +149,10 @@ def valid_eval($b; $c):
                     and (. - ($c.claims | map(.claim_id)) == [])))
               and (.explained or ((.explained_by // []) == [])))))))
   and ((.triggers | map(.id) | sort) == ($b.triggers | map(.id) | sort))
-  and (.claims | type == "array" and all(.[]; type == "object" and (.state | IN("verified", "refuted", "unverifiable"))))
+  and (.claims | type == "array" and all(.[]; type == "object" and (.state | IN("verified", "refuted", "unverifiable"))
+        # Contract 9: the cases out of the scope of a claim where it does not hold or is not shown.
+        and ((has("outside") | not) or (.outside | type == "array" and length >= 1 and length <= 256
+              and all(.[]; type == "string" and test("^L[1-4]\\|[A-Za-z0-9_.:-]{1,64}$")) and . == unique))))
   and (.discarded_claims | type == "array" and all(.[]; type == "object"))
   and (((.claims + .discarded_claims) | map(.claim_id) | sort) == ($c.claims | map(.claim_id) | sort));
 # A files list, module-relative: every changed path, a rename at its old path too, has an entry.
@@ -660,7 +663,15 @@ evaluate() {
        + [$c.claims[] | "claim \(.claim_id)"
           + (if (.params | type == "object") and (.params.node | tid) and (.params.revision | IN("base", "head")) and (.predicate_type | IN(preds[]))
              then " on \(.params.node) at \(.params.revision), \(.predicate_type)" else "" end)
-          + ": \(kstate(.claim_id))"])}' > "$out/eval.json" || not_run "output refused"
+          + ": \(kstate(.claim_id))"
+          # A scoped claim is verified for the cases it names alone, so the line says so and names the
+          # first cases the scope leaves out where the claim fails; the reader never sees a bare verified.
+          + (.claim_id as $id | (first($e.claims[] | select(.claim_id == $id)) // {}) as $ec
+             | if $ec.state == "verified" and (.params | type == "object" and has("cases_where")) or ($ec.outside // []) != [] then
+                 (if $ec.state == "verified" then ", only in its scope" else "" end)
+                 + (($ec.outside // []) | if . == [] then "" else
+                      ", not in " + (.[:4] | map(sub("\\|"; " case ")) | join(", ")) + (if length > 4 then " and \(length - 4) more" else "" end) end)
+               else "" end)])}' > "$out/eval.json" || not_run "output refused"
   jq '.run' "$out/eval.json" > "$out/run-behaviour.json"
   jq -r '.record[]' "$out/eval.json" | tee "$out/record.txt"
   rm -f -- "$out/eval.json"

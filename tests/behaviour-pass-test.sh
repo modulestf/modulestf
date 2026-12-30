@@ -1502,6 +1502,47 @@ wmutate() { # name, perl substitution, case function [, file mutated, behaviour-
   BP="$keep"; fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
+# Claim scopes: the record line of a scoped claim names what the scope leaves out.
+scoped() { # jq update of the claims-eval claims, jq update of the claims file
+  setup; jq "$1" "$TMP/eval-556.json" > "$TMP/eval.out"; jq "$2" "$TMP/claims-556.json" > "$TMP/claims-sc.json"
+  classify; evalp --claims "$TMP/claims-sc.json"
+}
+SC='.claims[1].params.cases_where = {vpc_security_group_ids: "empty"}'
+line2() { grep -qxF "claim C-2 on T-001 at head, expression-output-length-known: $1" "$O/record.txt"; }
+t_scope_verified() { scoped '.claims[1].state = "verified"' "$SC"; line2 "verified, only in its scope"; }
+t_scope_outside() {
+  scoped '.claims[1] += {state: "verified", outside: ["L3|a.b", "L3|c"]}' "$SC"
+  line2 "verified, only in its scope, not in L3 case a.b, L3 case c"
+}
+t_scope_more() {
+  scoped '.claims[1] += {state: "verified", outside: ["L3|a", "L3|b", "L3|c", "L3|d", "L3|e", "L3|f"]}' "$SC"
+  line2 "verified, only in its scope, not in L3 case a, L3 case b, L3 case c, L3 case d and 2 more"
+}
+t_scope_refuted() { scoped '.claims[1] += {state: "refuted", outside: ["L3|c"]}' "$SC"; line2 "refuted, not in L3 case c"; }
+t_scope_none() { scoped '.claims[1].state = "verified"' .; line2 "verified" && grep -q '^claim C-3 .*: discarded$' "$O/record.txt"; }
+t_scope_run() { # the run object carries the state alone
+  scoped '.claims[1] += {state: "verified", outside: ["L3|c"]}' "$SC"
+  jq -e '.claims[1] == {claim_id: "C-2", state: "verified"}' "$O/run-behaviour.json" > /dev/null
+}
+t_scope_bad() { # an outside off its grammar is refused
+  local v; for v in '["c"]' '[]' '["L3|c", "L3|a"]' '["L3|a\nclaim C-9"]' '"L3|a"'; do
+    scoped ".claims[1] += {state: \"verified\", outside: $v}" "$SC"
+    jq -e '.status == "not-run" and .reason == "output refused"' "$O/run-behaviour.json" > /dev/null || return 1
+  done
+}
+t_scope_verified; check "claim scope: a verified claim says it holds only in its scope" $?
+t_scope_outside; check "claim scope: the cases it leaves out are named" $?
+t_scope_more; check "claim scope: four cases are named and the rest counted" $?
+t_scope_refuted; check "claim scope: a refuted claim names them too" $?
+t_scope_none; check "claim scope: a claim with none, and a discarded one, are as before" $?
+t_scope_run; check "claim scope: the run object carries the state alone" $?
+t_scope_bad; check "claim scope: an outside off its grammar is refused" $?
+wmutate "claim scope: the limit left out of the line" 's/then ", only in its scope" else/then "" else/' t_scope_verified
+wmutate "claim scope: the cases left out of the line" 's/", not in " \+/"" + "" * 0 +/' t_scope_outside
+wmutate "claim scope: the rest not counted" 's/if length > 4 then " and/if false then " and/' t_scope_more
+wmutate "claim scope: every verified claim called scoped" 's/ and \(\.params \| type == "object" and has\("cases_where"\)\)//' t_scope_none
+wmutate "claim scope: any outside taken" 's/and \(\(has\("outside"\) \| not\).*?\. == unique\)\)\)\)/))/s' t_scope_bad
+
 t_limit_refused() { # a token off the list is refused
   setup; jq '.triggers[0].limit = "expression-size"' "$TMP/eval-556.json" > "$TMP/eval.out"
   classify; evalp --claims "$TMP/claims-556.json"
