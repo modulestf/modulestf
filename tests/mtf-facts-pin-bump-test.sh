@@ -54,6 +54,11 @@ EOF
 cat > "$TMP/bin/git" << EOF
 #!/bin/bash
 case "\$*" in ls-remote*refs/heads/master) [ ! -f "\$STUB/unreadable" ] || exit 128 ;; esac
+case "\$*" in "rev-parse "*"{tree}" | write-tree)
+  [ ! -f "\$STUB/tree.empty" ] || exit 0
+  [ ! -f "\$STUB/tree.fail" ] || exit 128
+  [ ! -f "\$STUB/tree.partial.\$1" ] || { $(command -v git) "\$@"; exit 128; } ;;
+esac
 [ "\${1-}" != push ] || [ ! -f "\$STUB/race" ] || $(command -v git) -C "\$STUB/../origin" update-ref refs/heads/bot/mtf-facts-pin master
 exec $(command -v git) "\$@"
 EOF
@@ -62,6 +67,17 @@ cat > "$TMP/bin/curl" << 'EOF'
 o=""; u=""; while [ "$#" -gt 0 ]; do case "$1" in -o) o="$2"; shift ;; https://*) u="$1" ;; esac; shift; done
 printf '%s\n' "$u" >> "$STUB/curl.log"
 cp "$STUB/assets/${u##*/}" "$o"
+EOF
+# sha256sum prints nothing with $STUB/nosha; jq takes an empty input as a success, as jq 1.6
+# does, with $STUB/oldjq.
+cat > "$TMP/bin/sha256sum" << 'EOF'
+#!/bin/bash
+[ -f "${STUB-}/nosha" ] || exec shasum -a 256 "$@"
+EOF
+cat > "$TMP/bin/jq" << EOF
+#!/bin/bash
+[ -f "\${STUB-}/oldjq" ] && [ "\$*" = "-e ." ] && exit 0
+exec $(command -v jq) "\$@"
 EOF
 chmod 755 "$TMP/bin/"*
 
@@ -355,6 +371,27 @@ t_refused() { ready; touch "$STUB/merge.fail"; run
   [ "$RC" = 1 ] && grep -q 'not retried' "$TMP/err" && [ "$(merged | wc -l)" -eq 1 ]; }
 t_refused; check "a refused merge fails the run and is not retried" $?
 
+# A comparison never passes on two reads that failed or printed nothing.
+t_tree() { ready; touch "$STUB/tree.$1"; run; [ "$RC" = 1 ] && grep -q 'cannot read the tree' "$TMP/err" && quiet; }
+t_trees_fail() { t_tree fail; }
+t_trees_fail; check "does not merge when both tree reads fail" $?
+t_trees_empty() { t_tree empty; }
+t_trees_empty; check "does not merge when both tree reads print nothing" $?
+t_head_partial() { t_tree partial.rev-parse; }
+t_head_partial; check "does not merge when the head's tree read fails after its answer" $?
+t_want_partial() { t_tree partial.write-tree; }
+t_want_partial; check "does not merge when building the expected tree fails after its answer" $?
+t_no_draft() { ready; set_pr 'del(.draft)'; run; [ "$RC" = 0 ] && says 'is a draft, or that cannot be read' && quiet; }
+t_no_draft; check "does not merge a pull request whose draft state cannot be read" $?
+t_unhashed() { # no hash at all, and a SHA256SUMS that lists none either
+  world; touch "$STUB/nosha"
+  for p in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do echo "  mtf-facts_v1.10.0_$p"; done > "$STUB/assets/SHA256SUMS"
+  run; kept && grep -q 'cannot hash' "$TMP/err"
+}
+t_unhashed; check "does not compare a missing hash with a missing hash" $?
+t_old_jq() { ready; touch "$STUB/oldjq"; run; [ "$RC" = 1 ] && grep -q 'jq 1.7' "$TMP/err" && quiet && [ ! -e "$STUB/curl.log" ]; }
+t_old_jq; check "refuses a jq that takes an empty reply as a success" $?
+
 # An auto-merge request is turned off before anything can refuse.
 armed() { ready; set_pr '.auto_merge = {merge_method: "squash"}'; }
 disarmed() { grep -qx 'pr merge 7 --disable-auto' "$STUB/gh.log"; }
@@ -395,14 +432,20 @@ mutate "no rebuild on a moved master" 's/ && \[ "\$parent" = "\$base" \]//' t_re
 mutate "no rebuild for a newer release" 's/ && \[ "\$\(git log -1 --format=%s "\$old"\)" = "\$subject" \]//' t_newer_came
 mutate "a plain force push" 's/--force-with-lease=refs\/heads\/\$BRANCH:\$old/--force/' t_lease
 mutate "the draft check of the release dropped" 's/die "\$version is a draft or a prerelease"/true/' t_turned_draft
-mutate "a current branch replaced" 's/if is_current && \[ "[^\n]*; then/if false; then/' t_current_branch
+mutate "a current branch replaced" 's/if \[ "\$same" = true \]; then/if false; then/' t_current_branch
 mutate "an amended head taken" 's/  \[ "\$named" = "\$old" \] \|\|\n[^\n]*\n/  true\n/' t_amended
 mutate "a branch with no pull request overwritten" 's/  die "stops: no open or closed pull request[^\n]*\n/  true\n/' t_behind_no_pr
 mutate "a closed pull request's head not taken" 's/any\(\.\[\]; \.state == "closed"/any(.[]; .state == "none"/' t_closed_then_newer
 mutate "any closed pull request taken as naming the head" 's/ and\n    \(\.body \/\/ "" \| test\([^\n]*\)\)\)\x27/)\x27/' t_amended_closed
 mutate "a stop that needs a person exits 0" 's/(\ndie\(\) \{[^\n]*)exit 1; \}/$1exit 0; }/' t_behind_no_pr
-mutate "another pin opened as verified" 's/(if is_current) && \[ "[^\n]*(; then)/$1$2/' t_other_pin
-mutate "only the pin bytes compared" 's/\[ "\$\(git rev-parse "\$old\^\{tree\}"\)" = "\$\(expected_tree\)" \]/git show "\$old:\$PIN" | cmp -s - "\$TMPD\/pin.json"/' t_mode
+mutate "another pin opened as verified" 's/if \[ "\$same" = true \]; then/if is_current; then/' t_other_pin
+mutate "only the pin bytes compared" 's/\[ "\$have" != "\$want" \] \|\| same=true/! git show "\$old:\$PIN" | cmp -s - "\$TMPD\/pin.json" || same=true/' t_mode
+mutate "two empty tree ids taken as equal" 's/  \[\[ -n \$have && -n \$want \]\] \|\|[^\n]*\n//' t_trees_empty
+mutate "a failed read of the head's tree ignored" 's/(rev-parse --verify "\$old\^\{tree\}"\)") \|\| die "[^"]*"/$1 || :/' t_head_partial
+mutate "a failed build of the expected tree ignored" 's/(want="\$\(expected_tree\)") \|\| die "[^"]*"/$1 || :/' t_want_partial
+mutate "a missing hash compared" 's/    \[\[ \$hash =~[^\n]*\n//' t_unhashed
+mutate "an old jq accepted" 's/! jq -e \. < \/dev\/null[^\n]*\n//' t_old_jq
+mutate "an unreadable draft state merged" 's/\[ "\$draft" = false \]/[ "\$draft" != true ]/' t_no_draft
 mutate "the verified commit not named" 's/Verified for commit \$1:/Verified:/' t_body
 mutate "the merge not bound to the head" 's/ -f sha="\$1"//' t_merge
 mutate "the squash text left to the pull request" 's/ -f commit_title="[^"]*" -f commit_message="[^"]*"//' t_merge
@@ -417,7 +460,7 @@ mutate "a check of another commit taken" 's/\.head_sha == \$sha and //' t_wrong_
 mutate "a partial list of checks taken" 's/\.total_count == \(\$r \| length\) and //' t_short_page
 mutate "a commit status ignored" 's/\.total_count == 0 or \.state == "success"/true/' t_status
 mutate "unreadable check runs taken as not green" 's/die "cannot read the checks of[^"]*"/true/g' t_unread_checks
-mutate "a draft merged" 's/  \[ "\$draft" != true \] \|\|[^\n]*\n//' t_draft_held
+mutate "a draft merged" 's/  \[ "\$draft" = false \] \|\|[^\n]*\n//' t_draft_held
 mutate "a moved master not read again" 's/  \[ "\$\{head%[^\n]*\n//' t_master_moves
 mutate "an unreadable master read as moved" 's/die "cannot read master[^"]*"/head=/' t_master_unread
 mutate "the check filter left to the default" 's/filter=latest&//' t_merge

@@ -55,7 +55,9 @@ verify() {
   done
   for p in $PLATFORMS; do
     name="mtf-facts_${version}_$p"
-    printf '%s  %s\n' "$(sha "$tmp/$name")" "$name"
+    hash="$(sha "$tmp/$name")" || die "cannot hash $name"
+    [[ $hash =~ ^[0-9a-f]{64}$ ]] || die "cannot hash $name"
+    printf '%s  %s\n' "$hash" "$name"
   done | LC_ALL=C sort > "$tmp/computed"
   LC_ALL=C sort "$tmp/SHA256SUMS" | cmp -s - "$tmp/computed" ||
     die "$version: SHA256SUMS does not equal the hashes of the downloaded assets"
@@ -77,6 +79,8 @@ verify() {
 }
 
 : "${GITHUB_REPOSITORY:?}" "${WRITE_TOKEN:?}"
+# jq 1.6 ends a -e filter over an empty input with status 0, so a failed read would pass.
+! jq -e . < /dev/null > /dev/null 2>&1 || die "this jq takes an empty reply as a success; use jq 1.7 or newer"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/mtf-facts-pin.XXXXXX")"
 trap 'rm -rf "$TMPD"' EXIT
 base="$(git rev-parse HEAD)"
@@ -179,7 +183,7 @@ green() { # SHA
     jq -e '.total_count == 0 or .state == "success"' "$TMPD/status.json" > /dev/null
 }
 merge_green() { # COMMIT: the head this run verified, on current master; ends the run
-  [ "$draft" != true ] || done_with "waits: pull request #$pr is a draft; it is not merged"
+  [ "$draft" = false ] || done_with "waits: pull request #$pr is a draft, or that cannot be read; it is not merged"
   green "$1" || done_with "waits: the checks of pull request #$pr are not all green; a failed one needs a person"
   local head
   head="$(git ls-remote --exit-code origin refs/heads/master)" || die "cannot read master before the merge of #$pr"
@@ -192,7 +196,15 @@ merge_green() { # COMMIT: the head this run verified, on current master; ends th
 
 # Every run verifies the release as if the bump were new.
 verify "$newest" "$TMPD/pin.json"
-if is_current && [ "$(git rev-parse "$old^{tree}")" = "$(expected_tree)" ]; then
+same=false
+if is_current; then
+  # Each tree id is read on its own: two failed reads must not compare as equal.
+  have="$(git rev-parse --verify "$old^{tree}")" || die "cannot read the tree of $old"
+  want="$(expected_tree)" || die "cannot read the tree the head must have"
+  [[ -n $have && -n $want ]] || die "cannot read the tree of $old or the one it must have"
+  [ "$have" != "$want" ] || same=true
+fi
+if [ "$same" = true ]; then
   if [ -n "$pr" ]; then merge_green "$old"; fi
   # A current branch with no pull request keeps its commit.
   open_pr "$old"
