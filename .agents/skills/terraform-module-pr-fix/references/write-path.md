@@ -35,7 +35,7 @@ A process that the verification starts can leave its process group, find the run
 
 ## Host Writes
 
-After a push, an unlock or a reply, no command of `fix-run.sh` takes or runs code of the head again: `round`, `verify`, `apply`, `commit` and `generate` refuse, the run is kept, and a further fix needs a new run. `push` and `replies` add a line to `host-write.txt` immediately before the push, or before the unlock or the first reply, so an attempt that failed counts too. The line is written without following a link or waiting on a fifo, to a regular file with one name that the path still names afterwards; anything else refuses before the write to the host. The five commands refuse when any of these holds:
+After a push, an unlock or a reply, no command of `fix-run.sh` takes or runs code of the head again: `round`, `verify`, `apply`, `commit`, `compare` and `generate` refuse, the run is kept, and a further fix needs a new run. `push` and `replies` add a line to `host-write.txt` immediately before the push, or before the unlock or the first reply, so an attempt that failed counts too. The line is written without following a link or waiting on a fifo, to a regular file with one name that the path still names afterwards; anything else refuses before the write to the host. The six commands refuse when any of these holds:
 
 | Evidence | Result |
 |---|---|
@@ -157,6 +157,16 @@ env -i PATH="$PATH" HOME="<run>/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOS
 `verify` runs pr-review's [verify-pass.sh](../../terraform-module-pr-review/references/verify-pass.sh) `run` on the round's tree, by its path beside this skill, under `env -i` with `HOME` the run's empty home and no global or system git configuration. It is the same no-credential exception as pr-review's [Rule 5](../../terraform-module-pr-review/SKILL.md#rule-5-verification-is-trust-aware), in the same harness sandbox, with a plugin cache per verification and `TF_CLI_CONFIG_FILE=/dev/null` from that script. The verification tree has no path back to the run. It is `mktemp -d "$ROOT/pr-fix-verify.XXXXXX"`, outside the run directory, holding the `pr-review.XXXXXX` directory the script takes and in it a new repository with no remote: the merge base tree, written from the fix clone's objects with a scratch index, `read-tree` and `checkout-index`, committed with a throwaway identity, then the round's tree the same way. No attribute of the tree can leave a file out of it. The directory is deleted when the pass ends, and, under the same pattern check, on an abort or an interrupt. With no commit identity the round's tree is taken as a throwaway commit object that is never pushed. The changed files list is built from the clone, merge base to the round's commit. The paths that differ between the pinned head and the round's commit go in as `--fix-paths`, so an example whose whole change is a version bump that [the script skips](../../terraform-module-pr-review/references/verify-pass.md#example-selection) for a pull request stays skipped only when no path of the fix lies in it and each path of the fix is markdown or lies under another example. A fix of the module, a submodule or a wrapper validates every selected example. Every trust file must come out of the pass unchanged ([Trust Files](#trust-files)).
 
 The round's review task names the base reference, the head revision when the round committed, the profile and the output path. Then comes the block of pr-review's handover: the prose items of round 0, the title and the body among them, unchanged, with their marker lines moved to a suffix new for the round, and after `RECORD-<suffix>` the round's verification record in the line form of pr-review's [handover](../../terraform-module-pr-review/references/github-io.md#handover): the `example selection:` line and one line per example, as [verify-pass.md](../../terraform-module-pr-review/references/verify-pass.md#output) words each record, then the round's `wrappers:` and `terraform-docs:` lines. `verify_lines` in [fix-run.jq](fix-run.jq) renders it, and the test holds it equal to the renderer of pr-review's run script. The round reviewer so judges the same prose as round 0, and a prose-based finding stays open until a fix closes it.
+
+## Plan Inputs
+
+The AWS profile and the review role's ARN are inputs of the pr-review runs of this run and of nothing else ([Step 0](workflow.md#step-0)). `fix-run.sh` takes neither: no command has an option for them, no file of the run directory or the output directory holds them, and no line prints them. A round's review is the neutral reviewer's, which has no plan pass, and `verify` runs with no credential, so a round never plans. The fix is planned only by the review after the push: `gate` prints that on its `plan:` line before the push is confirmed, and `checks` on its `finished:` line.
+
+pr-review keeps the pair in its own run directory, which provider code of the head, running as the same user during `verify`, could read. So the review run is cleaned up before the first round, and `verify` refuses with `holds the AWS profile and review role`, before anything runs, while a `pr-review.XXXXXX` directory of this user under the `TMPDIR` root holds either one for this pull request. It names the directory and the temporary root, never the values. It also refuses when that root cannot be listed or the arguments of such a run cannot be read, unless the run was cleaned up meanwhile. `prepare` refuses a temporary directory whose path holds a line break, since the listing is read by line. A review run of another pull request, or a directory of another user, does not refuse.
+
+`verify` looks again after the providers ended, and a review run found then aborts the run, so nothing is pushed after such an overlap. There is no lock between the two skills: run no other review of this pull request while `verify` runs. A review that starts and is cleaned up between the two looks, or that runs under another `TMPDIR`, is not seen.
+
+What this keeps from head code is the pair the user named for this run. A profile name and a role ARN are no credentials. The verification clears the environment but does not isolate the process: code it runs as this user can find the user's own AWS configuration by its path, with or without this check, which is the residual risk of [Verification](#verification).
 
 ## Allowed Paths
 
@@ -344,7 +354,7 @@ An unattributed finding never stops the loop and never blocks the push. A findin
 | Every check run is completed with `success` or `skipped`, and every status is `success` | passing |
 | Anything else | not finished |
 
-Right after a push the checks are pending, so the run says not finished yet. A run is finished only when the last local verdict is clean or nits and the checks are passing.
+Right after a push the checks are pending, so the run says not finished yet. A run is finished only when the last local verdict is clean or nits and the checks are passing; that says nothing about a plan ([Plan Inputs](#plan-inputs)).
 
 ## Pre-Push
 
@@ -387,7 +397,7 @@ No force, no lease, no tags, no submodules, no other ref. The SHA is the clone's
 
 ## Replies
 
-`gate` writes `$OUT/replies.json`, the reply drafts of every round, the latest draft per item, each with the endpoint rebuilt from the pinned state. A draft with no comment to answer, such as one for a finding, and one whose item's latest decision is `no-request` are left out and named in a `reply drafts left out:` line; with none left there is no file. It prints `reply: <item> to <endpoint>` for each, the first ten and then the count of the rest, and the file's SHA-256 as `replies sha256:`, so the digest the user confirms binds the thread of each reply as well as its text.
+`gate` writes `$OUT/replies.json`, the reply drafts of every round, the latest draft per item, each with the endpoint rebuilt from the pinned state. A draft with no comment to answer, such as one for a finding, and one for a bot's comment whose latest decision is `no-request` are left out and named in a `reply drafts left out:` line; with none left there is no file. It prints `reply: <item> to <endpoint>` for each, the first ten and then the count of the rest, and the file's SHA-256 as `replies sha256:`, so the digest the user confirms binds the thread of each reply as well as its text.
 
 `replies` posts a reply drafts file, `[{"item", "body", "endpoint"}]` with each item once, after its own confirmation. It takes:
 

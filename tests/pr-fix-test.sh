@@ -596,7 +596,8 @@ t_e2e() {
   ! grep -rq "$CANARY" "$RUN" || { echo "a canary in the run directory"; return 1; }
   ! grep -q "$CANARY" "$TMP/git-env.log" "$TMP/git-argv.log" "$FX/gh-argv.log" 2> /dev/null || { echo "a canary in git or gh"; return 1; }
   [ "$(fr gate "$RUN" 2>&1 | tee "$TMP/gate.last" | grep -c '^push: https://github.com/o/r.git [0-9a-f]\{40\}:refs/heads/feat$')" = 1 ] || { cat "$TMP/gate.last"; return 1; }
-  grep -q "^expected remote SHA: $H" "$TMP/gate.last" && [ -s "$OUT/fix.patch" ] || return 1
+  grep -q "^expected remote SHA: $H" "$TMP/gate.last" && [ -s "$OUT/fix.patch" ] &&
+    grep -qx 'plan: the fix has not been planned; only the review of Step 12 plans it, if you ask for it and named the AWS profile and review role' "$TMP/gate.last" || return 1
   PUSH --confirm-branch main > "$TMP/push.out" 2>&1 && return 1
   grep -q 'another branch than feat' "$TMP/push.out" || return 1
   PUSH --expect-sha "$B" > /dev/null 2>&1 && return 1
@@ -618,7 +619,7 @@ t_e2e() {
   pages "repos/o/r/commits/$new/check-runs" '[{"total_count": 2, "check_runs": [{"id": 3, "name": "ci", "status": "completed", "conclusion": "failure"}]},
     {"total_count": 2, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'
   pages "repos/o/r/commits/$new/statuses" '[[{"id": 11, "context": "lint", "state": "pending"}], [{"id": 12, "context": "lint", "state": "success"}]]'
-  fr checks "$RUN" > "$TMP/checks.out" && grep -q '^checks: passing' "$TMP/checks.out" && grep -q '^finished: clean, checks passing' "$TMP/checks.out" ||
+  fr checks "$RUN" > "$TMP/checks.out" && grep -q '^checks: passing' "$TMP/checks.out" && grep -qx 'finished: clean, checks passing; the pushed head is planned only when the review of Step 12 ran with the AWS profile and review role' "$TMP/checks.out" ||
     { cat "$TMP/checks.out"; return 1; }
   rm "$FX/api/repos/o/r/commits/$new/statuses.json"
   fr checks "$RUN" | grep -q '^checks: not finished, a checks read failed' || return 1
@@ -1356,11 +1357,11 @@ t_replies_confirm; check "replies: the drafts' digest and the live head must mat
 
 # --- 14b. No head code after a host write; the reply threads and posted replies; bot notices; bumped examples ---
 
-HW="round verify apply commit generate"
-hw_all() { # expected text: each of the five commands refuses with it, keeps the run and starts no terraform
+HW="round verify apply commit compare generate"
+hw_all() { # expected text: each of the six commands refuses with it, keeps the run and starts no terraform
   local c a; : > "$TMP/tf-cwd.log"
   for c in $HW; do
-    case "$c" in verify | commit) a="--round 1" ;; apply) a="--item C-701" ;; *) a="" ;; esac
+    case "$c" in verify | commit) a="--round 1" ;; compare) a="--round 1 --findings $TMP/empty.json" ;; apply) a="--item C-701" ;; *) a="" ;; esac
     # shellcheck disable=SC2086 # the arguments are split on purpose
     fr "$c" "$RUN" $a > "$TMP/t.out" 2>&1 && { echo "$c ran"; return 1; }
     grep -q "$1" "$TMP/t.out" && [ -d "$RUN" ] || { echo "$c:"; cat "$TMP/t.out"; return 1; }
@@ -1379,7 +1380,7 @@ t_hw_push() { # after the push each command refuses; so it does with the new rec
   rm -f "$RUN/host-write.txt"; retrust
   hw_all 'this run wrote to the host already (pushed.json)' && fr cleanup "$RUN" > /dev/null
 }
-t_hw_push; check "host write: after the push, round, verify, apply, commit and generate refuse and no terraform runs" $?
+t_hw_push; check "host write: after the push, round, verify, apply, commit, compare and generate refuse and no terraform runs" $?
 t_hw_deleted() { # the records deleted: the trust record still names them, and the next command aborts
   fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1
   rm -f "$RUN/host-write.txt" "$RUN/pushed.json"; : > "$TMP/tf-cwd.log"
@@ -1456,6 +1457,10 @@ t_left_out() { # a draft for a finding and one for an item decided no-request ar
   fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null && echo '[]' > "$TMP/empty.json" && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > /dev/null || return 1
   printf '[{"item": "F-001", "body": "Fixed."}, {"item": "C-701", "body": "Noted."}, {"item": "T-602", "body": "Fixed."}]\n' > "$RUN/rounds/1/replies.json"
   GATE && grep -qxF 'reply drafts left out: F-001 (no comment to answer), C-701 (no-request)' "$TMP/gate.last" && [ "$(jq -c . "$OUT/replies.json")" = '[{"item":"T-602","body":"Fixed.","endpoint":"repos/o/r/pulls/7/comments/601/replies"}]' ] || { cat "$TMP/gate.last"; return 1; }
+  # A no-request on a person's comment, in a round no comparison judged, drops nothing.
+  mkdir "$RUN/rounds/2"; printf '[{"item": "T-602", "decision": "no-request"}]\n' > "$RUN/rounds/2/dispositions.json"
+  GATE && [ "$(jq -c 'map(.item)' "$OUT/replies.json")" = '["T-602"]' ] || { cat "$TMP/gate.last"; return 1; }
+  rm -r "${RUN:?}/rounds/2"
   : > "$FX/posted.log"
   fr replies "$RUN" --target o/r#7 --file "$OUT/replies.json" --confirm-items T-602 --confirm-head "$H" --confirm-replies "$(sed -n 's/^replies sha256: //p' "$TMP/gate.last")" > "$TMP/t.out" 2>&1 &&
     [ -s "$FX/posted.log" ] || { cat "$TMP/t.out"; return 1; }
@@ -1569,6 +1574,97 @@ t_bump_() { # a fix of one example alone leaves the author's bump of the other s
   done
 }
 t_bump() { pilot t_bump_; }
+
+PV="$CANARY-profile"; PA="arn:aws:iam::000000000000:role/$CANARY-role"
+pi_dirs() { rm -rf "${TMP:?}/tmp/pr-review.pLan01" "${TMP:?}/idshim" "${TMP:?}/findshim"; rm -f "${TMP:?}/plant"; }
+held() { # profile, role ARN, repository, number: a review run directory that holds them
+  mkdir -p "$TMP/tmp/pr-review.pLan01/state"
+  jq -n --arg p "$1" --arg r "$2" --arg repo "$3" --argjson n "$4" '{repo: $repo, pr: $n, profile: $p, role_arn: $r}' > "$TMP/tmp/pr-review.pLan01/state/args.json"
+}
+pi() { # case function: a fresh reviewed run and no leftover, before and after, on every return
+  local rc; pi_dirs; fx_default; reviewed_run || return 1
+  : > "$TMP/tf-cwd.log"; "$@"; rc=$?; pi_dirs; [ ! -d "$RUN" ] || fr cleanup "$RUN" > /dev/null; return "$rc"
+}
+pi_refused() { # text: verify refuses with it, prints no value, keeps the run and starts no terraform
+  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "verified"; return 1; }
+  grep -q "$1" "$TMP/t.out" && ! grep -q "$CANARY" "$TMP/t.out" && [ -d "$RUN" ] && [ ! -s "$TMP/tf-cwd.log" ] || { cat "$TMP/t.out"; return 1; }
+}
+pi_passes() { fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && [ -s "$TMP/tf-cwd.log" ] || { cat "$TMP/t.out"; return 1; }; }
+PI_HELD="the review run pr-review.pLan01 under the temporary directory $TMP/tmp holds the AWS profile and review role: when that review is finished, run review-run.sh cleanup on it"
+t_pi_options_() { # fix-run.sh takes neither value, prints neither and keeps neither
+  local c o
+  for c in "prepare --repo o/r --pr 7" "clone $RUN" "items $RUN"; do
+    # shellcheck disable=SC2086 # the arguments are split on purpose
+    o="$(fr $c --profile "$PV" --role-arn "$PA" 2>&1)" && return 1
+    grep -q 'unexpected argument' <<< "$o" && ! grep -q "$CANARY" <<< "$o" || { echo "$o"; return 1; }
+  done
+  ! grep -rq "$CANARY-\(profile\|role\)" "$TMP/tmp"
+}
+t_pi_options() { pi t_pi_options_; }
+t_pi_options; check "plan inputs: prepare, clone and items refuse them, and neither is printed or kept" $?
+t_pi_both() { pi eval 'held "$PV" "$PA" o/r 7; pi_refused "$PI_HELD"'; }
+t_pi_both; check "plan inputs: verify refuses while a review run of this pull request holds the pair" $?
+t_pi_profile() { pi eval 'held "$PV" "" o/r 7; pi_refused "$PI_HELD"'; }
+t_pi_profile; check "plan inputs: the profile alone refuses" $?
+t_pi_role() { pi eval 'held "" "$PA" o/r 7; pi_refused "$PI_HELD"'; }
+t_pi_role; check "plan inputs: the review role alone refuses" $?
+t_pi_case() { pi eval 'held "$PV" "$PA" O/R 7; pi_refused "$PI_HELD"'; }
+t_pi_case; check "plan inputs: the repository is compared without letter case" $?
+t_pi_none() { pi eval 'held "" "" o/r 7; pi_passes'; }
+t_pi_none; check "plan inputs: a review run that holds neither does not refuse" $?
+t_pi_pr() { pi eval 'held "$PV" "$PA" o/r 8; pi_passes'; }
+t_pi_pr; check "plan inputs: a review run of another pull request does not refuse" $?
+t_pi_unread() { pi eval 'held "$PV" "$PA" o/r 7; printf "{" > "$TMP/tmp/pr-review.pLan01/state/args.json"; pi_refused "the arguments of the review run pr-review.pLan01 under the temporary directory $TMP/tmp cannot be read"'; }
+t_pi_unread; check "plan inputs: a review run whose arguments cannot be read refuses" $?
+t_pi_gone_() { # a jq shim cleans the review run up while its arguments are read
+  held "$PV" "$PA" o/r 7; mkdir -p "$TMP/jqgone"
+  printf '#!/bin/bash\ncase " $* " in *pr-review.pLan01*) rm -rf "%s/tmp/pr-review.pLan01"; exit 2 ;; esac\nexec "%s" "$@"\n' "$TMP" "$(command -v jq)" > "$TMP/jqgone/jq"; chmod +x "$TMP/jqgone/jq"
+  PATH="$TMP/jqgone:$PATH" pi_passes
+}
+t_pi_gone() { pi t_pi_gone_; }
+t_pi_gone; check "plan inputs: a review run cleaned up while it is read does not refuse" $?
+t_pi_root() { # a temporary directory with a line break, inside its path or at its end, makes no run
+  local d
+  for d in "$TMP/nl"$'\n'"x" "$TMP/nl"$'\n'; do
+    fx_default; mkdir -p "$d"; TMPDIR="$d" fr prepare --repo o/r --pr 7 > "$TMP/t.out" 2>&1; [ $? = 2 ] || { cat "$TMP/t.out"; return 1; }
+    grep -q "the temporary directory's path holds a line break" "$TMP/t.out" && [ -z "$(ls -A "$d")" ] || { cat "$TMP/t.out"; return 1; }
+  done
+}
+t_pi_root; check "prepare: a temporary directory whose path holds a line break is refused" $?
+t_pi_list_() { # the listing of the temporary root fails, and prints nothing
+  mkdir -p "$TMP/findshim"
+  printf '#!/bin/bash\ncase " $* " in *" pr-review.?????? "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v find)" > "$TMP/findshim/find"; chmod +x "$TMP/findshim/find"
+  PATH="$TMP/findshim:$PATH" pi_refused "the temporary directory $TMP/tmp cannot be listed.*: make it readable for this user; then verify again" && ! grep -q 'review-run.sh cleanup' "$TMP/t.out"
+}
+t_pi_list() { pi t_pi_list_; }
+t_pi_list; check "plan inputs: a temporary root that cannot be listed refuses" $?
+t_pi_owner_() { # an id shim makes the directory another user's
+  held "$PV" "$PA" o/r 7; mkdir -p "$TMP/idshim"
+  printf '#!/bin/bash\n[ "$*" != -u ] || { echo 64999; exit 0; }\nexec "%s" "$@"\n' "$(command -v id)" > "$TMP/idshim/id"; chmod +x "$TMP/idshim/id"
+  PATH="$TMP/idshim:$PATH" pi_passes
+}
+t_pi_owner() { pi t_pi_owner_; }
+t_pi_owner; check "plan inputs: a directory of another user is skipped" $?
+t_pi_after_() { # a review that starts while the providers run: the run aborts, so nothing can be pushed
+  held "$PV" "$PA" o/r 7; mv "$TMP/tmp/pr-review.pLan01/state/args.json" "$TMP/args.held"
+  printf 'cp "%s/args.held" "%s/tmp/pr-review.pLan01/state/args.json"\n' "$TMP" "$TMP" > "$TMP/plant"
+  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "verified"; return 1; }
+  grep -q "abort: $PI_HELD; providers of the head ran meanwhile" "$TMP/t.out" && ! grep -q "$CANARY" "$TMP/t.out" && [ -s "$TMP/tf-cwd.log" ] && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
+}
+t_pi_after() { pi t_pi_after_; }
+t_pi_after; check "plan inputs: a review run that appears while the providers run aborts the run" $?
+t_plan_text() { # each review of the run is told to take the pair, and the missing pair is announced before prepare
+  local w="$SKILLS/terraform-module-pr-fix/references/workflow.md" s
+  sec() { awk -v h="## $1" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$w"; }
+  for s in "Step 3" "Step 12"; do
+    sec "$s" | grep -F 'review-run.sh prepare' | grep -qF -- '`--profile <name> --role-arn <arn>` when the user named both' || { echo "$s"; return 1; }
+  done
+  sec "Generated-Only" | grep -F 'review-run.sh prepare' | grep -qF -- '`--profile <name> --role-arn <arn>` when the user named both' &&
+    sec "Step 11" | grep -qF 'So a run can end finished with no plan of the pushed head at all.' && sec "Step 11" | grep -qF 'the `plan:` line, with and without the AWS profile' &&
+    sec "Step 0" | grep -qF 'Never take either from the environment, the head, anything fetched from GitHub' &&
+    sec "Step 0" | awk '/say this before `prepare`/ { s = NR } /^fix-run.sh prepare/ { p = NR } END { exit !(s && p && s < p) }'
+}
+t_plan_text; check "plan inputs: every pr-review run of the workflow takes the pair, and a missing pair is announced before prepare" $?
 
 # --- 15. Allowed Paths end to end: the docs step, the commit, the gate and the push ---------------
 
@@ -2218,7 +2314,7 @@ t_gen_pilot_() { # both generators, a commit of the two generated files only, th
     [ "$(interior "$RUN/clone/README.md")" = "generated: name size " ] && want terraform-aws-cloudfront 6.46 6.50 | cmpw wrappers/versions.tf &&
     [ "$(CG log -1 --format='%an %s' HEAD)" = "Pat Owner chore: Regenerate generated files" ] || return 1
   outof fr round "$RUN" | grep -q 'this run is generated-only: no round runs' || return 1
-  GATE && grep -qx 'verdict: none, a generated-only commit with no review round' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+  GATE && grep -qx 'verdict: none, a generated-only commit with no review round' "$TMP/gate.last" && grep -q '^plan: this commit has not been planned; ' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
   PUSH > "$TMP/p.out" 2>&1 && grep -q '^next: a terraform-module-pr-review run at ' "$TMP/p.out" || { cat "$TMP/p.out"; return 1; }
   [ "$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)" = "$(CG rev-parse HEAD)" ] && fr cleanup "$RUN" > /dev/null
 }
@@ -2561,16 +2657,20 @@ mutate "a hard link taken as the host write record" 's/ && \$s\[3\] == 1;/;/' t_
 mutate "an empty or dangling record taken as none" 's/! there "\$RUN\/\$f" \|\| fail/[ ! -s "\$RUN\/\$f" ] || fail/' t_hw_forms
 mutate "a planted posted list read" 's/ \|\| fail "the posted list is not a regular file; nothing posted"/ || true/' t_hw_forms
 mutate "a draft for a finding kept" 's/if \.endpoint == null then "no comment to answer" elif/if false then "" elif/' t_left_out
-mutate "a draft for a no-request item kept" 's/elif \$dec\[\$i\] == "no-request" then/elif false then/' t_left_out
+mutate "a draft for a no-request item kept" 's/elif \$dec\[\$i\] == "no-request" and/elif false and/' t_left_out
+mutate "a draft for a person dropped by no-request" 's/ and \(\$i \| IN\(\$bots\[\]\)\) then/ then/' t_left_out
+mutate "a review run cleaned up while it is read refuses" 's/\[ -e "\$d\/state\/args\.json" \] \|\| continue # cleaned/true || continue # cleaned/' t_pi_gone
+mutate "a temporary directory with a line break taken" 's/\[\[ "\$ROOT" != \*[^\n]*? \]\] \|\|/true ||/' t_pi_root
 mutate "a comment from before the run taken as its post" 's/\(\$conv\[\] \| select\(\.id \| IN\(\$oc\[\]\) \| not\)\)/\$conv[]/' t_reply_twice
 mutate "no record before the replies" 's/false\) host_write replies ;;/false) ;;/' t_hw_postfail
 mutate "no record before the unlock" 's/      host_write "unlock and replies"\n//' t_hw_unlock
 mutate "no record before the push" 's/  host_write push\n//' t_hw_push
-mutate "round allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/verify | apply | commit | generate) no_host/' t_hw_push
-mutate "verify allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | apply | commit | generate) no_host/' t_hw_push
-mutate "apply allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | verify | commit | generate) no_host/' t_hw_push
-mutate "commit allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | verify | apply | generate) no_host/' t_hw_push
-mutate "generate allowed after a host write" 's/round \| verify \| apply \| commit \| generate\) no_host/round | verify | apply | commit) no_host/' t_hw_push
+mutate "round allowed after a host write" 's/round \| verify \| apply \| commit \| compare \| generate\) no_host/verify | apply | commit | compare | generate) no_host/' t_hw_push
+mutate "verify allowed after a host write" 's/round \| verify \| apply \| commit \| compare \| generate\) no_host/round | apply | commit | compare | generate) no_host/' t_hw_push
+mutate "apply allowed after a host write" 's/round \| verify \| apply \| commit \| compare \| generate\) no_host/round | verify | commit | compare | generate) no_host/' t_hw_push
+mutate "commit allowed after a host write" 's/round \| verify \| apply \| commit \| compare \| generate\) no_host/round | verify | apply | compare | generate) no_host/' t_hw_push
+mutate "compare allowed after a host write" 's/round \| verify \| apply \| commit \| compare \| generate\) no_host/round | verify | apply | commit | generate) no_host/' t_hw_push
+mutate "generate allowed after a host write" 's/round \| verify \| apply \| commit \| compare \| generate\) no_host/round | verify | apply | commit | compare) no_host/' t_hw_push
 mutate "the reply thread not compared with the confirmed drafts" 's/\|\| fail "the reply to \$id goes to another thread/|| true "/' t_reply_thread
 mutate "a draft without an endpoint accepted" 's/\(\.endpoint \| type == "string"\) and //' t_reply_thread
 mutate "the posted comments not read" 's/\[ -z "\$bad" \] \|\| fail "on the pull request already/true || fail "on the pull request already/' t_reply_twice
@@ -2584,6 +2684,18 @@ mutate "no-request leaving its item open" 's/"out-of-scope", "no-request"\);\nde
 mutate "the fix's paths not handed to the verification" 's/ --fix-paths "\$v\/fix-paths"//' t_bump
 mutate "every path since the merge base taken as the fix's" 's/--no-renames "\$PINNED" "\$c" > "\$v\/fix-paths"/--no-renames "\$mb" "\$c" > "\$v\/fix-paths"/' t_bump
 mutate "the edit rule naming the whole file" 's/write-path\.md, section Allowed Paths"/write-path.md"/' t_items
+mutate "verify beside a review run that holds the plan inputs" 's/\[ -z "\$left" \] \|\| fail/true || fail/' t_pi_both
+mutate "the profile alone not taken as held" 's/\(\.profile \/\/ ""\) != "" or //' t_pi_profile
+mutate "the review role alone not taken as held" 's/ or \(\.role_arn \/\/ ""\) != ""\)/)/' t_pi_role
+mutate "a review run of another pull request taken as this one" 's/ and \(\.pr == \$s\[0\]\.number\)//' t_pi_pr
+mutate "the repository compared by letter case" 's/\(\.repo \/\/ "" \| ascii_downcase\) == \(\$s\[0\]\.repo \| ascii_downcase\)/(.repo) == (\$s[0].repo)/' t_pi_case
+mutate "unreadable arguments taken as none" 's/echo "the arguments of the review run [^\n]*/continue ;;/' t_pi_unread
+mutate "the gate silent on the missing plan" 's/  else echo "plan: the fix has not been planned[^\n]*/  fi/' t_e2e
+mutate "the finished line silent on the plan" 's/checks passing; the pushed head is planned only[^"]*"/checks passing"/' t_e2e
+mutate "the generated-only gate silent on the missing plan" 's/then echo "plan: this commit has not been planned[^\n]*/then :/' t_gen_pilot
+mutate "a failed listing taken as no review run" 's/\{ echo "the temporary directory \$ROOT cannot be listed[^\n]*/true/' t_pi_list
+mutate "a directory of another user read" 's/ -user "\$\(id -u\)"//' t_pi_owner
+mutate "no second look after the providers" 's/\[ -z "\$left" \] \|\| abort/true || abort/' t_pi_after
 
 echo
 if [ "$fails" -eq 0 ]; then echo "pr-fix: all checks hold${MS:+ (mutation shard $MS)}"; else echo "pr-fix: $fails failed"; exit 1; fi
