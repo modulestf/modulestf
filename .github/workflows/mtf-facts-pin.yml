@@ -2,9 +2,9 @@ name: mtf-facts-pin
 
 # Keeps the mtf-facts pin current. Each run does one step of
 # .github/scripts/mtf-facts-pin-bump.sh: it opens the bump pull request for a newer verified
-# modulestf/facts release, rebuilds it on current master, or leaves it alone. When master's
-# rules require the test and title checks on an up-to-date branch, it turns on auto-merge for
-# the commit it verified, and GitHub merges it once they pass. Otherwise a person merges.
+# modulestf/facts release, rebuilds it on current master, merges it, or leaves it alone. It
+# merges in a later run than the push: the release verified again, the head the job's commit on
+# current master, and test, title and Ladder live green on that commit. No auto-merge.
 #
 # It uses RELEASE_TOKEN of the release-automation environment, as automated-release.yml
 # does: a pull request GITHUB_TOKEN creates gets no checks. Without the secret the job does
@@ -28,6 +28,8 @@ jobs:
     environment: release-automation
     permissions:
       contents: read
+      checks: read
+      statuses: read
     steps:
       - name: Check the token
         id: token

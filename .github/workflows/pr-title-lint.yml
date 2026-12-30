@@ -7,10 +7,6 @@ name: pr-title-lint
 # in public repositories. The action reads the title through the API, nothing is
 # checked out, and the token is read-only. A pull request can change this file
 # for its own run, so a pass is advice to the person who merges.
-#
-# The last step holds the mtf-facts pin bump to the commit its job verified:
-# that pull request merges by itself, and a push by a person leaves auto-merge
-# on. It guards against a stray push, not against someone who may merge anyway.
 
 on:
   pull_request:
@@ -46,19 +42,3 @@ jobs:
             chore
             revert
           requireScope: false
-
-      - name: A pin bump is merged only at its verified commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          [ "$HEAD_REF" = bot/mtf-facts-pin ] || exit 0
-          # The text as it is now: the job edits it just after it pushes, and that edit runs this again.
-          body="$(gh api "$PR" --jq .body)"
-          named="$(sed -n 's/^Verified for commit \([0-9a-f]\{40\}\):.*/\1/p' <<< "$body")"
-          [ "$named" = "$HEAD_SHA" ] || {
-            echo "::error::the pull request text does not name $HEAD_SHA as verified. Check the commit and write 'Verified for commit $HEAD_SHA:' in the text, or close the pull request."
-            exit 1
-          }
