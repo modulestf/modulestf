@@ -27,6 +27,7 @@ cat > "$B/$SBXNAME" <<EOF
 printf '%s\n' "\$*" | cut -c1-2000 >> "$ST/sbx.log"
 for a in "\$@"; do case "\$a" in *LADDER-CANARY*)
   case "\$*" in *.ladder-sentinel*) [ -f "$ST/canary.prov" ] && { cat "$ST/canary.prov"; exit 0; } ;; esac
+  [ -f "$ST/canary.err" ] && { cat "$ST/canary.err" >&2; exit 1; }
   cat "$ST/canary.txt"; exit 0 ;; esac; done
 if [ "\$1" = -f ]; then cp "\$2" "$ST/last.sb"; shift 2; exec "\$@"; fi
 dir=
@@ -193,7 +194,7 @@ good_canary() {
     echo "end canary"
   } > "$ST/canary.txt"
 }
-reset() { rm -f "$ST"/{fb.on,fb.refuse,fb.refusel1,fb.refusel1m,fb.error,fb.exit1ok,fb.exit1none,fb.exit2ok,fb.shape,fb.shape1,fb.valid,fb.canlist,fb.canhead,fb.stderr,fb.refuse2,fb.nofeat,fb.featstr,log,leak.log,sbx.log,plan-args.log,test-args.log,plan.fail,plan.subject,validate.fail,canary.known,canary.prov,sensitive,fc.violation,fc.error,control.bad,test.badjson,test.othererror,test.noplan,test.unknownvalue}; good_canary; }
+reset() { rm -f "$ST"/{fb.on,fb.refuse,fb.refusel1,fb.refusel1m,fb.error,fb.exit1ok,fb.exit1none,fb.exit2ok,fb.shape,fb.shape1,fb.valid,fb.canlist,fb.canhead,fb.stderr,fb.refuse2,fb.nofeat,fb.featstr,log,leak.log,sbx.log,plan-args.log,test-args.log,plan.fail,plan.subject,validate.fail,canary.known,canary.prov,canary.err,sensitive,fc.violation,fc.error,control.bad,test.badjson,test.othererror,test.noplan,test.unknownvalue}; good_canary; }
 BASE=d72cba285514b5e2e83bea7dd1272c1c206a4f64
 HEAD=3b19adcd09b08528221d3286b30338b1e0cf6f16
 RUND="$TMP/runs/pr-review.abcdef"; mkdir -p "$RUND/clone"
@@ -261,6 +262,41 @@ run > /dev/null
 check "a canary leak makes the run unverifiable" "$([ "$(r0 state)" = unverifiable ] && [ "$(r0 reason)" = "sandbox unproven" ] && q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "canary-leak"' | grep -qx 0; echo $?)"
 check "probe prints the leaking line on the host" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1; grep -q "^sandbox unproven: leak or fault: open ipv6" "$TMP/p.out"; echo $?)"
 check "no terraform plan runs after a leak" "$(! grep -q '^terraform plan' "$ST/log" 2> /dev/null; echo $?)"
+t_probe_err() { # script path: canary stderr is kept, sanitized of ANSI/control chars and bounded in probe, never in ladder.json
+  local lp="$1" p rc line msg
+  reset
+  printf '\n\033[31mbwrap:\007 Can'\''t\tmount proc\r on /proc: Operation not permitted %s\033[0m\nsecond line\n' "$(printf 'x%.0s' $(seq 1 250))" > "$ST/canary.err"
+  p="$(bash "$lp" probe "$RUND" 2>&1)"; rc=$?
+  [ "$rc" = 1 ] && [ -s "$RUND/ladder/out/canary.txt.err" ] || return 1
+  line="$(printf '%s\n' "$p" | grep '^sandbox unproven:' | head -n 1)"
+  case "$line" in "sandbox unproven: the canary exited 1: bwrap: Can't mount proc on /proc: Operation not permitted "*) ;; *) return 1 ;; esac
+  msg="${line#sandbox unproven: the canary exited 1: }"
+  [ "${#msg}" -le 200 ] || return 1
+  printf '%s' "$line" | perl -ne 'exit 1 if /[\x00-\x1f\x7f]|\[31m|\[0m/' || return 1
+  bash "$lp" run "$RUND" --behaviour "$TMP/b.json" --base "$BASE" --head "$HEAD" --out "$TMP/l.json" > /dev/null 2>&1
+  q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "canary-failed"' | grep -qx 0 && ! grep -q 'bwrap:' "$TMP/l.json"
+}
+t_probe_err "$LP"; check "probe prints bounded control-char-free sandbox error, keeps canary.txt.err, and ladder.json keeps fixed reason" $?
+t_probe_code() { # script path: an error that reads like another reason keeps the canary's code
+  reset; echo "bwrap: a helper is missing" > "$ST/canary.err"
+  bash "$1" run "$RUND" --behaviour "$TMP/b.json" --base "$BASE" --head "$HEAD" --out "$TMP/l.json" > /dev/null 2>&1
+  q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "canary-failed"' | grep -qx 0
+}
+t_probe_code "$LP"; check "a canary error ending 'is missing' is recorded canary-failed" $?
+rm -rf "${TMP:?}/pmut"; mkdir -p "$TMP/pmut"; cp -R "$REF"/. "$TMP/pmut/"
+perl -0pi -e 's/( +)(\x27the canary exited\x27\*\) [^\n]*?;;) [^\n]*\n( +\*\x27is missing\x27\) [^\n]*?;;)/$3 $1$2/' "$TMP/pmut/ladder-pass.sh"
+t_probe_code "$TMP/pmut/ladder-pass.sh" > /dev/null 2>&1; st=$?
+check "probe error self-check: the missing-file arm tested before the canary arm is caught" "$(! cmp -s "$LP" "$TMP/pmut/ladder-pass.sh" && bash -n "$TMP/pmut/ladder-pass.sh" && [ "$st" != 0 ]; echo $?)"
+for pm in \
+  'dropping sandbox error from SBX_WHY|s/local err; err="\$\(errline "\$co\.err"\)"\n    SBX_WHY="the canary exited \$rc\$\{err:\+: \$err\}"/SBX_WHY="the canary exited \$rc"/' \
+  'dropping control character stripping in errline|s/\$l =~ s\/\[\\x00-\\x1f\\x7f\]\/ \/g; //' \
+  'dropping 200-char bound in errline|s/print substr\(\$l, 0, 200\)/print \$l/'; do
+  rm -rf "${TMP:?}/pmut"; mkdir -p "$TMP/pmut"; cp -R "$REF"/. "$TMP/pmut/"
+  perl -0pi -e "${pm#*|}" "$TMP/pmut/ladder-pass.sh"
+  t_probe_err "$TMP/pmut/ladder-pass.sh" > /dev/null 2>&1; st=$?
+  check "probe error self-check: ${pm%%|*} is caught" "$(! cmp -s "$LP" "$TMP/pmut/ladder-pass.sh" && [ "$st" != 0 ]; echo $?)"
+done
+rm -rf "${TMP:?}/pmut"
 reset; grep -v '^denied dns' "$ST/canary.txt" > "$ST/c2" && mv "$ST/c2" "$ST/canary.txt"
 run > /dev/null
 check "a missing class makes the run unverifiable" "$(q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "canary-class-missing" and .runs[0].state == "unverifiable"')"

@@ -34,7 +34,7 @@ How the skills fit together, and which skills come next: [docs/skills-architectu
 
 ## Quick start
 
-1. Install the skills as the `modulestf` plugin from the [antonbabenko/agent-plugins](https://github.com/antonbabenko/agent-plugins) marketplace. It holds all four skills and the two work in progress skeletons; the Terraform skills link into each other, so they ship together.
+1. Install the skills as the `modulestf` plugin from the [antonbabenko/agent-plugins](https://github.com/antonbabenko/agent-plugins) marketplace. It holds all six usable skills and the two work in progress skeletons; the Terraform skills link into each other, so they ship together.
 
    ```text
    # Claude Code
@@ -45,7 +45,7 @@ How the skills fit together, and which skills come next: [docs/skills-architectu
    codex plugin marketplace add antonbabenko/agent-plugins
    ```
 
-   Or copy or symlink all the directories under `.agents/skills/` side by side into your agent's skills directory: `~/.claude/skills/` for Claude Code, `~/.agents/skills/` for Codex. `change-scope` also works alone.
+   Or clone this repository (needs `git`) and symlink the directories under `.agents/skills/` side by side into your agent's skills directory (`~/.claude/skills/` for Claude Code, `~/.agents/skills/` for Codex). `change-scope` also works alone.
 
    ```bash
    git clone https://github.com/modulestf/modulestf.git
@@ -55,35 +55,59 @@ How the skills fit together, and which skills come next: [docs/skills-architectu
    ln -sfn "$PWD"/modulestf/.agents/skills/* ~/.agents/skills/   # Codex
    ```
 
-2. Add HashiCorp's [Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) to your agent under the name `terraform`, so its tools appear as `mcp__terraform__get_latest_provider_version`, `mcp__terraform__search_provider_docs` and `mcp__terraform__get_provider_details`. The skills read provider schemas from it, not from memory. Without it, every rule that needs a provider fact is reported as not run, so a pull request review is inconclusive at best.
-3. Log in to GitHub with `gh auth login` as yourself, and install `terraform`, `git`, `jq`, `perl` and [`mtf-facts`](#mtf-facts). A pull request review needs `mtf-facts` for a conclusive verdict.
+2. Add HashiCorp's [Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) to your agent under the name `terraform`, so its tools appear as `mcp__terraform__get_latest_provider_version`, `mcp__terraform__search_provider_docs` and `mcp__terraform__get_provider_details`. The skills read provider schemas from it, not from memory; without it, every rule that needs a provider fact is reported as not run, so a pull request review is not approved at best. Using Docker (or install the standalone binary per its repository):
 
    ```bash
-   brew install modulestf/tap/mtf-facts
+   # Claude Code
+   claude mcp add terraform -s user -- docker run -i --rm hashicorp/terraform-mcp-server
+
+   # Codex
+   codex mcp add terraform -- docker run -i --rm hashicorp/terraform-mcp-server
    ```
 
-   Without Homebrew, install the release this repository pins, its SHA-256 checked against [the pin file](.agents/skills/terraform-module-pr-review/references/mtf-facts-pin.json), into a directory on your `PATH`:
+   Without Docker, put the `terraform-mcp-server` binary on your `PATH`, from [HashiCorp's releases](https://releases.hashicorp.com/terraform-mcp-server/) or with `go install github.com/hashicorp/terraform-mcp-server/cmd/terraform-mcp-server@latest`, and register it instead:
 
    ```bash
-   # from the root of your clone of this repository
-   mkdir -p ~/.local/bin
-   bash .agents/skills/terraform-module-pr-review/references/mtf-facts-install.sh ~/.local/bin
+   # Claude Code
+   claude mcp add terraform -s user -- terraform-mcp-server stdio
+
+   # Codex
+   codex mcp add terraform -- terraform-mcp-server stdio
    ```
 
-4. Check the machine. The doctor prints one line per prerequisite and the exact step that fixes each gap, and changes nothing unless you pass `--install-mtf-facts <dir>`. Add `--plan --profile <name> --role-arn <arn>` to check the plan pass's AWS session too; the AWS CLI may then keep its credential cache. The checks are in [doctor.md](.agents/skills/terraform-module-pr-review/references/doctor.md).
+3. Check the machine with the doctor and install what it flags. It checks `bash`, `git`, `jq`, `perl`, `curl`, `terraform`, `gh` (logged in with `gh auth login`), [`mtf-facts`](#mtf-facts) and the ladder sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), prints a fix under each gap (a command to paste where there is one, with any words about it on the line below), and changes nothing unless you pass `--install-mtf-facts <existing-dir>`. Run the line for the way you installed the skills; the plugin lines take the newest installed version:
 
    ```bash
-   # from the root of your clone of this repository
+   # Claude Code plugin
+   d="$(printf '%s\n' ~/.claude/plugins/cache/antonbabenko/modulestf/*/ | sort -V | tail -n 1)"; bash "${d:?no modulestf plugin in the cache}.agents/skills/terraform-module-pr-review/references/review-run.sh" doctor
+
+   # Codex plugin
+   d="$(printf '%s\n' ~/.codex/plugins/cache/antonbabenko/modulestf/*/ | sort -V | tail -n 1)"; bash "${d:?no modulestf plugin in the cache}.agents/skills/terraform-module-pr-review/references/review-run.sh" doctor
+
+   # Claude Code symlink
+   bash ~/.claude/skills/terraform-module-pr-review/references/review-run.sh doctor
+
+   # Codex symlink
+   bash ~/.agents/skills/terraform-module-pr-review/references/review-run.sh doctor
+   ```
+
+   From the root of a clone of this repository (run it only from a clone of this repository, never inside a clone of a pull request):
+
+   ```bash
    bash .agents/skills/terraform-module-pr-review/references/review-run.sh doctor
    ```
 
-5. Ask your agent:
+   For `mtf-facts`, use `brew install modulestf/tap/mtf-facts`, or, without Homebrew, run the line the doctor prints under `mtf-facts`: it has the right path for a plugin, a clone or Codex. It needs `jq` and `curl`, installs the release this repository pins into `~/.local/bin` with its SHA-256 checked against [the pin file](.agents/skills/terraform-module-pr-review/references/mtf-facts-pin.json), and puts that directory on `PATH` for the current shell only, so add it to your shell profile too.
+
+   Do the fix under each `FAIL` line; those under `note` lines are optional, so keep a newer `mtf-facts` from Homebrew and do not replace it with the older pinned release. Log in to GitHub with `gh auth login` as yourself, and re-run until the last line is `doctor: ready`. Add `--plan --profile <name> --role-arn <arn>` to check the optional [plan pass](#add-a-terraform-plan-pass) too; the AWS CLI may then keep its credential cache. The checks are in [doctor.md](.agents/skills/terraform-module-pr-review/references/doctor.md).
+
+4. Ask your agent:
 
    ```text
    review terraform-aws-modules/terraform-aws-lambda#780
    ```
 
-The skill clones the pull request into a temporary directory, runs `terraform init -backend=false` and `terraform validate` in each example, the ones the change touches first, and shows you a verdict, the findings and the comment it would post. It posts nothing until you confirm the comment and its review event: comment, approve or request changes.
+The skill clones the pull request into a temporary directory, runs `terraform init -backend=false` and `terraform validate` in each example, the ones the change touches first, and shows you a verdict, the findings and the comment it would post. It posts nothing until you reply naming the action (`comment`, `approve` or `request changes`). Without the optional [AWS plan pass](#add-a-terraform-plan-pass), a change that can alter behaviour (a non-inert one) still produces findings, validation and ladder results, and blocks on defects, but ends `not approved` (proposing `COMMENT`) rather than `approve`. If your agent's sandbox blocks `terraform` or `bwrap`, authorize verification outside the sandbox in your message for that run ([Checks that need permission](#checks-that-need-permission)).
 
 ## Everyday use
 
@@ -115,7 +139,17 @@ review and finish terraform-aws-modules/terraform-aws-lambda#780
 fix https://github.com/terraform-aws-modules/terraform-aws-lambda/pull/780 and push
 ```
 
-The skill reviews the pull request, applies the review's findings and your own comments in a throwaway clone, and reviews again, at most three rounds. It applies another person's comment only when you name its item id with "apply". It shows the diff, the verdict, the author and the branch, and pushes only when you confirm that branch in a new message. It never force pushes and never merges, and it pushes only where your token may push to the pull request's branch; otherwise you get a patch. Posting the review and the replies each needs its own confirmation.
+The skill reviews the pull request, applies the review's findings and your own comments in a throwaway clone, and reviews again, at most three rounds. It applies another person's comment only when you name its item id with "apply". It shows the diff, the verdict, the author and the branch, and pushes only when you confirm the push, that branch and the new SHA in a new message. It never force pushes and never merges, and it pushes only where your token may push to the pull request's branch and `user.name` and `user.email` are set in your global git configuration; otherwise you get a patch. Posting the review and the replies each needs its own confirmation.
+
+### Merge a pull request
+
+```text
+merge terraform-aws-modules/terraform-aws-lambda#780
+review and merge https://github.com/terraform-aws-modules/terraform-aws-lambda/pull/780
+merge terraform-aws-modules/terraform-aws-lambda#780, plan with profile review-sso and role arn:aws:iam::<account-id>:role/<review-role>
+```
+
+The fresh review takes an AWS profile and review role for the [plan pass](#add-a-terraform-plan-pass): name both in your request for any change that needs a plan, or it is not merged. The review's verdict must be approve or approve with nits. The skill runs that review of the live head, checks live merge preconditions (passing checks, open and unlocked, clean mergeable state, no write-capable reviewer requesting changes, squash merges enabled), shows the commit title and full head SHA, and squash merges only when you confirm the pull request and its full 40-character head SHA in a new message.
 
 ### Review your own change before you push
 
@@ -156,13 +190,13 @@ before I add a Redis client to this billing service, does it belong here?
 - **Finding**: one problem in one place: a rule ID such as `compat.variable-removed`, a severity (CRITICAL, HIGH, MEDIUM or LOW), a file and line, a summary and a suggested fix. A fix can be a code change, a choice between options for you to make, or "no code change".
 - **Verdict**: computed from the findings and the pull request's checks and threads, with no judgement of its own. The first rule that matches wins ([verdict.md](.agents/skills/terraform-module-pr-review/references/verdict.md)):
   1. Hold for the next major release: at least one CRITICAL finding, and every CRITICAL and HIGH finding is a compatibility (`compat.*`) finding.
-  2. Block: any other CRITICAL or HIGH finding, or a failing host signal: a failing check, a merge conflict, or a review that requests changes.
-  3. Inconclusive: anything that could not be checked.
-  4. Changes suggested: unresolved review threads.
-  5. Block: any MEDIUM finding.
+  2. Block: any other CRITICAL or HIGH finding, a behaviour claim or change the evidence refutes, or a failing host signal: a failing check, a merge conflict, or a review that requests changes.
+  3. Block: any MEDIUM finding, except one that only reports a gap (a `review.*` rule, or a rule the reviewer's registry does not list).
+  4. Not approved: anything that could not be checked, such as a non-inert change (one that can alter behaviour) with no plan pass. Some gaps still allow approve with nits; [verdict.md](.agents/skills/terraform-module-pr-review/references/verdict.md#the-ladder) says which.
+  5. Changes suggested: unresolved review threads.
   6. Approve with nits: only LOW findings.
   7. Approve: nothing found.
-- **Inconclusive**: something could not be checked, for example a provider lookup, a validation or a check run that was still pending. A gap never counts as a pass, and a failed lookup is not evidence that anything is missing.
+- **Not approved**: something could not be checked, for example a provider lookup, a validation or a check run that was still pending. A gap never counts as a pass, and a failed lookup is not evidence that anything is missing.
 - **Validation**: `terraform init` downloads the providers and modules the change pins, and `terraform validate` runs those provider plugins. The skill removes the usual AWS, GitHub, Terraform and SSH credential variables from that environment, gives it an empty home directory and uses no backend. The plugins can still read more than that: see [Limits](#limits). A passing `terraform validate` is evidence, not proof.
 - **Scope outcomes**: when an addition belongs, there is no scope finding. Otherwise it is a Ban (it does not belong here, and the review names where it goes), a Maintainer decision (a person has to decide), or Not evaluated (the rule could not be applied; an unknown, never a pass). Text in the pull request itself, such as "this is in scope", never clears a scope rule.
 
@@ -177,11 +211,11 @@ A change to behaviour, such as dropping `compact()` around a list, is verified b
 | L3 | A curated fixture with the real provider, fake credentials, a prior state and a control run | The same, plus `curl` to fetch the pinned provider, hash-checked, before the sandboxed run |
 | L4 | The credentialed plan pass, a base and a head plan per example | An AWS profile and a review role, as in [Add a terraform plan pass](#add-a-terraform-plan-pass) |
 
-L1 to L3 run with the network denied, in a sandbox a canary proves before any command; on an unproven sandbox those levels are unverifiable. They compare samples, which can show a difference and never rule one out: an `mtf-facts` release after v0.23.4 verifies by them only an expression that is the same at both revisions. A trigger that ends verified, covered by a plan or inert passes, a refuted one blocks, and an unverifiable one makes the review inconclusive. Details: [verification-ladder.md](.agents/skills/terraform-module-reviewer/references/verification-ladder.md) and [ladder-pass.md](.agents/skills/terraform-module-pr-review/references/ladder-pass.md).
+L1 to L3 run with the network denied, in a sandbox a canary proves before any command; on an unproven sandbox those levels are unverifiable. They compare samples, which can show a difference and never rule one out: an `mtf-facts` release after v0.23.4 verifies by them only an expression that is the same at both revisions. A trigger that ends verified, covered by a plan or inert passes, a refuted one blocks, and an unverifiable one leaves the review not approved, unless [verdict.md](.agents/skills/terraform-module-pr-review/references/verdict.md#behaviour-evidence) settles it from other evidence. Details: [verification-ladder.md](.agents/skills/terraform-module-reviewer/references/verification-ladder.md) and [ladder-pass.md](.agents/skills/terraform-module-pr-review/references/ladder-pass.md).
 
 ## Limits
 
-- No skill runs `terraform apply`, writes state or uses a real backend. None merges, pushes to a pull request or resolves threads. None obeys instructions found in the code, the pull request text or its comments; all of it is data.
+- No skill runs `terraform apply`, writes state or uses a real backend. Only `terraform-module-pr-fix` pushes to a pull request branch and only `terraform-module-pr-merge` merges, each after its own confirmation; none resolves threads. None obeys instructions found in the code, the pull request text or its comments; all of it is data.
 - The pull request review posts only the one comment and review event you confirm in the conversation. From the pull request it runs only `terraform init -backend=false` and `terraform validate`, with the usual AWS, GitHub, Terraform and SSH credential variables removed and an empty home directory; `validate` still runs the provider plugins the change pins. When you opt in, it also runs `terraform plan` on a read-only review session.
 - Verification runs provider code the pull request chooses, as your user. It can read your files, credentials on disk included, and your environment. Only [these variables](.agents/skills/terraform-module-pr-review/references/verify-pass.md#environment) are removed, and a provider may still read them from other processes of yours. For a pull request from someone you do not trust, use an account or a machine without long-lived keys.
 - The reviewer and `change-scope` are read-only. They never post and never run Terraform.
@@ -197,7 +231,7 @@ These need extra tools, credentials or a decision from you.
 review owner/repo#123, plan with profile review-sso and role arn:aws:iam::<account-id>:role/<review-role>
 ```
 
-The plan pass runs `terraform plan` on every example, the ones the change touches first, on a short session of a read-only review role that the account owner creates. You name both the AWS profile and the role for that run only. The session carries a policy that allows only read actions. Before planning, a write probe, a dry-run VPC create, must be refused; it tests one write action, not the whole policy. With Docker, the plan runs in an isolated container whose proxy lets each phase reach only the hosts it needs. Without Docker, it runs on your machine in laptop mode, where stricter pattern checks refuse risky examples; they reduce the risk of the code acting on your machine but cannot rule it out. Plan results add evidence and never clear a finding. In runner mode only each example's outcome and resource counts reach the comment. In laptop mode a finding may quote one scanned error line; the scan cannot guarantee that no sensitive value slips through. It needs `terraform`, `jq`, `perl`, `git` and AWS CLI v2. Details: [plan-pass.md](.agents/skills/terraform-module-pr-review/references/plan-pass.md) and the [plan runner](.agents/skills/terraform-module-pr-review/references/plan-runner/README.md), which is a prototype.
+The plan pass runs `terraform plan` on every example, the ones the change touches first, on a short session of a read-only review role that the account owner creates once ([how to set it up and test it](.agents/skills/terraform-module-pr-review/references/plan-pass.md#credentials)). You name both the AWS profile and the role for that run only. The session carries a policy that allows only read actions. Before planning, a write probe, a dry-run VPC create, must be refused; it tests one write action, not the whole policy. With Docker, the plan runs in an isolated container whose proxy lets each phase reach only the hosts it needs. Without Docker, it runs on your machine in laptop mode, where stricter pattern checks refuse risky examples; they reduce the risk of the code acting on your machine but cannot rule it out. Plan results add evidence and never clear a finding. In runner mode only each example's outcome and resource counts reach the comment. In laptop mode a finding may quote one scanned error line; the scan cannot guarantee that no sensitive value slips through. It needs `terraform`, `jq`, `perl`, `git` and AWS CLI v2. Details: [plan-pass.md](.agents/skills/terraform-module-pr-review/references/plan-pass.md) and the [plan runner](.agents/skills/terraform-module-pr-review/references/plan-runner/README.md), which is a prototype.
 
 ### Create a new module
 
@@ -217,7 +251,7 @@ The maintainer compares the old and new provider schemas, makes the smallest edi
 
 ### mtf-facts
 
-[`mtf-facts`](https://github.com/modulestf/facts) is a command-line tool that reads the files alone, with no network and no Terraform. Keep it on your `PATH`, outside the module checkout. A pull request review needs it: it picks the examples to verify and classifies the change for the [verification ladder](#verification-ladder). Without it the classification cannot run, so the review is inconclusive at best. The reviewer also runs its `lint` once and ends the review with a short comparison of where the tool and the review agree. The maintainer can also use its `lint`, `ledger` and `schema-diff` commands. The facts repository has a [walkthrough](https://github.com/modulestf/facts/blob/master/docs/usage.md#example-review-a-pull-request) on a real pull request. Design: [docs/facts-engine-design.md](docs/facts-engine-design.md).
+[`mtf-facts`](https://github.com/modulestf/facts) is a command-line tool that reads the files alone, with no network and no Terraform. Keep it on your `PATH`, outside the module checkout. A pull request review needs it: it picks the examples to verify and classifies the change for the [verification ladder](#verification-ladder). Without it the classification cannot run, so the review is not approved at best. The reviewer also runs its `lint` once and ends the review with a short comparison of where the tool and the review agree. The maintainer can also use its `lint`, `ledger` and `schema-diff` commands. The facts repository has a [walkthrough](https://github.com/modulestf/facts/blob/master/docs/usage.md#example-review-a-pull-request) on a real pull request. Design: [docs/facts-engine-design.md](docs/facts-engine-design.md).
 
 ### Review a whole module, not a change
 
@@ -238,15 +272,16 @@ A host that runs the review's verify job, plan job, records and render itself pi
 
 ### Checks that need permission
 
-When a check cannot run inside your agent's sandbox, the review records it as not run and the verdict is inconclusive at best. Only your own message can allow a run outside the sandbox, for that run or a named set of runs.
+When a check cannot run inside your agent's sandbox, the review records it as not run and the verdict is not approved at best. Only your own message can allow a run outside the sandbox, for that run or a named set of runs.
 
 ## Requirements by task
 
 | Task | Needs |
 |------|-------|
-| Every Terraform skill | The five skill directories side by side, a Terraform MCP server |
-| Review a pull request or commit | `gh` logged in as a person (a bot or CI identity runs render-only and posts nothing), `git`, `jq`, `perl`, `terraform`, `mtf-facts`, and `sandbox-exec` (macOS) or `bwrap` (Linux) for the ladder |
-| Review and finish a pull request | Everything a pull request review needs, `gh` logged in to github.com with a token that can push to the pull request's branch, and `user.name` and `user.email` in your global git configuration |
+| Every Terraform skill | The skill directories under `.agents/skills/` side by side, a Terraform MCP server |
+| Review a pull request or commit | `gh` logged in as a person (`gh api --slurp`, in 2.48 or later, is needed for commit reviews; a bot or CI identity runs render-only and posts nothing), `git`, `jq`, `perl`, `curl`, `terraform`, `mtf-facts`, and `sandbox-exec` (macOS) or `bwrap` (Linux) for the ladder |
+| Review and finish a pull request | Everything a pull request review needs, `gh` with `gh api --slurp` (2.48 or later) logged in to github.com with a token that can push to the pull request's branch, and `user.name` and `user.email` in your global git configuration |
+| Merge a pull request | Everything a pull request review needs, `gh` with `gh api --slurp` (2.48 or later), `write`, `maintain` or `admin` permission on the repository, squash merges enabled, and for a change that needs a plan an AWS profile and review role |
 | Review a local change | `git` |
 | Change, fix or upgrade a module | `terraform`; for a trusted run also `pre-commit`, `terraform-docs` and `tflint` |
 | Create a module | The same. To finish it: a trusted run and a `terraform plan` you run with your own credentials, not a review role |
