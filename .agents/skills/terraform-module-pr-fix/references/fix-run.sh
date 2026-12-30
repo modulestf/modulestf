@@ -552,11 +552,23 @@ may_decide() { # why no decision can be recorded now, or nothing
 # What is open after a counted round: each item that waits for the user, and each comment item to edit for that no
 # round closed. The gate, checks and decisions read this one list.
 open_items() { round_items "$1" | jq -c '[.[] | select(.open or (.source != "finding" and (.apply or .person)))]'; }
+tree_holds() { # into $RUN/ds.tmp, done.tmp and gone.tmp: every round's answers, the rounds whose work is in the tree, the addresses it lost; 1 with FACTS_NO
+  local k
+  said > "$RUN/ds.tmp"; for k in 1 2 3; do ! round_done "$k" || echo "$k"; done | jq -s -c . > "$RUN/done.tmp"
+  gone_now > "$RUN/gone.tmp" || { echo '[]' > "$RUN/gone.tmp"; return 1; }
+}
+mark_carried() { # reviewed round; items on stdin: carried is true for one that waits though the tree holds the user's answer
+  cat > "$RUN/mc.tmp"
+  if jq -e 'any(.[]; .open and .decided)' "$RUN/mc.tmp" > /dev/null; then tree_holds || true; else echo '[]' | tee "$RUN/ds.tmp" "$RUN/done.tmp" > "$RUN/gone.tmp"; fi
+  J -c --argjson dc "$(decisions)" --argjson at "$1" --slurpfile said "$RUN/ds.tmp" --slurpfile done "$RUN/done.tmp" --slurpfile gone "$RUN/gone.tmp" 'include "fix-run";
+    . as $it | map(.id as $id | .carried = (.open != null and .decided != null and ($dc | carried_out($it | asked($id; $at); $said[0]; $done[0]; $gone[0]))))' "$RUN/mc.tmp"
+  local rc=$?; rm -f "$RUN/mc.tmp" "$RUN/ds.tmp" "$RUN/done.tmp" "$RUN/gone.tmp"; return "$rc"
+}
 rounds_started() { local k n=0; for k in 1 2 3; do [ ! -d "$RUN/rounds/$k" ] || n=$k; done; echo "$n"; }
 decisions_hint() { # reviewed round: nothing once no round is left to take an answer
   local n
   [ -z "$(may_decide)" ] || return 0
-  n="$(round_items "$1" | jq '[.[] | select(.open)] | length')"
+  n="$(round_items "$1" | mark_carried "$1" | jq '[.[] | select(.open and (.carried | not))] | length')"
   [ "${n:-0}" = 0 ] || echo "open decisions: $n, the user's to make: decisions $RUN"
 }
 # One line per item, its text and the maintainer's question, every control character shown as "?".
@@ -572,15 +584,16 @@ permissions() { # every permission that stands, whichever decision gave it: one 
 }
 cmd_decisions() {
   [ -f "$RUN/items.json" ] || fail "no item set yet"
-  local n no; n="$(rounds_started)"; no="$(may_decide)"
-  round_items "$(last_reviewed)" > "$RUN/od.tmp" || fail "the open decisions cannot be read"
-  J -r 'include "fix-run"; [.[] | select(.open)] | "open decisions: \(length)", ("decision: " as $kind | .[] | ('"$ITEM_JQ"'), "  why | \(.open)")' "$RUN/od.tmp"
+  local n no last; n="$(rounds_started)"; no="$(may_decide)"; last="$(last_reviewed)"
+  round_items "$last" | mark_carried "$last" > "$RUN/od.tmp" || fail "the open decisions cannot be read"
+  J -r 'include "fix-run"; ([.[] | select(.open and (.carried | not))] | "open decisions: \(length)", ("decision: " as $kind | .[] | ('"$ITEM_JQ"'), "  why | \(.open)")),
+    (.[] | select(.carried) | "answered, and in the patch: \(.id | shown): another answer takes a new run, not a push of this fix")' "$RUN/od.tmp"
   refused_removals | sed 's/^/removal refused at commit, not made: /'
   permissions
   # Before round 1 every item the round would edit for is shown: the user can keep what one of them wants gone.
   [ "$n" != 0 ] || J -r 'include "fix-run"; [.[] | select(.apply and .open == null)] | "applied in round 1 unless the user decides otherwise: \(length)", ("item: " as $kind | .[] | '"$ITEM_JQ"')' "$RUN/od.tmp"
   if [ -n "$no" ]; then echo "next: $no, so no round can take an answer: report what is open; a new run takes a decision before its round 1"
-  elif [ "$n" != 0 ] && jq -e 'all(.[]; .open == null)' "$RUN/od.tmp" > /dev/null; then echo "next: nothing waits for the user"
+  elif [ "$n" != 0 ] && jq -e 'all(.[]; .open == null or .carried)' "$RUN/od.tmp" > /dev/null; then echo "next: nothing waits for the user"
   else echo "next: show these to the user as quoted data and ask; then, from the user's own message only: decide $RUN --item <id> --choice <the user's words> [--remove <address>]... [--keep <address>]... [--keep-inputs]"; fi
   rm -f "$RUN/od.tmp"
 }
@@ -608,17 +621,15 @@ cmd_decide() {
   last="$(last_reviewed)"
   round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
   J -n -c --slurpfile it "$RUN/di.tmp" --arg id "$id" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" 'include "fix-run";
-    ([$it[0][] | select(.id == $id)] | first) as $i | ($i.fingerprint | lineage) as $l |
-    {item: $id, open: ($i != null), basis: $b, rounds: $n, lineage: $l, unique: ([$it[0][] | select((.fingerprint | lineage) == $l)] | length == 1),
-      choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki}' --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/new.tmp" || fail "the decision cannot be read"
+    ($it[0] | asked($id; $b)) + {rounds: $n, choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki}' \
+    --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/new.tmp" || fail "the decision cannot be read"
   # What the tree already holds is not taken back in this run (write-path.md, Decisions).
-  gone_now > "$RUN/gone.tmp" || fail "$FACTS_NO"
-  said > "$RUN/ds.tmp"
-  if decisions | J -e --slurpfile new "$RUN/new.tmp" --slurpfile said "$RUN/ds.tmp" --slurpfile gone "$RUN/gone.tmp" --argjson done "$(for x in 1 2 3; do ! round_done "$x" || echo "$x"; done | jq -s -c .)" \
-    'include "fix-run"; carried_out($new[0]; $said[0]; $done; $gone[0])' > /dev/null; then
+  tree_holds || fail "$FACTS_NO"
+  if decisions | J -e --slurpfile new "$RUN/new.tmp" --slurpfile said "$RUN/ds.tmp" --slurpfile done "$RUN/done.tmp" --slurpfile gone "$RUN/gone.tmp" \
+    'include "fix-run"; carried_out($new[0]; $said[0]; $done[0]; $gone[0])' > /dev/null; then
     fail "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"
   fi
-  jq -e '.open' "$RUN/new.tmp" > /dev/null || fail "no open item $id; another answer on one this run has closed takes a new run"
+  jq -e '.open' "$RUN/new.tmp" > /dev/null || fail "no open item $id, so nothing is recorded: for another answer on an item this run has closed, do not push, start a new run and give the answer there"
   jq -e --arg id "$id" 'any(.[]; .id == $id and (.apply or .person))' "$RUN/di.tmp" > /dev/null || fail "$id is drafted only: the user names it with apply first"
   # An address the decision lets a round remove is one the pull request adds.
   if [ "$((${#rm[@]} + ${#kp[@]}))" -gt 0 ]; then
@@ -632,7 +643,7 @@ cmd_decide() {
   permissions
   [ "$ki" = true ] || ! jq -e --arg id "$id" 'any(.[]; .id == $id and .person)' "$RUN/di.tmp" > /dev/null ||
     echo "note: $id changes the inputs of a module with a generated wrapper, so no round carries it out: a person does, with the terraform_wrapper_module_for_each hook"
-  rm -f "$RUN/di.tmp" "$RUN/new.tmp" "$RUN/gone.tmp" "$RUN/ds.tmp"
+  rm -f "$RUN/di.tmp" "$RUN/new.tmp" "$RUN/gone.tmp" "$RUN/ds.tmp" "$RUN/done.tmp"
   echo "next: round $RUN, which is round $((n + 1)) of $LIMIT"
 }
 
@@ -1772,10 +1783,14 @@ gate_check() {
 # such round applied or answered was not carried out.
 decided_lines() {
   local cr; cr="$(counted_rounds | jq -s -c .)"
-  J -n -r --argjson d "$(decisions)" --slurpfile s <(said) --argjson cr "$cr" 'include "fix-run"; $d[] | . as $x
+  [ -f "$RUN/decisions.json" ] || return 0
+  tree_holds || fail "$FACTS_NO"
+  J -n -r --argjson d "$(decisions)" --slurpfile s "$RUN/ds.tmp" --slurpfile done "$RUN/done.tmp" --slurpfile gone "$RUN/gone.tmp" --argjson cr "$cr" 'include "fix-run"; $d[] | . as $x
     | [$s[0][] | select(follows($x) and (.round | IN($cr[])))] | last
     | "decided: \($x.item) (after round \($x.rounds)): \($x.choice | shown)",
-      (if $x.replaced then "  replaced by a later decision" elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
+      (if $x.replaced then "  replaced by a later decision"
+       elif .decision != "apply" and ($x | held($s[0]; $done[0]; $gone[0])) then "  carried out" + (if . == null then "" else "; round \(.round): \(.decision)" end)
+       elif . == null or .reason == "wrapper-inputs" or (.decision | IN("needs-decision", "unclear", "unverified")) then "  not carried out" + (if . != null and .reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
        else "  round \(.round): \(.decision)" end),
       ($x.remove[] | "  may remove, as decided: \(shown)"), ($x.revoked[] | "  no longer lets go, by a later decision: \(shown)")'
 }
@@ -1830,8 +1845,8 @@ cmd_gate() {
     # Uncapped: the user decides the push with every finding it leaves open, and every decision, in view.
     cat "$RUN/gate/late.txt"
     decided_lines
-    open_items "$last" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
-      + (if .open == null then "" elif $no == "" then ", waits for the user" else ", a question for a new run" end)'
+    open_items "$last" | mark_carried "$last" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
+      + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end)'
     refused_removals | sed 's/^/removal refused at commit, not made: /'
     wrapper_dirs HEAD | awk '{ l = l (NR > 1 ? ", " : "") $0 } END { if (NR) print "not validated: " l ", which no step of this run validates" }'
   fi

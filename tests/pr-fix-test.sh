@@ -2948,12 +2948,27 @@ t_carried_() { # a decision a round carried out cannot change in this run
   # By the item, no longer open, and by the address, on another item that is.
   carried --item F-002 --choice "Keep the alarm and add the output." && carried --item C-801 --choice "Keep the alarm and add the output." --keep "$ALARM" && GATE && grep -v '^patch: ' "$TMP/gate.last" | cmp -s - "$TMP/g1" || return 1
   fr decide "$RUN" --choice x --keep "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
+  # An item a round closed with no decision on it: the same way out.
+  fr decide "$RUN" --item F-004 --choice "Add it." > "$TMP/d.out" 2>&1 && return 1
+  sq_has "$TMP/d.out" "fix-run.sh: no open item F-004, so nothing is recorded: for another answer on an item this run has closed, do not push, start a new run and give the answer there" || return 1
   fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" && grep -q "^note: a round may remove each of these. When the user's words on any item keep one, ask" "$TMP/d.out" && sq_end || return 1
   # From the commit on, before any review of it.
   sq1_run && fr decide "$RUN" --item C-801 --choice "Add it." > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 1 && carried --item C-801 --choice "Add no output." && sq_end
 }
 t_carried() { pilot t_carried_; }
 t_carried; check "what is allowed: a decision a round carried out is refused by its item and by an address the tree lost, with nothing recorded, the gate as it was and the new run named" $?
+t_again_() { # an answer in the patch whose item a round leaves open: shown as carried out, and not asked again
+  local q='answered, and in the patch: F-002: another answer takes a new run, not a push of this fix'
+  # By the item: round 1 applied it, round 2 asks again.
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Keep the alarm and add the output." > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' &&
+    printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_ok 1 && sq_compare 1 "$TMP/b.json" && sq_round 2 && printf '# x\n' >> "$RUN/clone/outputs.tf" && sq_disp 2 '[{"item": "F-002", "decision": "needs-decision"}]' && sq_ok 2 && sq_compare 2 "$TMP/b.json" && sq_not "$TMP/c.out" 'open decisions' || { cat "$TMP/r.out"; return 1; }
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 0' "$q" 'next: nothing waits for the user' && GATE && sq_has "$TMP/gate.last" '  carried out; round 2: needs-decision' 'open item: F-002 main.tf, a question for a new run' && sq_not "$TMP/gate.last" 'not carried out' && sq_end || return 1
+  # By the address: the round that lost it left the item to the user.
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && no_alarm && sq_disp 1 '[{"item": "F-002", "decision": "needs-decision"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/b.json" || return 1
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 0' "$q" && GATE && sq_has "$TMP/gate.last" '  carried out; round 1: needs-decision' && sq_end
+}
+t_again() { pilot t_again_; }
+t_again; check "decisions: an answer in the patch whose item a round leaves open is shown as carried out, by its item or by an address the tree lost, and is a question for a new run, not asked again" $?
 t_unused_() { # a permission taken back before any round used it: the fix, the closed request and its draft stay
   sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' &&
     printf '[{"item": "C-801", "body": "Fixed in <sha>: added."}]\n' > "$RUN/rounds/1/replies.json" && sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" || return 1
@@ -3322,7 +3337,7 @@ mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)
 mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
 mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | select/; s/, \(\$un\[\] \| "unattributed[^\n]*?\\\(\.severity\)"\)\x27/\x27/' t_cross
 mutate "one disposition per fingerprint" 's/else \(\.fingerprint \| lineage\) == \(\$i\.fingerprint \| lineage\) end\)\] as \$m/else (.fingerprint | lineage) == (\$i.fingerprint | lineage) end)] | (if length > 0 then [last] else . end) as \$m/' t_twins
-mutate "a decision taken for a twin" 's/unique: \(\[\$it\[0\]\[\] \| select\(\(\.fingerprint \| lineage\) == \$l\)\] \| length == 1\)/unique: true/' t_twins
+mutate "a decision taken for a twin" 's/unique: \(\[[^\n]*?\| length == 1\)/unique: true/' t_twins
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
 mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
 mutate "a decision not handed to the round" 's/ \| with_decisions\(\$dc; \$at\) \| with_state/ | map(.decided = null) | with_state/' t_held
@@ -3353,15 +3368,18 @@ mutate "a wrapper path printed raw" 's/ \| LC_ALL=C sort -u \| shown\n/ | LC_ALL
 mutate "finished with an item open" 's/ and \(\$oi \| length\) == 0//' t_clean_open
 mutate "a draft older than the last answer offered" 's/elif \.round < \(\$last\[\$i\]\.round \/\/ 0\) then "older[^"]*"\n         //' t_clean_open
 mutate "decisions asking after a push" 's/  if there "\$RUN\/host-write\.txt" \|\| there "\$RUN\/pushed\.json"[^\n]*\n  elif/  if/' t_counts
-mutate "the gate silent on a replaced choice" 's/if \$x\.replaced then "  replaced by a later decision" elif/if/' t_latest
+mutate "the gate silent on a replaced choice" 's/if \$x\.replaced then "  replaced by a later decision"\n\s*elif/if/' t_latest
 mutate "the mark of a refused round not read" 's/round_done\(\) \{ ! there "\$RUN\/rounds\/\$1\/refused\.txt" && round_work "\$1"; \}/round_done() { round_work "\$1"; }/' t_counts_b
 mutate "a docs step on the restored tree clearing the mark" 's/ \|\| \[ "\$\(wt_tree\)" = "\$\(baseline_tree\)" \] \|\| fresh=1/ || fresh=1/' t_counts_b
 mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt; do ! there[^\n]*? done/:/' t_marks
 mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_carried
 mutate "an emptied test file taken as there" 's/M \| T\) blank_at "\$1" "\$p" \|\| continue ;;/M | T) continue ;;/' t_kinds
+mutate "an answer in the patch shown as not carried out" 's/elif \.decision != "apply" and \(\$x \| held[^\n]*\n//' t_again
+mutate "an answer in the patch asked again" 's/\.carried = \(\.open/.carried = (false and .open/' t_again
+mutate "an address the tree lost not taken as carried out" 's/\(\.keep \/\/ \[\]\)\)\[\]; IN\(\$gone\[\]\)\)/(.keep \/\/ []))[]; false)/' t_again
 mutate "an answer applied taken back" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); false/' t_carried
-mutate "an address the tree lost taken back" 's/; IN\(\$gone\[\]\)\)\n/; false)\n/' t_carried
-mutate "an answer applied taken back before the review" 's/! round_done "\$x" \|\| echo/! round_counts "\$x" || echo/' t_carried
+mutate "an address the tree lost taken back" 's/\| \$gone \| index\(\$a\) != null\)/| false)/' t_carried
+mutate "an answer applied taken back before the review" 's/! round_done "\$k" \|\| echo/! round_counts "\$k" || echo/' t_carried
 mutate "a permission never used not taken back" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); .decision != "needs-decision"/' t_unused
 mutate "an answer no round carried out held" 's/select\(follows\(\$x\)\); \.decision == "apply"/select(follows(\$x)); .decision | IN("apply", "needs-decision")/' t_second
 mutate "a question the user answered offered as the reply" 's/elif \(\$last\[\$i\]\.decision \| closing \| not\) and any[^\n]*? then "the user has decided since" //' t_clean_open

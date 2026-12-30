@@ -233,11 +233,17 @@ def same($new): if $new.open == false then .item == $new.item
   else .item == $new.item and .basis == $new.basis or (.lineage == $new.lineage and (if .lineage == null then .item == $new.item else .unique and $new.unique end)) end;
 # Whether the input, a row of $said, is what a later round answered on the decision $x.
 def follows($x): .round > $x.rounds and (if .fingerprint == null or .basis == $x.basis then .id == $x.item else $x.unique and (.fingerprint | lineage) == $x.lineage end);
-# Input: decisions.json. Whether the tree already holds what $new would change: an address it names, or an earlier
-# answer of the same item named, is in $gone, or a round of $done applied the item after that earlier answer.
+# Whether the tree already holds the input, a decision: an address it names is in $gone, or a round of $done applied
+# its item after it.
+def held($said; $done; $gone): . as $x | any((.remove + (.revoked // []) + (.keep // []))[]; IN($gone[]))
+  or any($said[] | select(.round | IN($done[])) | select(follows($x)); .decision == "apply");
+# Input: decisions.json. Whether the tree already holds what $new would change: an address it names is gone, or an
+# earlier answer of the same item is held.
 def carried_out($new; $said; $done; $gone):
-  any(($new, (.[] | select(same($new)))) | (.remove + (.revoked // []) + (.keep // []))[]; IN($gone[]))
-  or any(.[] | select(same($new)) | . as $x | $said[] | select(.round | IN($done[])) | select(follows($x)); .decision == "apply");
+  any(($new.remove + $new.keep)[]; . as $a | $gone | index($a) != null) or any(.[] | select(same($new)); held($said; $done; $gone));
+# Input: a round's items. What a decision on the item $id would answer, $at being the reviewed round they come from.
+def asked($id; $at): . as $it | ([.[] | select(.id == $id)] | first) as $i | ($i.fingerprint | lineage) as $l
+  | {item: $id, open: ($i != null), basis: $at, lineage: $l, unique: ([$it[] | select((.fingerprint | lineage) == $l)] | length == 1), remove: [], keep: []};
 # Input: decisions.json. $new is the decision just made, {item, basis, lineage, unique, remove, keep, ...}. The last
 # decision about an address wins: an earlier permission falls when $new speaks of the same finding, or names the
 # address to keep. An earlier choice is replaced when $new answers the same item. $new.remove is what may go.
