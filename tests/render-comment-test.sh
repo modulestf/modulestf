@@ -1713,6 +1713,12 @@ t_nh_hcl() { nh_rule4 hcl "$NHB" ".behaviour.triggers += [$(bt T-002 literal-arg
 ordinary_case "outside Terraform: a behaviour change in Terraform beside it keeps the coverage required" t_nh_hcl
 t_nh_merged() { nh_rule4 merged "$NHB" '.behaviour.triggers[0].also_categories = ["literal-argument-change"]'; }
 ordinary_case "outside Terraform: a trigger that merges a Terraform category keeps the coverage required" t_nh_merged
+# The evidence names the Terraform file unreached too, so only the trigger's own category keeps
+# the examples: a verified trigger is no unknown and every changed file has its entry.
+t_nh_hcl_listed() {
+  nh_rule4 hcllisted "$NHB" ".behaviour.triggers += [$(bt T-002 literal-argument-change verified)] | .nonhcl.files += [{file: \"main.tf\", unreached: $NHB}]"
+}
+ordinary_case "outside Terraform: a Terraform trigger beside it keeps the coverage required where the evidence names its file too" t_nh_hcl_listed
 t_nh_nofile() { nh_rule4 nofile "$NHB" '.nonhcl.files[0].file = "other.py"'; }
 ordinary_case "outside Terraform: a changed file with no evidence entry clears nothing" t_nh_nofile
 t_nh_twofiles() {
@@ -1735,7 +1741,7 @@ fi
 mutate "the outside-Terraform cap dropped" 's/ or \.nonhcl_cap then \{rule: 7/ then {rule: 7/' t_nh_all
 mutate "an example the profile does not prove cleared" 's/\| select\(all\(\$e\[\]; any\(\.unreached\[\]; \. == \$d\)\)\) //' t_nh_partial
 mutate "the outside-Terraform evidence not bound to the merge base" 's/ and \$n\.base_sha == \$in\.host\.merge_base//' t_nh_bind
-mutate "the outside-Terraform clearing beside a Terraform trigger" 's/all\(\$t\[\]; nonhcl_only\)/true/' t_nh_merged
+mutate "the outside-Terraform clearing beside a Terraform trigger" 's/all\(\$t\[\]; nonhcl_only\)/true/' t_nh_hcl_listed
 mutate "a changed file with no evidence entry ignored" 's/if \(\$e \| length\) != \(\$fs \| length\) then \[\]/if false then []/' t_nh_nofile
 mutate "the profile read for one changed file only" 's/select\(all\(\$e\[\]; any/select(any(\$e[]; any/' t_nh_twofiles
 mutate "the cap read only when every trigger is outside Terraform" 's/and any\(nonhcl_triggers\(\$b\)\[\];/and all(nonhcl_triggers(\$b)[];/' t_nh_hclcap
