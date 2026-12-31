@@ -9,7 +9,7 @@ set -uo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")" || exit 2
 CWD="$(pwd -P)"
 cd "$(dirname "$SELF")/.." || exit 2
-PR_FIX_SHARDS=7 # the CI matrix takes the same number from --list
+PR_FIX_SHARDS=12 # the CI matrix takes the same number from --list
 
 jobs_of() { # the job lines, "suite shard", for the named suites or every tests/*.sh
   local s i count

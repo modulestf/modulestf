@@ -188,10 +188,10 @@ def span_kind: .rule_id as $r | late_rules[$r] // "whole";
 # of the findings whose evidence span is byte-identical at the pinned head. Output {attributable,
 # unattributed, late}, repository-relative; late are the attributable findings the pull request
 # already held. A5 comes first, so a malformed file never reaches A2.
-# refs the indexes of those whose file names a declaration the fix dropped or changed (A6). beside the indexes of those on
-# the author's lines of a file the fix changed; the output has them in beside too.
+# refs the indexes of those whose file names a declaration the fix dropped or changed (A6). asked, by index, those the user is
+# asked about, each {untouched, why}, which the finding takes as may; the output has them in beside too.
 def attribution:
-  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.beside // []) as $bs | (.refs // []) as $rf |
+  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.asked // {}) as $q | (.refs // []) as $rf |
   [.pinned[] | [.rule_id, .file, addr]] as $pk |
   [.findings | to_entries[] | .key as $i | .value | .file as $f | ([.rule_id, fp($x)[1], addr] | IN($pk[])) as $a3 |
     ( ($f != "." and ($f | path_grammar | not))
@@ -201,7 +201,7 @@ def attribution:
       or (.severity | IN("HIGH", "CRITICAL"))
       or ($i | IN($rf[])) ) as $a
     | ($a and ($i | IN($sm[]))) as $late
-    | {a: $a, late: $late, beside: ($a and ($late | not) and ($i | IN($bs[]))), f: (.file = fp($x)[1])}]
+    | {a: $a, late: $late, beside: ($a and ($late | not) and $q[$i | tostring] != null), f: ((.file = fp($x)[1]) + ($q[$i | tostring] | if . then {may: .} else {} end))}]
   | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f), beside: map(select(.beside) | .f)};
 # The multiset union by maximum of lists of values: a tuple late in two rounds counts once.
 def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
@@ -216,12 +216,12 @@ def new_of($pin; $lb): [.attributable[] | fp("")] as $now | [.late[]? | fp("")] 
   | {introduced: introduced_late($pin; $lb; $now; $late + $bs), asks: [.beside[]? | select(fp("") | IN($all[])) | .id]};
 
 # Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
-# in the pull request while its tuple occurs no more often than among the $proven ones, else unproven.
-# $more is what stands under each line.
+# in the pull request while its tuple occurs no more often than among the $proven ones, else unproven, with what ties it to
+# the fix when that is known. $more is what stands under each line.
 def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(fp("")) | counts) as $n |
   .[] | (fp("") | tojson) as $k
-  | (if $n[$k] <= ($c[$k] // 0) then "already in the pull request" else "on code the fix did not change; the cause may be the fix" end)
-    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", more;
+  | (if $n[$k] <= ($c[$k] // 0) then "already in the pull request" elif .may.untouched == false then "the fix may be the cause" else "on code the fix did not change; the cause may be the fix" end)
+    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", (.may.why | strings | "  may be the fix\u0027s: \(shown)"), more;
 def held_lines($proven; $all): held_lines($proven; $all; empty);
 # A finding's own words under its line.
 def finding_text: "  | " + (.summary, "Fix: " + .suggested_fix | split("\n") | join(" ") | shown);
@@ -460,10 +460,6 @@ def behaviour_ok: type == "object" and .schema_version == 1 and (.capped | type 
     and (.change_kind | type == "string") and (.address == null or (.address | type == "string"))));
 # An address in the form it is shown, taken and compared in: "[<directory>:]<address>", one line of plain characters.
 def address_ok: test("\\A([A-Za-z0-9_][A-Za-z0-9._/-]*:)?[A-Za-z][A-Za-z0-9_.-]*\\z");
-# The top-level blocks of the Terraform language, by the kind the engine gives: how many labels each has. The engine names
-# a block of any kind by its kind and labels joined with dots, but a resource without its kind and a variable as var.<name>.
-def block_kinds: {resource: 2, data: 2, ephemeral: 2, action: 2, list: 2, provider: 1, module: 1, variable: 1, output: 1, check: 1,
-  locals: 0, terraform: 0, moved: 0, import: 0, removed: 0};
 # Input: NUL-separated paths, or the records of git diff-tree --raw -z. The .tf files of them, those Terraform ignores
 # aside; of the records only the files whose content differs.
 def tf_paths: [split("\u0000")[] | select(endswith(".tf") and (split("/")[-1] | startswith(".") | not))];
@@ -476,8 +472,7 @@ def whole($paths; $a; $b): def sum: type == "string" and test("\\A[0-9a-f]{64}\\
   holds($paths) and (.base.tree_sha256 | sum) and (.head_tree_sha256 | sum) and .base.tree_sha256 == $a.head_tree_sha256 and .head_tree_sha256 == $b.head_tree_sha256
   and all(.files[] | select(.path | IN($paths[])); .outside == true or .blocks != []);
 # The addresses a changes report adds and removes, per directory. A block that moves to another file of its
-# directory is neither. moved, import, removed and provider blocks share an address, so they are counted, and so
-# is a block of a kind the table does not hold.
+# directory is neither. moved, import, removed and provider blocks share an address, so they are counted.
 def net:
   [.files[] | (.path | dir_of | in_dir) as $d | .blocks[]
    | select(.kind | IN("locals", "terraform") | not)
@@ -493,7 +488,10 @@ def inputs($b):
   [(net | (.added + .removed)[] | capture("^(?:(?<d>[^:]*):)?var\\.(?<n>[^.]+)$") | [.d // "", .n]),
    ($b.triggers[] | select(((.address // "") | startswith("var.")) and ([.category, .also_categories[]?] | index("default-change")))
      | [(.file | dir_of), .address[4:]])] | unique;
-# The names the fix gives a reason to look at, as {re, dir, scope}: a pattern, the directory of the declaration, and
+# Input: a behaviour trigger. Whether it is a validation a variable gained and nothing else: it can break a caller, never the
+# module's own code.
+def validation: .category == "type-validation-change" and .attribute == "validation" and .change_kind == "added" and ((.also_categories // []) | length) == 0;
+# The names the fix gives a reason to look at, as {a, re, dir, scope}: the address, a pattern, the directory of the declaration, and
 # the files it counts in. "any": the declaration was dropped or changed. "callers": it only gained a validation,
 # which can break a file of another directory and none of its own. "docs": only its description or a comment
 # changed, which can make a file other than .tf wrong. A new declaration gives none; what cannot be named is in every file.
@@ -501,41 +499,45 @@ def changed_names($b):
   net as $n | . as $c
   | def pat: if test("\\A[A-Za-z0-9_.-]+\\z") | not then "" elif test("^(var|output)\\.") then "(?<![A-Za-z0-9_-])" + (sub("^[a-z]+\\."; "") | gsub("\\."; "\\.")) + "(?![A-Za-z0-9_-])"
       elif test("\\.") then "(?<![A-Za-z0-9_-])" + gsub("\\."; "\\.") + "(?![A-Za-z0-9_-])" else empty end;
-  def validation: .category == "type-validation-change" and .attribute == "validation" and .change_kind == "added" and ((.also_categories // []) | length) == 0;
-  [ (if $b.capped > 0 or any($c.files[]; .parsed | not) then {re: "", dir: null, scope: "any"} else empty end),
-    ($n.removed[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>[\\s\\S]*)\\z") | {re: (.a | pat), dir: (.d // ""), scope: "any"}),
-    ($c.files[] | (.path | dir_of) as $d | .blocks[] | select((.kind | IN("variable", "output")) and .status == "edited") | {re: (.address | pat), dir: $d, scope: "docs"}),
+  [ (if $b.capped > 0 or any($c.files[]; .parsed | not) then {a: null, re: "", dir: null, scope: "any"} else empty end),
+    ($n.removed[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>[\\s\\S]*)\\z") | {a, re: (.a | pat), dir: (.d // ""), scope: "any"}),
+    ($c.files[] | (.path | dir_of) as $d | .blocks[] | select((.kind | IN("variable", "output")) and .status == "edited") | {a: .address, re: (.address | pat), dir: $d, scope: "docs"}),
     ($b.triggers[] | select(.file | test("\\.tf\\z")) | (.file | dir_of) as $d
      | select(.address == null or ((($d | in_dir) + .address) | IN($n.added[]) | not))
-     | {re: (if .address == null then "" else .address | pat end), dir: $d, scope: (if validation then "callers" else "any" end)}) ] | unique;
-# Whether the text $t of the file $path names one of them.
+     | {a: .address, re: (if .address == null then "" else .address | pat end), dir: $d, scope: (if validation then "callers" else "any" end)}) ] | unique;
+# Those the text $t of the file $path names.
 def names_in($path; $t): ($path | dir_of) as $d
-  | any(.[]; (.scope == "any" or (.scope == "callers" and .dir != $d) or (.scope == "docs" and ($path | endswith(".tf") | not))) and (.re as $re | $t | test($re)));
+  | map(select((.scope == "any" or (.scope == "callers" and .dir != $d) or (.scope == "docs" and ($path | endswith(".tf") | not))) and (.re as $re | $t | test($re))));
 # Input: a changes report of one file against itself with a comment line put in. The address of the one edited block, or "".
 def one_edited: if (.files | length) == 1 and .files[0].parsed and (.files[0].blocks | length) == 1 and .files[0].blocks[0].status == "edited" then .files[0].blocks[0].address else "" end;
-# Input: the changes report from the pinned head to the judged tree; $new and $pin the reports that list every block of the
-# two trees. Whether the block $a of the file $p is there once in each and untouched, and every file concerned was read.
-def left_alone($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
-  def once: ([here | .parsed] | all) and ([here | .blocks[] | select(.address == $a)] | length) == 1;
-  ([here | .parsed] | length > 0 and all) and ($new | once) and ($pin | once) and ([here | .blocks[] | select(.address == $a)] == []);
-# The same for a span whose text did not change: whether every block of the address $a in the directory of $p is as it was. A
-# file can hold two blocks of one address, such as locals, so they are counted.
-def block_same($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
+# Input: the changes report from the pinned head to the judged tree; $new and $pin the reports that list every block of the two
+# trees. What became of the block $a of the file $p: "same", when its directory was read whole and no block of that address
+# changed; "changed", when one did and it is the only one; else "unclear", as for two locals blocks of which one changed.
+def block_state($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
   def n: [here | .blocks[] | select(.address == $a)] | length;
-  all((., $new, $pin) | here; .parsed) and ($new | n) > 0 and ($new | n) == ($pin | n) and n == 0;
-# Input: that report; $b the behaviour report of the same trees, which names each changed, dropped or added local. Whether the
-# text $t names one of these or a declaration the fix changed, dropped or added, as whole words in any order: its type and its
-# name, or its kind and its name where the kind has one label. The bare word of a kind with no label, such as terraform, is no
-# name in prose: only a finding whose own block address $own is that kind names it. A block of a kind the table does not hold,
-# or with other labels than its kind has, one missing or empty, may be named by any text.
-def names_one($t; $own; $b): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
-  | any(.files[].blocks[], ($b.triggers[] | select((.address // "") | startswith("local.")) | {kind: "local", address}); (block_kinds + {local: 1})[.kind] as $n | .kind as $k | ((.address | ascii_downcase | split(".")
-        # With other labels than two the engine writes a resource with its kind, and a variable without var but for one label.
-        | if $k == "resource" then select(.[0] != "resource") elif $k == "variable" then select(.[0] == "var") | .[1:] else .[1:] end) // null) as $l
-      | if $n == null or $l == null or ($l | length) != $n or any($l[]; . == "") then true
-        elif $n == 0 then $own == $k
-        elif $n == 2 then all($l[]; IN($w[]))
-        else any({variable: ["var", "variable", "input"]}[$k] // [$k] | .[] | ., . + "s"; IN($w[])) and all($l[]; IN($w[])) end);
+  if n > 0 then (if ($new | n) == 1 then "changed" else "unclear" end)
+  elif all((., $new, $pin) | here; .parsed) and ($new | n) > 0 and ($new | n) == ($pin | n) then "same" else "unclear" end;
+# Input: that report; $b the behaviour report of the same trees. Each address the fix changed, added or dropped, as {d, a, sure}
+# with its directory; not sure is one of which only a comment or a description differs, or that gained a validation.
+def touched($b): (net | .added + .removed) as $n
+  | [(.files[] | (.path | dir_of) as $d | .blocks[] | {$d, a: .address, sure: (($d | in_dir) + .address | IN($n[]))}),
+     ($b.triggers[] | select(.address != null and (.file | endswith(".tf"))) | (.file | dir_of) as $d | (validation | not) as $sure | .address
+       | (., (select(startswith("local.")) | "locals")) | {$d, a: ., $sure})]
+  | group_by([.d, .a]) | map(.[0] + {sure: any(.[]; .sure)});
+# Input: an address with a name. The header of its block, as a finding writes it.
+def header: split(".") as $p | if $p[0] == "var" then "variable \"\($p[1])\"" elif ($p | length) > 2 then "\($p[0]) \"\($p[1])\" \"\($p[2])\""
+  elif $p[0] | IN("output", "module", "provider", "check") then "\($p[0]) \"\($p[1])\"" else "resource \"\($p[0])\" \"\($p[1])\"" end;
+# Input: that list. Evidence that a finding in the directory $d is the fix's: its text $t holds the whole address of something
+# the fix surely changed there, dotted or as a header, or its own block address $own is a block with no name that it changed and
+# that is the only one of $all, the report that lists every block of the judged tree.
+def evidence($t; $own; $d; $all): any(.[] | select(.sure and .d == $d) | .a; . as $a | if contains(".") | not
+  then $own == $a and ([$all.files[] | select((.path | dir_of) == $d) | .blocks[] | select(.address == $a)] | length) == 1
+  else ($t | contains($a | header)) or ($t | test("(?<![A-Za-z0-9_.-])" + ($a | gsub("(?<c>[^A-Za-z0-9_])"; "\\" + .c)) + "(?![A-Za-z0-9_-])")) end);
+# Input: that list. What only may tie the text $t to the fix, for the user to judge: the name of something it changed, with the
+# other words of its address the text holds; or null. A word of one letter alone is no name.
+def hint($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
+  | [.[] | . + {said: [.a | ascii_downcase | split(".") | select(.[-1] | IN($w[])) | reverse[] | select(IN($w[]))]} | select((.said | length) > 1 or (.said[0] | length) > 1)] | sort_by([-(.said | length), .d, .a]) | first
+  | if . == null then null else "its text says " + (.said | map("\"\(.)\"") | join(" and ")) + ", and the fix changed " + (if .a | contains(".") then (.d | in_dir) + .a else "a \(.a) block" end) end;
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
 # Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.
