@@ -202,6 +202,7 @@ printf '# module\n' > "$M/README.md"
 printf '%s\n' '# The name comes from the input.' 'resource "null_resource" "a" {' '  count = 1' '' '  triggers = {' '    x = "1"' '  }' '' \
   '  lifecycle {' '    create_before_destroy = true' '  }' '}' '' 'resource "null_resource" "b" {' '  triggers = {' '    y = "2"' '  }' '}' > "$M/extra.tf"
 printf '/*\nresource "null_resource" "h" {\n  count = 1\n}\n*/\nresource "null_resource" "i" {\n  count = 1\n}\n' > "$M/cold.tf"
+printf '# %s\n' 'variable "zone" {' '  default = null' '  validation {' '    condition     = var.zone != null' '    error_message = "Set it."' '  }' '}' > "$M/off.tf"
 printf '# Note.\r\nresource "null_resource" "c" {\r\n  count = 1\r\n}\r\n' > "$M/crlf.tf"
 printf '%s\n' '# Sets count to 1.' '' 'resource "null_resource" "d" {' '  count = 1' '}' '' 'resource "null_resource" "e" {' \
   '  a = "${ "}" }"' '  count = 1' '  b = "${ "{" }"' '}' '' '/* Sets count to 1. */' \
@@ -3005,12 +3006,8 @@ t_calls() { # an example that calls the module breaks by what it leaves out, so 
 \nvariable "zone" {\n  type    = string\n  default = null\n\n  validation {\n    condition     = var.zone != null\n    error_message = "Set it."\n  }\n}\n;variable
 \noutput "zone" {\n  value     = 1\n  sensitive = true\n}\n;output
 ROWS
-  # What a directory has more often than before, by kind: a word in another word, a line that moved within the directory and one of
-  # another kind are none.
-  mkdir -p "$TMP/st/a/m" "$TMP/st/b/m" "$TMP/st/b/n"; printf 'sensitive = true\n' > "$TMP/st/a/m/x.tf"; printf '  sensitive   = true\n  is_sensitive = 1\n' > "$TMP/st/b/m/y.tf"
-  printf 'ephemeral = true\n' > "$TMP/st/b/z.tf"; printf 'validation {\n' > "$TMP/st/b/n/v.tf"; sed -n "/^STRICT_PL='/,/exit 1'\$/p" "$FR" > "$TMP/st/pl.sh"
-  # shellcheck disable=SC1091
-  . "$TMP/st/pl.sh"; [ "$(printf 'm/x.tf\nm/y.tf\nz.tf\nn/v.tf\n' | perl -e "$STRICT_PL" "$TMP/st/a" "$TMP/st/b" | tr '\037\n' ' ;')" = "output ;var n;" ] || { echo "the lines a directory has"; return 1; }
+  # A declaration the fix takes out of a comment is an added one, though its lines were there before.
+  beside_run 's/^# //mg' "$e" off.tf && outcome "out of a comment" ask 'this example calls the module, and the fix changed variable "zone"' examples/complete/main.tf || return 1
   # A new description changes nothing for a caller, and neither does a comment of the example its text alone is judged by.
   beside_run "$ONX" "$e" && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a description"; cat "$TMP/compare.out"; return 1; }
   beside_run "$ONX" "$(jq -c '.[0].rule_id = "structure.comment-unsourced"' <<< "$e")" extra.tf "$R" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a comment rule"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
@@ -4117,9 +4114,9 @@ mutate "a longer name taken for the address" 's/ \+ "\(\?!\[A-Za-z0-9_-\]\)"\)\)
 mutate "a caller of a changed variable not asked about" 's/    if \[ -n "\$calls" \]; then/    if false; then/' t_calls
 mutate "a new variable no change for a caller" 's/ and \(\.declaration\.default \| IN\("null", "literal", "other"\)\)//' t_calls
 mutate "an engine that names no caller read as none" 's/ elif IN\(\$x \+ \$told\[\]\.dir\) then empty/ elif \$ex == null or IN(\$x + \$told[].dir) then empty/' t_calls
-mutate "an added variable with a validation breaking nobody" 's/; print "var\\x1f\$d\\n" if grep \{ \/\\bvalidation\\b\/ \} \@l//' t_calls
-mutate "an added sensitive output breaking nobody" 's/print "output\\x1f\$d\\n" if grep \{[^}]*\} \@l; //' t_calls
-mutate "a line moved within its directory taken for an added one" 's/, \[\$old, -1\]\)/)/' t_calls
+mutate "an added variable with a validation breaking nobody" 's/ \|\| printf \x27variable %s\\n\x27 "\$p"/ || :/' t_calls
+mutate "an added sensitive output breaking nobody" 's/ \|\| printf \x27output %s\\n\x27 "\$p"/ || :/' t_calls
+mutate "a declaration out of a comment taken for none" 's/(r=0; grep -aqw validation "\$f\/)new/! grep -aqw validation "\$f\/head\/\$p" || continue; $1new/' t_calls
 mutate "another fix in a caller taken for the same finding" 's/ and \(\$c == "" or \.suggested_fix == \$f\.suggested_fix\)//' t_calls
 mutate "a repeated finding counted twice" 's/  \| if \.k\[\$k\] then \. else/  | if false then . else/' t_prior
 mutate "a finding an earlier one stood for counted beside it" 's/\(\.\[\] \| \.\[\] \| select\(\.may\.said \| not\)\) as \$f/(.[] | .[]) as \$f/' t_prior

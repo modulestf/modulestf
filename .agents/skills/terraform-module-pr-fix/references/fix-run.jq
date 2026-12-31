@@ -548,10 +548,11 @@ def header: split(".") as $p | if $p[0] == "var" then "variable \"\($p[1])\"" el
 # Input: that report; $b as above. The variables and outputs by which the fix can break a caller, one for each directory: {d, what},
 # the declaration by its header. Those are the ones it dropped or changed, a description alone aside, and a variable it added
 # with no default. Any other added variable breaks nobody unless it holds a validation, and an added output unless it is
-# sensitive or ephemeral: $strict lists the directories where the fix may have added such a one, {k, d}.
-def faces($b; $strict): net as $n | [$strict[] | .k + " " + (.d | in_dir)] as $st | [($n.added[] | select(test("(\\A|:)output\\."))),
-    ($b.triggers[] | select(.declaration.added == true and (.declaration.default | IN("null", "literal", "other"))) | (.file | dir_of | in_dir) + .address)
-    | select((capture("\\A(?<d>[^:]*:)?(?<k>var|output)\\.") | .k + " " + (.d // "")) | IN($st[]) | not)] as $free
+# sensitive or ephemeral: $strict lists the files that may hold such a one, as "<kind> <path>".
+def faces($b; $strict): net as $n
+  | [.files[] | .path as $p | .blocks[] | select(.status == "added" and (.kind + " " + $p | IN($strict[]))) | ($p | dir_of | in_dir) + .address] as $hold
+  | ([($n.added[] | select(test("(\\A|:)output\\."))),
+    ($b.triggers[] | select(.declaration.added == true and (.declaration.default | IN("null", "literal", "other"))) | (.file | dir_of | in_dir) + .address)] - $hold) as $free
   | [(($n.added + $n.removed)[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>(?:var|output)\\.[^.]+)\\z") | {d: (.d // ""), a}),
     ($b.triggers[] | select((.address // "" | test("\\A(var|output)\\.[^.]+\\z")) and (.file | endswith(".tf"))) | {d: (.file | dir_of), a: .address})]
   | map(select(((.d | in_dir) + .a | IN($free[])) | not)) | group_by(.d) | map({d: .[0].d, what: (map(.a) | max | header)});
