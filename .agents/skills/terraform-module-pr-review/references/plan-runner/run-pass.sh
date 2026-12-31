@@ -201,9 +201,9 @@ cleanup() {
     fi
   done
   # The private directory goes away below. Leave a command for each failed removal.
-  docker volume rm "$volume" > /dev/null 2>&1 || printf 'docker volume rm %s\n' "$volume" >&2 || true
+  docker volume rm -f "$volume" > /dev/null 2>&1 || printf 'docker volume rm %s\n' "$volume" >&2 || true
   for mark in "$TMPRUN"/volume.*; do
-    [ ! -f "$mark" ] || docker volume rm "${mark##*/volume.}" > /dev/null 2>&1 ||
+    [ ! -f "$mark" ] || docker volume rm -f "${mark##*/volume.}" > /dev/null 2>&1 ||
       printf 'docker volume rm %s\n' "${mark##*/volume.}" >&2 || true
   done
   for k in ${slot_names[@]+"${slot_names[@]}"}; do docker network rm "$net_int-$k" > /dev/null 2>&1 || true; done

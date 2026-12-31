@@ -571,6 +571,8 @@ bash <this skill>/references/review-run.sh record --out <render output directory
 
 Every run ends by deleting the run directory, and the clone, the base worktree and the plugin cache with it. It is a stranger's code on the owner's disk and has no reason to outlive the run. The one thing kept is the schema pass's [mirror cache](schema-pass.md#mirror-cache), which holds only mirror assets that passed every check, never anything from the pull request.
 
+Before cleanup, check `$RUN/state/plan.err` for `docker volume rm` commands and retry those removals on the same Docker daemon.
+
 For a run made by `review-run.sh prepare`, run this command from the skill directory, wherever the runner ran, under the same authorization:
 
 ```

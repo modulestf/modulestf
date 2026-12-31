@@ -45,8 +45,8 @@ case "$2" in
     test ! -e "$TMPRUN"
     rg -Fq 'rm -f owned-init' "$calls"
     rg -Fq 'rm -f owned-plan' "$calls"
-    rg -Fq 'volume rm owned-volume' "$calls"
-    rg -Fq 'volume rm owned-saved' "$calls"
+    rg -Fq 'volume rm -f owned-volume' "$calls"
+    rg -Fq 'volume rm -f owned-saved' "$calls"
     rg -Fq 'network rm owned-int owned-ext' "$calls" ;;
   repeated)
     in_runner "$record/output.txt"

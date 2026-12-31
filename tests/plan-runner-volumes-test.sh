@@ -30,7 +30,9 @@ volume_op() {
 docker() {
   local ex="${!#}" arg phase= mounts= net= last= i
   case "$1 $2" in
-    "volume create"|"volume rm") volume_op "$2" "$3"; return ;;
+    # In a Bash 5.2 EXIT trap, a bare return can report the pre-trap
+    # status instead of the simulated Docker failure.
+    "volume create"|"volume rm") volume_op "$2" "$ex"; return "$?" ;;
     "rm -f")
       if [ -f "$trace.$3.pending" ]; then
         mv "$trace.$3.pending" "$trace.$3.taken"
@@ -58,7 +60,7 @@ docker() {
   if [ "$ex" = /saved ]; then
     mounts=${mounts# }
     volume_op chmod "${mounts%:/saved}"
-    return
+    return "$?"
   fi
   case "$*" in *" --index "*) ;; *) return 0 ;; esac
   phase="$(printf '%s\n' "$*" | tr -d "'" | sed -n 's/.* --phase \([a-z-]*\) --index .*/\1/p')"

@@ -3150,7 +3150,7 @@ EOF
   for q in $(cat "$d/pids" 2> /dev/null); do kill -0 "$q" 2> /dev/null && { left=1; kill "$q" 2> /dev/null; }; done
   [ "$(wc -l < "$d/pids")" -ge 6 ] && [ "$left" = 0 ] && grep -qx 'docker rm -f r-2' "$d/calls" && grep -qx 'docker rm -f r-3' "$d/calls" \
     && grep -qx 'docker network rm n-3' "$d/calls" &&
-    [ "$(grep -c '^docker volume rm s-[123]-plan$' "$d/calls")" = 3 ] && echo 0 || echo 1
+    [ "$(grep -c '^docker volume rm -f s-[123]-plan$' "$d/calls")" = 3 ] && echo 0 || echo 1
 }
 check "parallel plans: an interrupt removes every slot's jobs, containers, networks and volumes" "$(pjint "$RP")"
 sed '/^  : > "\$TMPRUN\/volume.\$name"/d' "$RP" > "$PJ/unregistered.sh"
