@@ -11,7 +11,9 @@ on:
       - .agents/skills/terraform-module-pr-review/references/ladder-templates/**
       - .agents/skills/terraform-module-pr-review/references/ladder-fixtures/**
       - .agents/skills/terraform-module-pr-review/references/mtf-facts-*
+      - .agents/skills/terraform-module-pr-review/references/verify-pass.sh
       - tests/ladder-pass-test.sh
+      - tests/verify-sandbox-test.sh
       - .github/workflows/ladder-live.yml
   push:
     paths:
@@ -19,7 +21,9 @@ on:
       - .agents/skills/terraform-module-pr-review/references/ladder-templates/**
       - .agents/skills/terraform-module-pr-review/references/ladder-fixtures/**
       - .agents/skills/terraform-module-pr-review/references/mtf-facts-*
+      - .agents/skills/terraform-module-pr-review/references/verify-pass.sh
       - tests/ladder-pass-test.sh
+      - tests/verify-sandbox-test.sh
       - .github/workflows/ladder-live.yml
 
 permissions:
@@ -67,3 +71,7 @@ jobs:
         env:
           LADDER_LIVE_REQUIRED: 1
         run: bash tests/ladder-pass-test.sh
+      - name: Verify pass in the real sandbox
+        env:
+          VERIFY_SANDBOX_REQUIRED: 1
+        run: bash tests/verify-sandbox-test.sh

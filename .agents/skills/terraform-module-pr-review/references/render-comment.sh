@@ -45,7 +45,9 @@
 #                 reasons and what is out of scope (verdict.md, Rule 4 per depth). Without the key
 #                 the body is the one this script rendered before the key existed.
 #   --assessment  section 1, the one part the model writes: printable ASCII, at most two short
-#                 paragraphs and 700 characters, no line that starts like a heading, a bold line, HTML or a list item
+#                 paragraphs and 700 characters (assessment_wrong of render-comment.jq). check-assessment
+#                 <file> runs that check alone. The body prints it, and the text of each finding,
+#                 with everything markdown would read escaped, code spans aside (prose there).
 #   --run-dir     the run directory, which the leak scan looks for and --out must lie outside
 #   --out         an existing directory holding none of the files written
 #   --event       the event the user confirmed when it is not the proposed one: section 6 and the
@@ -118,8 +120,7 @@
 #   Its section 5 line names the limit; it is still a rule 4 unknown. A version floor trigger may carry
 #   "constraint": "terraform", "<namespace>/<name>" or "provider" (behaviour-pass.md, The Run Object);
 #   without it Check A's reading clears nothing. One on a provider carries "floor_move", "raised" or
-#   "other", and only "raised" is cleared. The run file may carry "prefix", the module root prefix of
-#   host.json, any other refused: host-pass.sh accept --run reads it, since it has no host.json.
+#   "other", and only "raised" is cleared.
 #   A Terraform floor in an example may carry "example_floor", the example's directory, when that
 #   example planned at the head. The run file's coverage must name it too, in the optional "planned", the
 #   examples whose own plan succeeded (verdict.md, Terraform floors in examples): then it is no rule 4
@@ -150,6 +151,16 @@ sha_re='^[0-9a-f]{40}$'
 
 die() { echo "render-comment.sh: $1" >&2; exit 2; }
 stop() { echo "render-comment.sh: $1" >&2; exit 1; }
+
+# What is wrong with an assessment, empty when nothing is.
+assessment_wrong() { jq -L "$HERE" -r -R --slurp 'include "render-comment"; assessment_wrong // ""' "$1" 2> /dev/null; }
+# render-comment.sh check-assessment <file>: the same check alone, for a run whose host renders later.
+if [ "${1-}" = check-assessment ]; then
+  [ $# = 2 ] && [ -f "$2" ] && [ ! -L "$2" ] && [ "$(wc -c < "$2")" -le 4096 ] || die "check-assessment needs one regular file of at most 4096 bytes"
+  wrong="$(assessment_wrong "$2")" || die "the assessment cannot be read"
+  [ -z "$wrong" ] || { echo "assessment refused: $wrong. Write it again within the limits and check again"; exit 1; }
+  echo "assessment accepted"; exit 0
+fi
 
 head="" findings="" host="" checks="" run="" assessment="" rundir="" out="" standard=false links=false confirmed=""
 while [ $# -gt 0 ]; do
@@ -209,13 +220,11 @@ one "$run" render-comment valid_run || die "the run file does not fit its gramma
 RJ -e -n --slurpfile r "$run" --slurpfile h "$host" \
   'include "render-comment"; ($r[0] | has("depth") | not) or ($r[0].depth | depth_bound($h[0]))' > /dev/null 2>&1 \
   || die "the run file's depth is not bound to this head and host.json's merge base"
-RJ -e -n --slurpfile r "$run" --slurpfile h "$host" '($r[0] | has("prefix") | not) or $r[0].prefix == $h[0].prefix' \
-  > /dev/null 2>&1 || die "the run file's prefix is not host.json's"
 RJ -e -n --slurpfile f "$findings" --slurpfile r "$run" 'include "render-comment"; claims_consistent($f[0]; $r[0])' \
   > /dev/null 2>&1 || die "a claim.* finding with no refuted state in the behaviour object"
 one "$findings" render-comment band_ok || die "$(RJ -n -r 'include "render-comment"; tx("refuse-band")')"
-RJ -e -R --slurp 'include "render-comment"; valid_assessment' "$assessment" > /dev/null 2>&1 \
-  || die "the assessment is not printable ASCII text of at most two paragraphs and 700 characters, the STANDARD limit"
+wrong="$(assessment_wrong "$assessment")" || die "the assessment cannot be read"
+[ -z "$wrong" ] || die "the assessment is refused: $wrong. Write it again within the limits and render again"
 
 # The Checks signal: the checks file when host-pass.sh accepts it, else unknown (host-pass.md).
 # jobless_only: every read complete, the job-less list under host-pass.sh's cap of 10 (a list at
@@ -258,7 +267,7 @@ RJ -n --slurpfile f "$findings" --slurpfile h "$host" --slurpfile r "$run" --raw
   --argjson c "$cj" --argjson lits "$lits" --argjson std "$standard" --arg link_base "$link_base" --argjson reg "$registry" \
   --arg confirmed "$confirmed" '
   include "render-comment";
-  ($a | sub("\n+$"; "")) as $text
+  ($a | assessment_text) as $text
   | render({findings: $f[0], host: $h[0], checks: $c, run: $r[0], assessment: $text, standard: $std, registry: $reg,
             confirmed: (if $confirmed == "" then null else $confirmed end)}) as $o
   | (if $r[0].plan_ran then

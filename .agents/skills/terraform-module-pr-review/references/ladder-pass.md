@@ -17,6 +17,8 @@ Every command but `tree` also takes `--owner-pid <pid>`: the long-lived process 
 
 Acquisition is optional for L1, which uses only Terraform's built-in provider, so a review without a schema still runs L1; the classifier then fails closed on Optional and Computed attributes. L3 needs an acquisition in the same run directory and its schema passed as `--schema`; without either, every L3 run is `unverifiable`. `--coverage` passes the example coverage object of the plan pass into the record; without it the record says class `none`.
 
+`validate` is for the verify pass ([verify-pass.md](verify-pass.md#sandbox)): `terraform validate` of one example in the provider profile below, with the run's plugin cache as its provider tree, plus reads of the example's tree and data directory and, on macOS, the metadata of the directories above them. Its files lie in a new `<run-dir>/verify/sandbox.XXXXXX` per call, apart from this pass's, and it takes no lease.
+
 ## Run layout
 
 Everything lives in `<run-dir>/ladder`, mode 0700, outside the clone.
@@ -53,7 +55,7 @@ The canary runs in the same profile and environment, before any other command. E
 | link-local | TCP `169.254.169.254:80` | `EPERM` | same |
 | loopback | TCP `127.0.0.1:9`, `[::1]:9` | `EPERM` | same, or `ECONNREFUSED` from the namespace's own loopback |
 | dns | TCP and UDP 53 to every name server in `/etc/resolv.conf` and `1.1.1.1`; on macOS also the `mDNSResponder` socket | `EPERM` | as ipv4; `ECONNREFUSED` only for a loopback name server |
-| read, write, exec | A sentinel in `ladder/` outside scratch; the home directory on macOS, a file in it on Linux | `EPERM`, `EACCES` | also `ENOENT`, `EROFS` |
+| read, write, exec | A sentinel in `ladder/` outside scratch; the home directory of the user id, whatever `HOME` says, on macOS, a file in it on Linux | `EPERM`, `EACCES` | also `ENOENT`, `EROFS` |
 
 In the provider profile the canary runs again, in that profile and environment, before any command that uses it: a unix socket bound and connected in the plugin directory must work, and a connection through a link there to a host socket (`mDNSResponder` on macOS, the system bus on Linux) must be refused (class unix); a write through a link there, a new file in `providers/` and a `chmod` of its sentinel, which succeeds outside the sandbox, must be refused (class write); on macOS also a unix socket bound in scratch (class unix) and exec of a script written in the plugin directory, one written in scratch and `/bin/sh` (class exec). bwrap has no exec allowlist, as at L1, so Linux has no exec checks; its pid and network namespaces bound what an exec could do.
 

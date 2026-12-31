@@ -886,13 +886,17 @@ cmd_verify() {
   local vp=(bash "$HERE/verify-pass.sh")
   if [ "$outside" = true ]; then
     [ -f "$RUN/verify.json" ] || fail "verify --outside needs a verify run first"
-    local dirs=() d
-    while IFS= read -r d; do plain_ok "$d" && dirs+=(--dir "$d"); done < <(
-      jq -r '.dirs[] | select(.head.record == "not-run-environment") | .dir' "$RUN/verify.json")
-    [ "${#dirs[@]}" -gt 0 ] || { echo "verify: nothing ended not run: environment"; return 0; }
+    # An example refused after a proven sandbox stays out: this host proves one, so the cause lies in the run
+    local dirs=() d refused=0
+    while IFS= read -r d; do
+      plain_ok "$d" || continue
+      if grep -qxF "refused $d" "$RUN/verify-sandbox.txt" 2> /dev/null; then refused=$((refused + 1)); else dirs+=(--dir "$d"); fi
+    done < <(jq -r '.dirs[] | select(.head.record == "not-run-environment") | .dir' "$RUN/verify.json")
+    [ "$refused" = 0 ] || echo "verify: $refused not run outside the sandbox, which this run proved before: review again"
+    [ "${#dirs[@]}" -gt 0 ] || { [ "$refused" != 0 ] || echo "verify: nothing ended not run: environment"; return 0; }
     rm -f "$RUN/verify-outside.json" "$RUN/verify-merged.json"
     "${vp[@]}" run "$RUN" --files "$RUN/host/files.json" --base "$MB" --out "$RUN/verify-outside.json" \
-      --prefix "$PREFIX" "${dirs[@]}" > "$RUN/state/verify-outside.out" 2>&1 || fail "verify-pass.sh run outside failed"
+      --prefix "$PREFIX" --unconfined "${dirs[@]}" > "$RUN/state/verify-outside.out" 2>&1 || fail "verify-pass.sh run outside failed"
     "${vp[@]}" merge "$RUN" --results "$RUN/verify.json" --outside "$RUN/verify-outside.json" \
       --out "$RUN/verify-merged.json" > /dev/null 2>&1 && mv "$RUN/verify-merged.json" "$RUN/verify.json" ||
       fail "verify-pass.sh merge failed"
@@ -1849,7 +1853,7 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
   # keeps them under one argument's limit (128 KiB on Linux), so they reach jq on a descriptor,
   # each held to exactly one JSON value as --argjson held it.
   jq -n --argjson triage "$triage" --argjson counts "$1" --slurpfile beh <(printf '%s' "$beh") --slurpfile ver <(printf '%s' "$ver") \
-    --slurpfile cov <(printf '%s' "$cov") --slurpfile skip <(printf '%s' "$skip") --argjson depth "$dj" --argjson tests "$tj" --arg mode "$mode" --arg prefix "$PREFIX" --argjson prof "$prof" \
+    --slurpfile cov <(printf '%s' "$cov") --slurpfile skip <(printf '%s' "$skip") --argjson depth "$dj" --argjson tests "$tj" --arg mode "$mode" --argjson prof "$prof" \
     --argjson floors "$fl" --argjson nonhcl "$nh" --slurpfile skipped <(printf '%s' "$sk") \
     --slurpfile earlier <(printf '%s' "$ear") --argjson od "$od" \
     --argjson planned "$( [ -f "$RUN/state/plan" ] && echo true || echo false)" \
@@ -1874,7 +1878,6 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
          skipped: (map(select(.reason == \"skipped-version-bump\")) | length),
          validated: (map(select(.reason == \"verified\" and .head.validate == 0)) | length)})} else {} end)
     + (if \$mode != \"\" then {plan_mode: \$mode} else {} end)
-    + (if \$prefix != \"\" then {prefix: \$prefix} else {} end)
     + (if \$depth != null then {depth: \$depth} else {} end)
     + (if \$tests != null then {tests: \$tests} else {} end)
     + (if \$floors != null then {floors: \$floors} else {} end)

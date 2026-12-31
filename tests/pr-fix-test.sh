@@ -153,6 +153,7 @@ EOF
 chmod +x "$BIN/git" "$BIN/terraform" "$BIN/gh"
 unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
 bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$BIN/terraform" "$BIN/terraform" || exit 1
+bash "$(dirname "$0")/sandbox-stub/make.sh" "$BIN" # verify-pass.sh validates in it
 # mtf-facts: the real one answers the version, changes and behaviour commands fix-run.sh reads; affected
 # fails, so verify-pass.sh selects every example. The rest of PATH stays whole.
 printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; esac\nexit 1\n' "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"

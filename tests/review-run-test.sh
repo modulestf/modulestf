@@ -105,6 +105,11 @@ exit "${PLAN_STUB_RC:-1}"
 EOF
 cat > "$SK/ladder-pass.sh" <<'EOF'
 #!/bin/bash
+# validate, for verify-pass.sh: the terraform stub, confined by nothing
+if [ "$1" = validate ]; then
+  while [ $# -gt 0 ]; do case "$1" in --example) x=$2 ;; --terraform) t=$2 ;; --proof) p=$2 ;; --out) o=$2 ;; esac; shift; done
+  echo proven >> "$p"; cd "$x" && "$t" validate > "$o" 2>&1; exit $?
+fi
 echo "ladder $*" >> "${STUB_LOG:?}"
 # BASE_SWAP=1: the merge base worktree's modules/ becomes a link to a copy, before classify reads it.
 [ "$1" != acquire ] || [ -z "${BASE_SWAP-}" ] || { mv "$2/base/modules" "$2/base/real-modules" && ln -s real-modules "$2/base/modules"; }
@@ -191,7 +196,7 @@ case "$1" in
       touch "$EV_MARK.waited"; i=0; while [ ! -e "$EV_MARK" ] && [ "$i" -lt 5 ]; do sleep 0.1; i=$((i + 1)); done
       [ ! -e "$EV_MARK" ] || touch "$EV_MARK.seen"
     fi
-    [ ! -f validate.fail ] || { echo "Error: stub failure"; exit 1; } ;;
+    [ ! -f validate.fail ] || { printf 'Error: stub failure\n\n  on main.tf line 1:\n'; exit 1; } ;;
 esac
 EOF
 unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
@@ -939,21 +944,6 @@ SCHEMA_STUB=deeppartial with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-nofl"
 check "render: no versions.json gives the run file no floors" "$(q "$RUN/render/run-file.json" 'has("floors") | not')"
 run_rr cleanup "$RUN" > /dev/null
-# The run file names the module root prefix, which host-pass.sh accept --run has no other source for.
-rf_prefix() { # review-run.sh copy, prefix -> the prefix key of the run file it builds, "none" without one
-  local d="$TMP/rfp"; rm -rf "$d"; mkdir -p "$d"; echo '{"dirs": []}' > "$d/selection.json"; echo '[]' > "$d/skipped.json"
-  ( export RUN="$d" PREFIX="$2" TRIAGE=false; bash -c "$(awk '/^build_run_file\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1")
-    plan_mode() { :; }; floors_of() { return 1; }; needs_tests() { return 1; }; GAPS_JQ='[]'; build_run_file null" ) 2> /dev/null | jq -r '.prefix // "none"'
-}
-t_rf_prefix() { [ "$(rf_prefix "$1" modules/x)" = modules/x ] && [ "$(rf_prefix "$1" "")" = none ]; }
-t_rf_prefix "$RR"; check "render: the run file names the module root prefix, and none at the repository root" $?
-prefix_mutant="$TMP/mutate-run-prefix"; mkdir -p "$prefix_mutant"
-cp "$RR" "$prefix_mutant/"
-if mutation_control "the run file prefix dropped" t_rf_prefix "$RR"; then
-  mutate_files "the run file prefix dropped" 's/ \+ \(if \\\$prefix != \\"\\" then \{prefix: \\\$prefix\} else \{\} end\)$//m' "$SK" "$prefix_mutant" review-run.sh &&
-    ! t_rf_prefix "$prefix_mutant/review-run.sh"
-  check "self-check: the run file prefix dropped is caught" $?
-fi
 # The run file names the examples whose own plan succeeded, so a covered example whose plan failed as it
 # did at the base is not among them (verdict.md, Terraform floors in examples).
 rf_planned() { # review-run.sh copy -> the planned key of the run file it builds from a coverage of every kind
@@ -1807,6 +1797,21 @@ th_mut no-author-id 's/\$meta\[0\]\.user\.id; \$head\)/0; \$head)/'
 cp "$TMP/threads.keep2" "$GHD/threads"; cp "$TMP/reviews.keep2" "$GHD/reviews"
 
 # --- 5. usage and run directory refusals --------------------------------------------------------------
+# verify --outside, cmd_verify taken from the script with verify-pass.sh stubbed: an example refused after a
+# proven sandbox never reaches the run outside it, and with no other one there is none.
+mkdir -p "$TMP/vo/here" "$TMP/vo/run/state"; printf '#!/bin/bash\necho "$*" >> "%s"\n[ "$1" != merge ] || cp "%s" "${@: -1}"\n' "$TMP/vo/log" "$TMP/vo/run/verify.json" > "$TMP/vo/here/verify-pass.sh"
+jq -n '{dirs: [("a", "b", "c") | {dir: "examples/\(.)", reason: "verified", head: {record: (if . == "c" then "code-result" else "not-run-environment" end), validate: 0}, base: null}]}' > "$TMP/vo/run/verify.json"
+vo() { # script, the refused examples: the arguments of the run, and what the user reads in vo.out
+  : > "$TMP/vo/log"; { echo proven; for x in $2; do echo "refused examples/$x"; done; } > "$TMP/vo/run/verify-sandbox.txt"
+  sed -n '/^cmd_verify()/,/^}/p' "$1" > "$TMP/vo/fn.sh"
+  HERE="$TMP/vo/here" RUN="$TMP/vo/run" MB=x PREFIX='' bash -c 'need_full() { :; }; note() { :; }; depth() { echo deep; }; escalate() { :; }; plain_ok() { :; }; fail() { echo "fail $1"; exit 1; }
+    . "$1"; cmd_verify --outside' _ "$TMP/vo/fn.sh" > "$TMP/vo/out" 2>&1
+}
+voleft() { vo "$1" b && grep -- '--unconfined --dir examples/a$' "$TMP/vo/log" > /dev/null && ! grep examples/b "$TMP/vo/log" > /dev/null && grep '^verify: 1 not run outside the sandbox, which this run proved before: review again$' "$TMP/vo/out" > /dev/null &&
+  vo "$1" "a b" && [ ! -s "$TMP/vo/log" ] && [ "$(cat "$TMP/vo/out")" = "verify: 2 not run outside the sandbox, which this run proved before: review again" ]; }
+voleft "$RR"; check "verify --outside leaves out what the run refused after a proven sandbox" $?
+sed 's/if grep -qxF "refused $d" [^;]*; then/if false; then/' "$RR" > "$TMP/vo/mut.sh"
+check "the mutation that runs a refused example outside is caught" "$(! cmp -s "$RR" "$TMP/vo/mut.sh" && ! voleft "$TMP/vo/mut.sh"; echo $?)"
 check "usage: a run directory outside the pattern is refused" "$(run_rr verify /tmp > /dev/null 2>&1; [ $? = 2 ]; echo $?)"
 check "usage: a repository with a shell word is refused" "$(run_rr prepare --repo 'a/$(touch x)' --pr 1 > /dev/null 2>&1; [ $? = 2 ]; echo $?)"
 check "usage: a profile name that starts like an option is refused" \
@@ -3057,6 +3062,7 @@ mkrepo widget; ghfiles open false APPROVED
 # for a harness sandbox, with several of its sentences shortened to keep SKILL.md under 16384 bytes. The
 # warning at the top of SKILL.md is a block quote, so no sentence here.
 # Updated for Rule 5 naming the environment variables passed in place of the ones removed.
+# Updated for Rule 5 saying that validate runs in a sandbox proven first, or not at all.
 sentences() {
   cat "$@" | awk '/^```/{f=!f; next} f{next} /^#/{next} /^\|/{next} /^>/{next} {print}' |
     perl -pe 's/\]\([^)]*\)/]/g; s/^\s*-\s+//; s/\*\*//g; s/\. (?=[A-Z`\[*(])/.\n/g' |
@@ -3065,7 +3071,7 @@ sentences() {
 sentences "$SKILL/SKILL.md" "$SKILL/references/workflow.md" "$SKILL/references/inputs.md" > "$TMP/sentences"
 [ -z "${REVIEW_RUN_SENTENCES:-}" ] || cp "$TMP/sentences" "$REVIEW_RUN_SENTENCES"
 got="$(git hash-object "$TMP/sentences" | cut -c1-12)"
-want=bfaa6185811b
+want=99217a171bf0
 check "SKILL.md is at most 16384 bytes, the run guide review-run.md at most 10240" \
   "$([ "$(wc -c < "$SKILL/SKILL.md")" -le 16384 ] && [ "$(wc -c < "$SKILL/references/review-run.md")" -le 10240 ]; echo $?)"
 check "the workflow move keeps the sentence multiset ($got)" "$([ "$got" = "$want" ]; echo $?)"
