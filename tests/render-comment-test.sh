@@ -1818,7 +1818,7 @@ t_bstate() { render "$G" "" "" "$BAD_TRIGGER_STATE"; [ "$ST" = 2 ]; }
 mutate "behaviour gaps not counted" 's/ \+ \(\$b \| behaviour_gaps\)\),\n     unplanned:/),\n     unplanned:/' t_bgaps
 mutate "unverified triggers not counted" 's/select\(\.state == "unverifiable"\)\] \| length\)/select(false)] | length)/' t_bgaps
 mutate "review.verification-incomplete not an unknown" 's/, "review\.verification-incomplete"\];/];/' t_bvi
-mutate "the evidence line dropped" 's/\+ evidence_lines\(\$b\)//' t_bev
+mutate "the evidence line dropped" 's/\+ evidence_lines\(\$b; \$p\)//' t_bev
 mutate "the evidence line kept when every trigger and claim passed" 's/or \(\$b\.capped == 0 and all/or (false and all/' t_bev_none
 mutate "any trigger state accepted" 's/\(\.state \| IN\("inert", "verified", "covered", "refuted", "unverifiable"\)\)/true/' t_bstate
 # A run file without the behaviour key: outside a triage run the host did not run the step, an
