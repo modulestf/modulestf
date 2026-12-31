@@ -569,8 +569,13 @@ cmd_prepare() {
     [ "$base_tree" = false ] || bash "$HERE/plan-pass.sh" g0 "$RUN" base > "$RUN/state/g0-base.out" 2>&1
     if limit 30 docker info > /dev/null 2>&1; then
       if aws --version 2>&1 | grep -q '^aws-cli/2\.'; then
-        mode=runner; note runner "plan pass runner: available"
-        cp -PR "$RUN/clone" "$RUN/runner-clone" || { mode=laptop; note runner "plan pass runner: not available (snapshot failed)"; }
+        if cp -PR "$RUN/clone" "$RUN/runner-clone" 2> "$RUN/state/snapshot.err"; then
+          rm -f "$RUN/state/snapshot.err"
+          mode=runner; note runner "plan pass runner: available"
+        else
+          [ ! -e "$RUN/runner-clone" ] || { find "$RUN/runner-clone" -type d -exec chmod u+w {} + 2> /dev/null; rm -rf "$RUN/runner-clone"; }
+          mode=snapshot-failed; note runner "plan pass runner: snapshot failed"
+        fi
       else mode=laptop; note runner "plan pass runner: not available (aws --version is not AWS CLI version 2)"; fi
     else mode=laptop; note runner "plan pass runner: not available (docker info failed)"; fi
   fi
@@ -725,6 +730,7 @@ summary_lines() {
     "depth: \(.depth)" + (if .reasons != [] then " (" + (.reasons[:6] | join(", ")) + ")" else "" end),
     "out of scope: checks \(.checks_out_of_scope | join(",") | if . == "" then "none" else . end), examples \(.examples_out_of_scope | length)",
     "behaviour: \(.behaviour), plan: \(.plan)",
+    (if .plan == "snapshot-failed" then "plan: runner snapshot failed (state/snapshot.err); check free disk space and start a new run" else empty end),
     (if .counts.skipped_files > 0 then "review budget: \(.counts.skipped_files) of \(.counts.files) files over the budget, not reviewed (skipped.json)" else empty end),
     (if .new_module then "base: no file under the module root, reviewed as a new module" else empty end),
     (if .state.locked then "locked: yes (\(.state.lock_reason // "none")), posting needs an unlock first" else empty end),
@@ -886,6 +892,7 @@ cmd_plan() {
   # Not run for an environment reason: no pass, and every example not planned says why, whether or
   # not a profile was named; the render reads it as a rule 4 unknown.
   if [ -n "$NOT_RUN" ]; then missed="plan pass not run: $NOT_RUN"; note plan-not-run "$NOT_RUN"
+  elif [ "$mode" = snapshot-failed ]; then missed="plan pass did not run: failed"
   elif [ -n "$profile" ] && [ "$(depth)" != light ]; then
     while IFS= read -r d; do plain_ok "$d" && dirs+=("$d"); done < <(plan_dirs)
     # The directories of the changes a plan diff can clear (plan-pass.md, Plan diff), from the
@@ -900,7 +907,7 @@ cmd_plan() {
         --tmp "$RUN" --profile "$profile" --role-arn "$role" ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} "${dirs[@]}" \
         > "$RUN/state/plan.out" 2> "$RUN/state/plan.err" || rc=$?
       [ -f "$RUN/plan-record/plan-pass.txt" ] && src=(--plan "$RUN/plan-record/plan-pass.txt" --addresses "$RUN/plan-record")
-    elif [ "${#dirs[@]}" -gt 0 ]; then
+    elif [ "${#dirs[@]}" -gt 0 ] && [ "$mode" = laptop ]; then
       bash "$HERE/plan-pass.sh" plan "$RUN" "$profile" --role-arn "$role" --mode laptop --head "$HEAD_SHA" ${base[@]+"${base[@]}"} ${pdd[@]+"${pdd[@]}"} \
         "${dirs[@]}" > "$RUN/plan-out.txt" 2> "$RUN/state/plan.err" || rc=$?
       # A record is usable when the pass printed its mode line or a plan line for an example.
@@ -922,7 +929,9 @@ cmd_plan() {
   if [ -n "$missed" ]; then
     jq --arg r "$missed" '.unplanned |= map(if .reason == "no AWS profile named" then .reason = $r else . end)' \
       "$RUN/coverage.json" > "$RUN/coverage.tmp" && mv "$RUN/coverage.tmp" "$RUN/coverage.json" || fail "the coverage could not be rewritten"
-    echo "plan: $missed"
+    if [ "$mode" = snapshot-failed ] && [ -z "$NOT_RUN" ] && [ "$(depth)" != light ]; then
+      echo "plan: runner snapshot failed (state/snapshot.err); check free disk space and start a new run"
+    else echo "plan: $missed"; fi
   elif [ -f "$RUN/state/plan" ]; then echo "plan: $(grep -m1 '^plan summary:' "$(plan_record)" 2> /dev/null || echo 'no summary line')"
   elif [ -z "$profile" ]; then echo "plan: not run (no AWS profile named)"
   elif ! jq -e '.selection | type == "object"' "$RUN/selection.json" > /dev/null 2>&1; then echo "plan: not run (example selection failed)"
