@@ -281,6 +281,8 @@ def current($f; $id): ($id | root($f.links)) as $g | [.[] | select((.id | root($
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
+# Input: the findings of each review. Each value of g that one review has more than once.
+def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
 # Input: a review's findings to edit for, as finding gives them; $f the output of in_force, $reviews every finding of every
 # review up to this one, itself included, those that are not to edit for among them, $round its round. The carry records to
 # add: a finding is an answered one come again with the same rule, file and named block, whatever its words and severity;
@@ -288,9 +290,8 @@ def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) "
 # when a review holds those words there twice. One answer for one finding: when two of the whole review could take it, none
 # does, also when a round may edit for one of them alone. Which ones are to edit for is asked last, of the records to write.
 def carries($f; $reviews; $round):
-  def twice(g): [$reviews[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
   def worded: . as $i | .fingerprint | block_of // empty | [., $i.text];
-  twice(.fingerprint | block_of // empty) as $two | twice(worded) as $same
+  ($reviews | twice(.fingerprint | block_of // empty)) as $two | ($reviews | twice(worded)) as $same
   | [.[].id] as $edit
   | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
      # Other words go on by the first half of this "or" alone; the second half is the same words.
@@ -353,6 +354,34 @@ def take($f; $id; $addresses; $gone; $also): . as $now | (current($f; $id) | fir
       others: [$near[] | select(.finding | IN($a[]) | not) | . as $o | {item, choice: words, settled: ($now | settled($f; $o))}]} + (if $i.id == $id then {} else {was: $id} end) end;
 # Input: {basis, rounds, choice, remove, keep, keep_inputs}, the user's answer; $t what take gave. The records, one for each finding.
 def decision($t): . as $c | [$t.entries[] | {kind: "decision"} + . + $c];
+# Input: the output of in_force. The answers on a finding that keep the pull request as it is, for owner-decisions.jq: the
+# decision stands, and a counted round rejected the finding on it or closed it while the user keeps an address; and those
+# no round carried out, with round null.
+# Two findings of the rule on its block in one review, $reviews as in carries: nobody can say which one a later review means.
+def owner_candidates($reviews): ($reviews | twice(.fingerprint | block_of // empty)) as $two |
+  [.decisions[] | select(.fingerprint != null) | (.last.fingerprint | fromjson) as $p | (.state == "done") as $did
+   | select(.state == "open" or ($did and .remove == [] and ((.row.decision | IN("reject", "out-of-scope")) or .keep != [])))
+   | {item: .last.id, rule_id: $p[0], file: $p[1], address: $p[2], severity: $p[3], choice, keep, remove, round: (if $did then .row.round else null end), two: (.fingerprint | block_of | IN($two[]))}];
+# Input {rules, answers}: the rules the review may match, and owner_candidates, each with fits, whether the review's own
+# checks take it. Output {take, left}: the answers for the file, within its caps of 20 and of 65536 bytes, of which the pin
+# and the keys take a part; and the others, each with why the review cannot take it.
+def owner_split: .rules as $rules | .answers as $all
+  | reduce ($all[] | . as $d | .why = (
+      if .round == null then "no round carried the answer out"
+      elif .rule_id | IN($rules[]) | not then "the review takes no decision on this rule"
+      elif .severity == "CRITICAL" then "a CRITICAL finding is always asked again"
+      elif .address == "" then "the finding names no block"
+      elif [$all[] | select(.rule_id == $d.rule_id and .file == $d.file and .address == $d.address)] | length > 1 then "two answers stand on this block"
+      elif .two then "a review had two findings of the rule on this block"
+      elif .fits | not then "it does not fit the file's form"
+      else null end)) as $d ({take: [], left: [], n: 0};
+      ($d | tojson | utf8bytelength) as $b
+      | if $d.why then .left += [$d]
+        elif (.take | length) >= 20 or .n + $b > 60000 then .left += [$d | .why = "the file is full"]
+        else .take += [$d] | .n += $b end)
+  | {take, left};
+# Input: owner_split's output; $pin the pin of the pushed head, $user the token user's id. The stage file.
+def owner_file($pin; $user): {kind: "owner-decisions", schema: 1, pin: $pin, user_id: $user, decisions: [.take[] | del(.item, .fits, .why, .two)]};
 # An item in one line, its text whole.
 def place: "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end);
 def at: "\(place): \(.text | split("\n") | join(" ") | shown)";

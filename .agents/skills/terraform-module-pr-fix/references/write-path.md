@@ -453,6 +453,17 @@ Part of `gate` and `push`, after the content gate:
 
 An unattributed finding never stops the loop and never blocks the push. A finding [already in the pull request](#already-in-the-pull-request) joins the open set, so row 4 counts a round that closes an item as progress even when such a finding joins, and it never blocks the push.
 
+## Owner Decisions File
+
+After a push whose remote ref is the confirmed SHA, `push`, and `checks` again, write `$OUT/owner-decisions.json` from the [log of the answers](#which-decision-is-in-force), so a review of the pushed head does not ask in public for what the user decided. The format and the reader are pr-review's ([stage-contract.md](../../terraform-module-pr-review/references/stage-contract.md#owner-decisions)); what a decision does there, and that it never approves anything, is in its [verdict.md](../../terraform-module-pr-review/references/verdict.md#owner-decisions). No other command writes the file, and with no push there is none.
+
+- **What goes in.** An answer that stands, on a finding, that keeps the pull request as it is: a counted round rejected the finding on it, or closed it while the answer keeps an address and lets none go. One entry is one answer on one finding, under that finding's own rule, file and block. An answer on a comment, one that led to a change and a replaced one are left out.
+- **For whom.** The pin is that of the run's pull request with the pushed SHA as its head, and the user id is the token user's. The reader refuses the file for any other pull request, head or user.
+- **Where.** In the output directory, which `cleanup` keeps, readable by the user alone (mode 600). It holds the user's own words. They reach a comment only when the user asks for it in the review run that posts it (`render --owner-wording`).
+- **What stays out.** `checks` lists under `the next review may ask again:` each answer the reader would not take, with the reason: no round carried the answer out, the review takes no decision on this rule (it takes some `scope.*` rules and no other), a CRITICAL finding, no block named, two answers on one block, a review with two findings of the rule on it, or past the caps of the file. The rules, the form and the caps are read from the reader's own functions, so a rule added there needs no change here.
+
+A file that cannot be built or that fails the reader's check is not written, and the line says so. The push stands.
+
 ## Checks
 
 `checks` reads `commits/<sha>/check-runs` and `commits/<sha>/statuses` at the pushed SHA, every page. The latest check run per name and the latest status per context, by highest id, count.

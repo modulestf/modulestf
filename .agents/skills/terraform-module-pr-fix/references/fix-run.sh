@@ -543,14 +543,17 @@ in_force() { # [gone]: what the log of the answers says now, the one output ever
     {records: $d[0], reviewed: $v, said: $s[0], refused: $n[0], gone: $g[0]} | in_force' > "$RUN/in-force.json" || return 1
   return "$rc"
 }
-carry() { # round just reviewed: adds a carry record for each finding of its review that takes an answer over
+every_review() { # [up to round]: every finding of every review that counts, one array each, those nobody can edit for here included
   local k
+  for k in 0 $(counted_rounds "${1-}"); do
+    if [ "$k" = 0 ]; then findings_at 0; else jq '.attributable + .unattributed' "$RUN/rounds/$k/review.json"; fi | J -c 'include "fix-run"; map(finding)'
+  done | jq -s -c .
+}
+carry() { # round just reviewed: adds a carry record for each finding of its review that takes an answer over
   [ -f "$RUN/decisions.json" ] || return 0
   in_force || return 1
-  # Every finding of every review speaks for what a block held, one nobody can edit for here included; only one to edit for takes an answer over.
-  for k in 0 $(counted_rounds "$1"); do
-    if [ "$k" = 0 ]; then findings_at 0; else jq '.attributable + .unattributed' "$RUN/rounds/$k/review.json"; fi | J -c 'include "fix-run"; map(finding)'
-  done | jq -s -c . > "$RUN/ledger/reviews" && findings_at "$1" | J 'include "fix-run"; map(finding)' > "$RUN/ledger/now" || return 1
+  # Every finding speaks for what a block held; only one to edit for takes an answer over.
+  every_review "$1" > "$RUN/ledger/reviews" && findings_at "$1" | J 'include "fix-run"; map(finding)' > "$RUN/ledger/now" || return 1
   decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --slurpfile n "$RUN/ledger/now" --argjson k "$1" 'include "fix-run"; . + ($n[0] | carries($f[0]; $r[0]; $k))' > "$RUN/dc.tmp" &&
     mv -- "$RUN/dc.tmp" "$RUN/decisions.json"
 }
@@ -2079,11 +2082,43 @@ cmd_push() {
   jq -n --arg sha "$sha" --arg ref "$ref" --argjson ok "$([ "$remote" = "$sha" ] && echo true || echo false)" \
     '{sha: $sha, ref: $ref, remote_ok: $ok}' > "$RUN/pushed.json"
   echo "pushed: $sha to $url $ref"
-  [ "$remote" = "$sha" ] && echo "remote ref: $sha" || echo "remote ref: does not equal the pushed SHA; stop and report"
+  if [ "$remote" = "$sha" ]; then echo "remote ref: $sha"; owner_decisions "$sha" | sed -n 1p
+  else echo "remote ref: does not equal the pushed SHA; stop and report"; fi
   echo "checks: pending right after a push, the run is not finished yet; next: checks $RUN"
   [ ! -s "$RUN/generate/commit.txt" ] || echo "next: a terraform-module-pr-review run at $sha, the new head"
 }
 
+# What the user decided, for a review of the pushed head (write-path.md, Owner Decisions File): writes
+# $OUT/owner-decisions.json, which outlives the run, and says what a later review takes and what it may ask again. It
+# never fails a push that has landed.
+owner_decisions() { # pushed SHA
+  local f="${OUT:?}/owner-decisions.json" t="" n no="owner decisions: not written, so the next review may ask again for what you decided"
+  [ -f "$RUN/decisions.json" ] || return 0
+  rm -f -- "$f"
+  in_force gone && every_review > "$RUN/ledger/reviews" && J --slurpfile r "$RUN/ledger/reviews" 'include "fix-run"; owner_candidates($r[0])' "$RUN/in-force.json" > "$RUN/owner-c.json" &&
+    # The rules and the checks are the reader's own, called here and not in fix-run.jq: jq 1.8 cannot compile a library
+    # that calls them.
+    J 'include "stage-contract"; include "render-comment"; {rules: (decidable | keys), answers: map(.fits = ((del(.item, .two) | owner_decision_ok)
+      and ([{rule_id, file, address, choice: null}] | valid_owner_decisions)))}' "$RUN/owner-c.json" > "$RUN/owner-r.json" &&
+    J 'include "fix-run"; owner_split' "$RUN/owner-r.json" > "$RUN/owner.json" || { echo "$no"; return 0; }
+  n="$(jq '.take | length' "$RUN/owner.json")"
+  if [ "$n" != 0 ]; then
+    # mktemp makes the file for this user alone; it takes its name only when the review's own check passes.
+    t="$(mktemp "$OUT/owner-decisions.XXXXXX")" &&
+      J --slurpfile s "$RUN/state.json" --argjson p "$(J 'include "fix-run"; state_pin' "$RUN/state.json")" --arg h "$1" \
+        'include "fix-run"; owner_file($p | .head_sha = $h; $s[0].token.id)' "$RUN/owner.json" > "$t" &&
+      J -e 'include "stage-contract"; owner_decisions_ok' "$t" > /dev/null && [ "$(wc -c < "$t")" -le 65536 ] &&
+      mv -f -- "$t" "$f" || { [ -z "$t" ] || rm -f -- "$t"; echo "$no"; return 0; }
+  fi
+  J -r --arg f "$f" --arg h "$1" --arg t "$(jq -r '"\(.repo)#\(.number)"' "$RUN/state.json")" 'include "fix-run";
+    def where: "\(.item | shown) \(.rule_id) \(.file | shown)" + (if .address == "" then "" else " \(.address | shown)" end);
+    def most($k): .[0:$k][], (select(length > $k) | "  and \(length - $k) more");
+    ([.take[] | "  \(where)"] | select(length > 0) | "owner decisions: \(length) kept as you decided, in \($f)", most(8),
+      "a later review of \($t) at \($h) that is given this file states these findings and does not ask for them again; it never approves because of them",
+      "to run it: ask for a review of \($t) with the owner decisions \($f) (review-run.sh prepare --repo \($t | split("#")[0]) --pr \($t | split("#")[1]) --owner-decisions \($f))",
+      "your own words in the file stay out of the comment unless you ask that review to show them"),
+    ([.left[] | "  \(where): \(.why)"] | select(length > 0) | "the next review may ask again: \(length)", most(8))' "$RUN/owner.json"
+}
 cmd_checks() {
   [ -f "$RUN/pushed.json" ] || fail "nothing was pushed"
   local sha repo
@@ -2105,6 +2140,7 @@ cmd_checks() {
     (if $c.class == "passing" and $un == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks; not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
      else "not finished: verdict \($v[0].verdict), checks \($c.class)" + (if $un > 0 then ", \($un) unattributed of MEDIUM or higher open" else "" end)
        + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) end)'
+  ! jq -e '.remote_ok' "$RUN/pushed.json" > /dev/null || owner_decisions "$sha"
 }
 
 cmd_replies() {
