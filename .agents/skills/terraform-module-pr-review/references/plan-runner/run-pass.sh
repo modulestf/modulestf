@@ -47,7 +47,7 @@
 # merge base in two more containers: base-init behind the init proxy, base-plan behind the
 # plan proxy; so is an example this script ended because the plan proxy refused it only hosts
 # refused by design, which first gets terraform validate in a container with no network and no
-# credentials (README.md, Refused hosts). Examples that planned never touch the base. Every plan is saved with -out into a
+# credentials (README.md, Refused hosts). Every plan is saved with -out into a
 # volume of its own, and the saved plan of an example that planned is then read with terraform
 # show -json in one more container per example, with no network, no credentials and that
 # volume read-only, after the plan container has ended; this script checks the addresses it
@@ -63,10 +63,11 @@
 # --diff-dir names a directory, repository-relative, that a change the host can clear by a plan
 # diff sits in (../plan-pass.md, Plan diff). With --base, each example whose head planned and
 # that is such a directory or calls one through a local module source gets its merge base
-# example planned against the base module and against the head module, in two more containers
-# behind the init and plan proxies, and compared in a container with no network and no
-# credentials. Its block gets one plan-diff line, and an equal one the head module plan's
-# addresses as plan-diff-<n>.json.
+# example planned against the base module and against the head module, in separate containers.
+# Each show reads only its own plan. A final container compares the two outputs without
+# starting Terraform. The shows and comparison have no network or credentials. The block
+# gets one plan-diff line and, for equal plans, the head module plan's addresses
+# as plan-diff-<n>.json.
 # --credentials-env-file is for the smoke test: a fixed file of made-up session credentials.
 set -euo pipefail
 
@@ -199,7 +200,10 @@ cleanup() {
       docker rm -f "${p%%:*}" > /dev/null 2>&1 || true
     fi
   done
-  docker volume rm "$volume" "$saved" > /dev/null 2>&1 || true
+  docker volume rm "$volume" > /dev/null 2>&1 || true
+  for mark in "$TMPRUN"/volume.*; do
+    [ ! -f "$mark" ] || docker volume rm "${mark##*/volume.}" > /dev/null 2>&1 || true
+  done
   for k in ${slot_names[@]+"${slot_names[@]}"}; do docker network rm "$net_int-$k" > /dev/null 2>&1 || true; done
   docker network rm "$net_int" "$net_ext" > /dev/null 2>&1 || true
   case "$TMPRUN" in
@@ -248,7 +252,6 @@ fi
 load_creds='while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; case $k in PLAN_PASS_AWS_ACCESS_KEY_ID|PLAN_PASS_AWS_SECRET_ACCESS_KEY|PLAN_PASS_AWS_SESSION_TOKEN) export "$k=$v" ;; esac; done < /opt/plan-pass/creds.env' # creds-loader
 
 docker volume create "$volume" > /dev/null
-docker volume create "$saved" > /dev/null
 docker network create --internal --ipv6=false "$net_int" > /dev/null
 docker network create --ipv6=false "$net_ext" > /dev/null
 for k in ${slot_names[@]+"${slot_names[@]}"}; do docker network create --internal --ipv6=false "$net_int-$k" > /dev/null; done
@@ -300,9 +303,10 @@ capture_runner() { # stdout destination, then docker arguments; stderr appended 
 }
 in_runner() { # stdout file, then docker run arguments; runner_status: how the container ended
   local outf="$1"; shift
-  docker rm -f "$runner" > /dev/null 2>&1 || true
   runner_status=0
   capture_runner "$outf" --name "$runner" "$@" || runner_status=$?
+  # Release the mounts before a reader starts or the host removes a volume.
+  docker rm -f "$runner" > /dev/null 2>&1 || runner_status=1
 }
 
 # The pre-session network check, on a laptop too, before any head code runs and before the
@@ -353,12 +357,22 @@ network_check init --allowed registry.terraform.io --refused sts.us-east-1.amazo
 # Prepare: copy the read-only clone into the run directory. No network.
 in_runner "$record/runner.log" --network none "${common[@]}" -v "$clone":/src:ro -v "$volume":/work \
   --entrypoint /bin/bash "$runner_image" -c "mkdir -m 700 '$RUN' && cp -a /src '$RUN/clone'"
-# The saved plans' volume, writable by the plan containers' user: a new volume is root's, and
-# its owner may change its mode with no capability.
-docker run --rm --network none "${hardening[@]}" --user 0:0 -v "$saved":/saved \
-  --entrypoint /bin/chmod "$runner_image" 1777 /saved
+# Register each volume on the host before creating it, including those for parallel
+# jobs. One writer, then only read-only mounts. Never recycle a slot's volume.
+new_saved() { # example number, phase
+  local name="$saved-$1-$2"
+  : > "$TMPRUN/volume.$name"
+  docker volume create "$name" > /dev/null
+  docker run --rm --network none "${hardening[@]}" --user 0:0 -v "$name":/saved \
+    --entrypoint /bin/chmod "$runner_image" 1777 /saved
+}
+drop_saved() { # example number, phase
+  local name="$saved-$1-$2"
+  [ -f "$TMPRUN/volume.$name" ] || return 0
+  docker volume rm "$name" > /dev/null && rm -f "$TMPRUN/volume.$name"
+}
 
-# The budget runs from here: init, the plans and the merge base re-runs.
+# The budget runs from here through the last comparison.
 t0=$SECONDS
 # Read once per container: the value checked is the value passed, so a container never
 # starts with a budget of 0 or less
@@ -457,7 +471,7 @@ plan_container() { # output file, phase, index, example, budget left: the work v
     seed_base="{ [ ! -d '$SEED/base' ] || cp -dR '$SEED/base/.' '$RUN/base/'; }"
   fi
   # The plan diff's head tree with the merge base example (../plan-pass.md, Plan diff)
-  if [ "$2" = diff-plan ]; then
+  if [ "$2" = mixed-plan ] || [ "$2" = diff-plan ]; then
     base_tmpfs+=(--tmpfs "$RUN/mixed:rw,size=1g,mode=1777")
     seed_base="$seed_base && { [ ! -d '$SEED/mixed' ] || cp -dR '$SEED/mixed/.' '$RUN/mixed/'; }"
   fi
@@ -472,7 +486,7 @@ plan_container() { # output file, phase, index, example, budget left: the work v
   fi
   in_runner "$1" --network "$net_int" "${common[@]}" "${proxy_env[@]}" \
     -v "$volume":/work:ro -v "$volume":/seed:ro \
-    --tmpfs "$RUN/clone:rw,size=1g,mode=1777" ${base_tmpfs[@]+"${base_tmpfs[@]}"} -v "$saved":"$RUN/plan/saved" \
+    --tmpfs "$RUN/clone:rw,size=1g,mode=1777" ${base_tmpfs[@]+"${base_tmpfs[@]}"} -v "$saved-$3-$2":"$RUN/plan/saved" \
     --tmpfs "$RUN/plan/out:rw,size=256m,mode=1777" --tmpfs "$RUN/plan/tmp:rw,size=256m,mode=1777" \
     --tmpfs "$RUN/plan/home:rw,size=64m,mode=1777" -v "$pass_env":/opt/plan-pass/creds.env:ro \
     --entrypoint /bin/bash "$runner_image" -c \
@@ -510,7 +524,8 @@ plan_example() { # index, example, budget left
   local n=$1 ex=$2 blk="$TMPRUN/block.$1.part" hosts vline
   : > "$TMPRUN/example.out.$n"
   plan_container "$TMPRUN/example.out.$n" plan "$n" "$ex" "$3"
-  untrusted "$TMPRUN/example.out.$n" > "$blk"
+  if [ "$runner_status" -eq 0 ]; then untrusted "$TMPRUN/example.out.$n" > "$blk"
+  else printf 'example: %s\nplan: output unrecognised\n' "$ex" > "$blk"; fi
   # Ended by stall_watch: the plan did not finish, whatever the container printed. When every
   # refusal was of a host refused by design, environment (refused-host) with those hosts, the
   # head's validate and a merge base re-run (skip-coverage.md, Design skips); otherwise
@@ -555,6 +570,7 @@ plan_jobs() {
       if [ "$rem" -le 0 ]; then
         printf 'example: %s\nplan: budget\n' "${examples[next - 1]}" > "$TMPRUN/block.$next"; next=$((next + 1)); continue
       fi
+      new_saved "$next" plan
       (use_slot "$k"; issue_session)
       (use_slot "$k"; issue_session() { :; }; runner_log="$TMPRUN/runner-log.$next"
         plan_example "$next" "${examples[next - 1]}" "$rem") &
@@ -614,19 +630,21 @@ clean_addresses='. as $x
 n=0
 for ex in "$@"; do
   n=$((n + 1))
-  [ -f "$TMPRUN/block.$n" ] && grep -Eq '^plan: planned' "$TMPRUN/block.$n" || continue
+  [ -f "$TMPRUN/block.$n" ] && grep -Eq '^plan: planned' "$TMPRUN/block.$n" || { drop_saved "$n" plan; continue; }
   rem=$(left)
   [ "$rem" -gt 0 ] || break
   : > "$TMPRUN/show.out"
   in_runner "$TMPRUN/show.out" --network none "${common[@]}" \
-    -v "$volume":/work:ro -v "$saved":"$RUN/plan/saved":ro \
+    -v "$volume":/work:ro -v "$saved-$n-plan":"$RUN/plan/saved":ro \
     --tmpfs "$RUN/plan/out:rw,size=256m,mode=1777" --tmpfs "$RUN/plan/tmp:rw,size=64m,mode=1777" \
     --tmpfs "$RUN/plan/home:rw,size=64m,mode=1777" --entrypoint /bin/bash "$runner_image" -c \
     "exec bash /opt/plan-pass/plan-pass.sh plan '$RUN' '$pname' --mode runner --budget '$rem' --phase show --index '$n' \"\$@\"" \
     plan-pass "$ex"
+  [ "$runner_status" -eq 0 ] || { drop_saved "$n" plan; continue; }
   sed -n 's/^addresses-json: //p' "$TMPRUN/show.out" | head -n 1 | jq -c "$clean_addresses" > "$TMPRUN/addresses.$n" 2> /dev/null || true
   [ -s "$TMPRUN/addresses.$n" ] && mv "$TMPRUN/addresses.$n" "$record/addresses-$n.json"
   rm -f "$TMPRUN/addresses.$n"
+  if [ -z "$base" ] || [ "${#diffdirs[@]}" -eq 0 ]; then drop_saved "$n" plan; fi
 done
 
 # The plan diff (../plan-pass.md, Plan diff): each example whose head planned, with the
@@ -645,8 +663,10 @@ if [ -n "$base" ] && [ "${#diffdirs[@]}" -gt 0 ]; then
   n=0
   for ex in "$@"; do
     n=$((n + 1))
-    [ -f "$record/addresses-$n.json" ] && grep -Eq '^plan: planned' "$TMPRUN/block.$n" || continue
-    jq -e --arg d "$ex" --argjson dd "$dd" "$reaches_jq" "$record/addresses-$n.json" > /dev/null 2>&1 && diffs+=("$n")
+    if [ -f "$record/addresses-$n.json" ] && grep -Eq '^plan: planned' "$TMPRUN/block.$n" &&
+      jq -e --arg d "$ex" --argjson dd "$dd" "$reaches_jq" "$record/addresses-$n.json" > /dev/null 2>&1; then
+      diffs+=("$n")
+    else drop_saved "$n" plan; fi
   done
 fi
 
@@ -668,10 +688,11 @@ if [ "${#deferred[@]}" -gt 0 ] || [ "${#diffs[@]}" -gt 0 ]; then
     rem=$(left)
     [ "$rem" -gt 0 ] || break
     ex="${examples[n - 1]}"
-    in_runner "$record/plan-pass-init.txt" --network "$net_int" "${common[@]}" "${proxy_env[@]}" \
+    in_runner "$TMPRUN/decision.$n" --network "$net_int" "${common[@]}" "${proxy_env[@]}" \
       -v "$volume":/work --entrypoint /bin/bash "$runner_image" -c \
       "exec bash /opt/plan-pass/plan-pass.sh plan '$RUN' '$pname' --mode runner --budget '$rem' --phase diff-init --index '$n' \"\$@\"" \
       plan-pass --base "$base" "$ex"
+    [ "$runner_status" -eq 0 ] || : > "$TMPRUN/decision.$n"
   done
   save_proxy_log "$proxy_init" proxy-init.log
   start_proxy "$proxy_plan" plan.conf
@@ -680,7 +701,10 @@ if [ "${#deferred[@]}" -gt 0 ] || [ "${#diffs[@]}" -gt 0 ]; then
     if [ "$rem" -le 0 ]; then echo 'base: budget' > "$TMPRUN/base.$n"; continue; fi
     ex="${examples[n - 1]}"
     : > "$TMPRUN/example.out"
+    new_saved "$n" base-plan
     plan_container "$TMPRUN/example.out" base-plan "$n" "$ex" "$rem"
+    drop_saved "$n" base-plan
+    [ "$runner_status" -eq 0 ] || : > "$TMPRUN/example.out"
     { grep -E '^base: ' "$TMPRUN/example.out" | grep -Ev '^base: environment \(refused-host\)' | head -n 1
       grep -E '^base-denied: ' "$TMPRUN/example.out" | head -n 1
       untrusted "$TMPRUN/example.out" | grep '^credentials: ' | head -n 1; } > "$TMPRUN/base.$n" || true
@@ -691,27 +715,61 @@ if [ "${#deferred[@]}" -gt 0 ] || [ "${#diffs[@]}" -gt 0 ]; then
     fi
     [ -s "$TMPRUN/base.$n" ] || echo 'base: not available' > "$TMPRUN/base.$n"
   done
-  for n in ${diffs[@]+"${diffs[@]}"}; do
-    rem=$(left)
-    [ "$rem" -gt 0 ] || break
-    : > "$TMPRUN/example.out"
-    plan_container "$TMPRUN/example.out" diff-plan "$n" "${examples[n - 1]}" "$rem"
-  done
-  plan_refusals "$proxy_plan"; save_proxy_log "$proxy_plan" proxy-plan.log
 fi
-# The comparison of each plan diff, read outside the containers that ran the head's code, as
-# the show phase is. Only a plan-diff line in its grammar reaches the record, and only an equal
-# one's addresses and local module calls, reduced by clean_addresses; anything else is not-run show.
-pdiff_re='^plan-diff: (equal|unknown (versions|errored|deferred|marker|checks|schema|config|configured|block|compare)|differs( [A-Za-z0-9_.-]+){0,50}|not-run (no-base|absent-at-base|base-plan|head-module-plan|show|budget))$'
-for n in ${diffs[@]+"${diffs[@]}"}; do
+
+# Finish one example before starting another. The host chooses each mount, checks
+# the writer's exit and never reads a success mark out of a writable volume.
+diff_side() { # example number, example, base or head, plan phase (plan reuses the head)
+  local rem
+  if [ "$4" != plan ]; then
+    new_saved "$1" "$4"
+    rem=$(left)
+    if [ "$rem" -le 0 ]; then line='plan-diff: not-run budget'; return; fi
+    : > "$TMPRUN/example.out"
+    plan_container "$TMPRUN/example.out" "$4" "$1" "$2" "$rem"
+    if [ "$runner_status" -ne 0 ] || [ -s "$stalled" ] || [ "$(cat "$TMPRUN/example.out")" != planned ]; then
+      if [ "$3" = base ]; then line='plan-diff: not-run base-plan'; else line='plan-diff: not-run head-module-plan'; fi
+      return
+    fi
+  fi
+  new_saved "$1" "$3-show"
   rem=$(left)
-  if [ "$rem" -le 0 ]; then echo 'plan-diff: not-run budget' > "$TMPRUN/pdiff.$n"; continue; fi
+  if [ "$rem" -le 0 ]; then line='plan-diff: not-run budget'; return; fi
+  : > "$TMPRUN/side.out"
+  in_runner "$TMPRUN/side.out" --network none "${common[@]}" \
+    -v "$volume":/work:ro -v "$saved-$1-$4":"$RUN/plan/saved":ro -v "$saved-$1-$3-show":"$RUN/plan/out" \
+    --tmpfs "$RUN/plan/tmp:rw,size=64m,mode=1777" --tmpfs "$RUN/plan/home:rw,size=64m,mode=1777" \
+    --entrypoint /bin/bash "$runner_image" -c \
+    "exec bash /opt/plan-pass/plan-pass.sh plan '$RUN' '$pname' --mode runner --budget '$rem' --phase $3-show --index '$1' \"\$@\"" \
+    plan-pass "$2"
+  drop_saved "$1" "$4"
+  if [ "$runner_status" -ne 0 ]; then line='plan-diff: not-run show'; fi
+}
+
+# Only this container sees both shows. No provider, module code, network or credentials.
+pdiff_re='^plan-diff: (equal|unknown (versions|errored|deferred|marker|checks|schema|config|configured|block|compare)|differs( [A-Za-z0-9_.-]+){0,50}|not-run (no-base|absent-at-base|base-plan|head-module-plan|show|budget))$'
+compare_example() { # n is the host example number
+  local rem head_phase
+  if [ "$(left)" -le 0 ]; then line='plan-diff: not-run budget'; return; fi
+  case "$(cat "$TMPRUN/decision.$n" 2> /dev/null)" in
+    no-base) line='plan-diff: not-run no-base'; return ;;
+    absent-at-base) line='plan-diff: not-run absent-at-base'; return ;;
+    mixed) head_phase=mixed-plan; drop_saved "$n" plan ;;
+    unchanged) head_phase=plan ;;
+    *) line='plan-diff: not-run head-module-plan'; return ;;
+  esac
+  line=
+  diff_side "$n" "${examples[n - 1]}" base diff-plan
+  [ -z "$line" ] || return 0
+  diff_side "$n" "${examples[n - 1]}" head "$head_phase"
+  [ -z "$line" ] || return 0
+  rem=$(left)
+  if [ "$rem" -le 0 ]; then line='plan-diff: not-run budget'; return; fi
   : > "$TMPRUN/diff.out"
   runner_status=1
   in_runner "$TMPRUN/diff.out" --network none "${common[@]}" \
-    -v "$volume":/work:ro -v "$saved":"$RUN/plan/saved":ro \
-    --tmpfs "$RUN/plan/out:rw,size=256m,mode=1777" --tmpfs "$RUN/plan/tmp:rw,size=64m,mode=1777" \
-    --tmpfs "$RUN/plan/home:rw,size=64m,mode=1777" --entrypoint /bin/bash "$runner_image" -c \
+    -v "$volume":/work:ro -v "$saved-$n-base-show":"$RUN/plan/saved":ro -v "$saved-$n-head-show":"$RUN/plan/out":ro \
+    --entrypoint /bin/bash "$runner_image" -c \
     "exec bash /opt/plan-pass/plan-pass.sh plan '$RUN' '$pname' --mode runner --budget '$rem' --phase diff --index '$n' \"\$@\"" \
     plan-pass "${examples[n - 1]}"
   line="$(grep -E -m 1 '^plan-diff: ' "$TMPRUN/diff.out" || true)"
@@ -723,8 +781,15 @@ for n in ${diffs[@]+"${diffs[@]}"}; do
       > "$TMPRUN/pdaddr.$n" 2> /dev/null && [ -s "$TMPRUN/pdaddr.$n" ]; then mv "$TMPRUN/pdaddr.$n" "$record/plan-diff-$n.json"; else line='plan-diff: not-run show'; fi
     rm -f "$TMPRUN/pdaddr.$n"
   fi
+}
+for n in ${diffs[@]+"${diffs[@]}"}; do
+  compare_example
+  for phase in plan diff-plan mixed-plan base-show head-show; do drop_saved "$n" "$phase"; done
   printf '%s\n' "$line" > "$TMPRUN/pdiff.$n"
 done
+if [ "${#deferred[@]}" -gt 0 ] || [ "${#diffs[@]}" -gt 0 ]; then
+  plan_refusals "$proxy_plan"; save_proxy_log "$proxy_plan" proxy-plan.log
+fi
 rm -f "$TMPRUN"/pass.env* # no plan container runs after this
 
 # The record: each block headed by the host with its own index, so a forged block cannot claim

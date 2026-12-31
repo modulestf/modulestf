@@ -117,12 +117,14 @@ a third proxy configuration that passes the Python package index alone
 - **Images are never removed by a run.** Each runner revision leaves its own
   `plan-runner:src-<hash>` and `plan-egress-proxy:src-<hash>`. Remove an old pair by its
   exact tag.
-- **The saved plans' volume has no size limit.** It is an ordinary Docker volume, so a plan
-  container can fill it; the run removes it when it ends, and Cleanup by its exact name.
+- **The saved plan and show volumes have no size limit.** A writer can fill the disk.
+  The host removes each volume after its last use. The exit trap also removes any
+  that remain, including on INT or TERM.
 - **A SIGKILL of `run-pass.sh` skips its cleanup.** Its containers, networks and volumes
-  stay; the pull request skill's Cleanup removes them by the exact names in `run-id.txt`.
-  It does not yet know the `-<slot>` names of the further plan slots, so after a SIGKILL
-  those stay until removed by their exact names.
+  stay. The pull request skill's Cleanup uses the run id and the volume names registered
+  in the runner's private directory before creation. When running by hand, remove
+  those objects by exact name, including any extra slots. The file
+  `volume.plan-saved-<id>-<index>-<phase>` names the volume after `volume.`.
   A leftover plan container holds no credential in its configuration; it names only the
   mounted file.
   Its private temporary directory, mode 0700, which holds that credentials file, stays too,
@@ -260,16 +262,19 @@ the skill's plan pass whenever a container runtime is available.
   files differ: `proxy-plan.log` holds each slot's log one after another, so its line order is
   not the one-slot order and its cap may keep other lines; `runner.log` takes each plan job's
   standard error in example order; and each slot from 2 on adds `network-check-plan-<slot>.txt`.
-- **Show phase:** every plan is saved with `-out` into a second volume, the saved plans'
-  volume, made writable for the containers' user by a capability-free root container that
-  only changes its mode. After the plan phase, one more container per example whose plan
-  block holds `plan: planned` runs `--phase show`: no network, no credentials, the work
-  volume and the saved plans read-only. It reads the saved plan with
-  `terraform show -json` and prints one `addresses-json:` line. The host keeps only the
-  configuration addresses, attribute names, sensitive names and local module calls that
-  match their patterns, drops a malformed sensitive entry whole, and writes them to
-  the record as `addresses-<n>.json` ([plan-pass.md](../plan-pass.md#saved-plans-and-addresses)).
-  It counts against the same budget.
+- **Show phase:** each plan writes to its own volume, named by run, example number
+  and phase. A capability-free root container makes the new volume writable for
+  the runner user. The host removes the writer before any reader uses that volume.
+  For each head that planned, `--phase show` runs without a network or credentials,
+  with the work volume and that plan read-only. The host checks the exit status and
+  keeps only the configuration addresses, attribute names, sensitive names and local
+  module calls that match their patterns. It drops a malformed sensitive entry whole
+  and writes the result to `addresses-<n>.json` ([plan-pass.md](../plan-pass.md#saved-plans-and-addresses)).
+- **Plan diff:** the base and the head module plan with the base example run in
+  separate containers. An unchanged example reuses its head plan. Each side has
+  its own offline show container and output volume. Only the offline comparison
+  mounts both outputs, read-only. It starts no provider. Each side can still
+  misrepresent its own plan ([plan-pass.md](../plan-pass.md#plan-diff)).
 - **Validate:** only for an example whose plan the runner ended for hosts refused by design
   ([Refused hosts](#refused-hosts)), one container runs `--phase validate`: no network, no
   credentials, the work volume read-only. It runs `terraform validate` on the example and
@@ -287,8 +292,8 @@ the skill's plan pass whenever a container runtime is available.
   `base:` line. The host takes the first `base:` line of that output, or `base: not
   available` when there is none, and puts it in place of `base: deferred`. The base re-runs
   count against the same budget; one the budget does not reach is `base: budget`.
-- **Budget:** one wall-clock budget for the whole pass, from the init phase to the last base
-  re-run: 120 minutes, or `--budget-minutes <n>`. It is recorded in `plan-pass.txt` as
+- **Budget:** one wall-clock budget for the whole pass, from the init phase through the
+  last plan diff: 120 minutes, or `--budget-minutes <n>`. It is recorded in `plan-pass.txt` as
   `plan pass budget: <n> minutes`. There is no cap on the number of examples. Each container
   gets what is left of the budget as the plan pass's `--budget`, and an example the budget
   does not reach is `plan: budget`, read as each example starts, so a plan already running

@@ -578,12 +578,16 @@ RID="$(cat "$RUN/plan-record/run-id.txt" 2>/dev/null)"
 case "$RID" in
   '' | *[!a-z0-9]*) ;;
   *) docker rm -f "plan-runner-$RID" "plan-proxy-init-$RID" "plan-proxy-plan-$RID" > /dev/null 2>&1
+     # review-run.sh cleanup also releases the other slots and the saved plans
+     # registered in this run's private directory, as described below.
      docker volume rm "plan-work-$RID" "plan-saved-$RID" > /dev/null 2>&1
      docker network rm "plan-int-$RID" "plan-ext-$RID" > /dev/null 2>&1 ;;
 esac
 ```
 
-It runs where the runner ran: inside the sandbox, or outside it under the same authorization. Then the run directory:
+Use `review-run.sh cleanup` for the whole cleanup. If a `plan-runner.XXXXXX` directory under the run still matches the recorded id, cleanup also removes that run's slot containers and networks (slots 2 through 8) and each volume named by a `volume.*` file there. It accepts only `plan-saved-<id>-<example number>-<phase>` for a plan or show phase of that run.
+
+Cleanup runs where the runner ran, inside the sandbox or outside it under the same authorization. Then the run directory:
 
 ```
 case "$ROOT" in /?*) ;; *) RUN= ;; esac

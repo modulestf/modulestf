@@ -33,6 +33,11 @@ These tests make no network calls.
   remaining and exhausted capacity, command failure status, non-regular or
   oversized destinations, and complete or oversized multi-example records.
 
+- `tests/plan-runner-volumes-test.sh` runs the host script with Docker stubbed.
+  It checks the mounts and removal order of each plan and show volume, the
+  comparison, failed writers, parallel slots and interrupted run cleanup.
+  Each weakened copy must parse and fail its check.
+
 The facts engine oracle and merge fixtures, and the checks that hold them to the facts
 schemas, to this repository's `rule-facts.md` and to their own trees, are in the facts
 repository's Go tests; its CI passes them the pinned `rule-facts.md` through
