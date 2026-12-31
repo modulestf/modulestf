@@ -372,7 +372,7 @@ t_control_cache() (
   { mutation_control "first failure" control_probe fail; [ $? = 1 ]; } > "$guard/failure.log" || return 1
   { mutation_control "cached failure" control_probe fail; [ $? = 1 ]; } > "$guard/cached.log" || return 1
   [ "$control_calls" = 2 ] && [ "$fails" = 1 ] && [ ! -s "$guard/cached.log" ] &&
-    rg -qxF 'FAIL self-check: first failure (original case control_probe failed)' "$guard/failure.log"
+    grep -qxF 'FAIL self-check: first failure (original case control_probe failed)' "$guard/failure.log"
 )
 t_control_cache; check "mutation guard: a failing control is reported and both results are cached by arguments" $?
 
