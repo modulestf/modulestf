@@ -752,6 +752,13 @@ for how in INT TERM none; do t_left "$LP" $how 2> /dev/null; check "probe: nothi
 sed 's/^  local d; for d in \${OWN\[@\]+.*/  :/' "$LP" > "$TMP/pw.sh"
 for how in INT none; do t_left "$TMP/pw.sh" $how 2> /dev/null; check "the mutation without the owner of the clean-up is caught ($how)" "$([ $? = 1 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"; done
 find /tmp/ -maxdepth 1 -name "lp$$.*" -exec rm -rf {} + 2> /dev/null; rm -rf "$RUND/verify" "$RUND/plugin-cache"
+# A file someone else puts into a directory the probe made stays, and the rest goes
+t_foreign() { # script
+  cp -R "${LP%/*}/." "$TMP/refs/"; sed 's/^  scratch$/  scratch; [ "$CMD" != validate ] || echo x > "$RUN\/plugin-cache\/foreign"/' "$1" > "$TMP/refs/ladder-pass.sh"
+  bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; grep -q '^sandbox proven' "$TMP/p.out" && [ ! -e "$RUND/verify" ] && [ "$(ls -A "$RUND/plugin-cache" 2> /dev/null)" = foreign ]; }
+t_foreign "$LP"; check "probe: a file of another in its plugin cache stays" $?; rm -rf "$RUND/verify" "$RUND/plugin-cache"
+sed 's/rm -f -- "$d\/.ladder-sentinel"; rmdir -- "$d" 2> \/dev\/null/rm -rf -- "$d"/' "$LP" > "$TMP/pw.sh"
+t_foreign "$TMP/pw.sh"; check "the mutation that removes it is caught" "$([ $? != 0 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"; rm -rf "$RUND/verify" "$RUND/plugin-cache"
 mkdir "$RUND/verify"; bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1
 check "probe: a verify directory that was there stays, with nothing added" "$(grep -q "^sandbox proven" "$TMP/p.out" && [ -d "$RUND/verify" ] && [ -z "$(ls -A "$RUND/verify")" ]; echo $?)"; rm -rf "$RUND/verify"
 # A socket path the canary could not check is its own refusal, and a leak beside it still a leak
