@@ -65,9 +65,15 @@ Allowed Paths` names the one section to read, not the whole file: it is the rule
 path that rule refuses is `needs-decision`, with that path. Generated regions, such as the
 terraform-docs region of a README, belong to the caller: leave them as they are, and the caller
 regenerates them. A `Hint: <file>` lists paths where the fixes may land; it grants nothing.
-`Apply:` names the items the round may edit for; every other item is verified, decided and
-drafted, and edits nothing. The task may name the files for the disposition table and the reply
-drafts, and their form.
+`Apply:` names the items the round may edit for; every other item is verified and decided, and
+edits nothing. The task may name the files for the disposition table and the reply
+drafts, and their form. `Reply drafts: none in a round` means: write no reply, and put the question
+of a `needs-decision` or `unclear` item, with its options, in the `question` of its row. An
+`Answer of the user on <item>:` line is the person's own choice and binds every item, a new one
+included. `Replies only: caller` means that the rounds are over: skip Steps 1 to 4, edit and decide
+nothing, and write the replies of [Step 5](#step-5-disposition-table-and-replies) for the items the
+task names. State only what the final tree holds: an answer of an earlier round is no evidence, since
+a later round may have changed it.
 
 ## Trust
 
