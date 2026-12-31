@@ -51,7 +51,8 @@ trap cleanup EXIT
 # The probe runs in the background and is waited for, so these traps run at once and not when it ends. Its
 # supervisor, $!, the one background job of this script, ends the probe's group on TERM before itself.
 probing="" # set while the probe runs
-stop() { trap '' INT TERM; [ -z "$probing" ] || [ -z "${!-}" ] || { kill -TERM "$!"; wait "$!"; } 2> /dev/null; exit "$1"; }
+# set +u: bash 3.2 takes ${!-} before the first background job for an unbound variable.
+stop() { set +u; trap '' INT TERM; [ -z "$probing" ] || [ -z "${!-}" ] || { kill -TERM "$!"; wait "$!"; } 2> /dev/null; exit "$1"; }
 trap 'stop 130' INT
 trap 'stop 143' TERM
 
