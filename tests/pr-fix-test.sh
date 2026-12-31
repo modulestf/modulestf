@@ -2996,15 +2996,30 @@ t_calls() { # an example that calls the module breaks by what it leaves out, so 
   echo "$e" | jq -c '.[0].id = "F-001" | .[0].summary = "The example passes text to a number."' > "$TMP/fp0.json"
   BESIDE0="$(cat "$TMP/fp0.json")" beside_run "$ONX" "$e" extra.tf 's/(type        = number\n)/$1  nullable    = false\n/' && outcome "another finding on the caller's line" ask 'this example calls the module, and the fix changed variable "size"; an earlier finding of this rule here said something else: The example passes text to a number.' examples/complete/main.tf || return 1
   BESIDE0="$(jq -c '.[0].id = "F-001"' <<< "$e")" beside_run "$ONX" "$e" extra.tf 's/(type        = number\n)/$1  nullable    = false\n/' && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && grep -q '^already in the pull request: examples.example-broken examples/complete/main.tf:1 MEDIUM$' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "the same words"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+  BESIDE0="$(jq -c '.[0].id = "F-001" | .[0].suggested_fix = "Pass a number."' <<< "$e")" beside_run "$ONX" "$e" extra.tf 's/(type        = number\n)/$1  nullable    = false\n/' && outcome "the same summary with another fix" ask 'this example calls the module, and the fix changed variable "size"; an earlier finding of this rule here said something else: Fix: Pass a number.' examples/complete/main.tf || return 1
   # An added variable with a default and an added output break no caller.
   beside_run "$ONX" "$e" extra.tf 's/\z/\nvariable "zone" {\n  type    = string\n  default = null\n}\n\noutput "zone" {\n  value = var.zone\n}\n/' && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { echo "additions"; cat "$TMP/compare.out"; return 1; }
+  # Unless the variable holds a validation, which its default can fail, or the output is sensitive, which a caller that exposes the
+  # whole module cannot print.
+  while IFS=';' read -r x o; do
+    beside_run "$ONX" "$e" extra.tf "s/\\z/$x/" && outcome "$x" ask "this example calls the module, and the fix changed $o \"zone\"" examples/complete/main.tf || return 1
+  done <<'ROWS'
+\nvariable "zone" {\n  type    = string\n  default = null\n\n  validation {\n    condition     = var.zone != null\n    error_message = "Set it."\n  }\n}\n;variable
+\noutput "zone" {\n  value     = 1\n  sensitive = true\n}\n;output
+ROWS
+  # What a directory has more often than before, by kind: a word in another word, a line that moved within the directory and one of
+  # another kind are none.
+  mkdir -p "$TMP/st/a/m" "$TMP/st/b/m" "$TMP/st/b/n"; printf 'sensitive = true\n' > "$TMP/st/a/m/x.tf"; printf '  sensitive   = true\n  is_sensitive = 1\n' > "$TMP/st/b/m/y.tf"
+  printf 'ephemeral = true\n' > "$TMP/st/b/z.tf"; printf 'validation {\n' > "$TMP/st/b/n/v.tf"; sed -n "/^STRICT_PL='/,/exit 1'\$/p" "$FR" > "$TMP/st/pl.sh"
+  # shellcheck disable=SC1091
+  . "$TMP/st/pl.sh"; [ "$(printf 'm/x.tf\nm/y.tf\nz.tf\nn/v.tf\n' | perl -e "$STRICT_PL" "$TMP/st/a" "$TMP/st/b" | tr '\037\n' ' ;')" = "output ;var n;" ] || { echo "the lines a directory has"; return 1; }
   # A new description changes nothing for a caller, and neither does a comment of the example its text alone is judged by.
   beside_run "$ONX" "$e" && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a description"; cat "$TMP/compare.out"; return 1; }
   beside_run "$ONX" "$(jq -c '.[0].rule_id = "structure.comment-unsourced"' <<< "$e")" extra.tf "$R" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a comment rule"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
 }
 run t_calls "three outcomes: a new finding in an example that calls the module asks for its id when the fix added or changed a variable, though its text names nothing, also when the engine cannot tell the callers; a new description asks nothing"
 t_prior() { # an earlier finding clears a later one of its rule, file, block and severity only when the two are the same
-  local E='[{"id": "F-001", "rule_id": "structure.docs-contradict-code", "severity": "MEDIUM", "file": "variables.tf", "line": 5, "summary": "`variable \"size\"` says it is in seconds.", "suggested_fix": "Correct it."}]' x
+  local E='[{"id": "F-001", "rule_id": "structure.docs-contradict-code", "severity": "MEDIUM", "file": "variables.tf", "line": 5, "summary": "`variable \"size\"` says it is in seconds.", "suggested_fix": "Correct it."}]' x want o
   fx_default; jq -c '.[0].line = 6 | .[0].summary = "`variable \"size\"` says it has a unit."' <<< "$E" > "$TMP/fp.json"
   reviewed_run "$E" "$TMP/fp.json" && grep -qx "not mergeable: 1 to confirm by id before a push, unless a round fixes them: R1-F-001" "$TMP/compare.out" && grep -qx 'the fix may be the cause: structure.docs-contradict-code variables.tf:6 MEDIUM' "$TMP/compare.out" && grep -qxF "  may be the fix's: an earlier finding of this rule here said something else: \`variable \"size\"\` says it is in seconds." "$TMP/compare.out" && ! grep -q 'new or rated higher, and' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
   # The same words on a line the fix wrote, and other words on a line it left alone, are the same finding.
@@ -3014,16 +3029,30 @@ t_prior() { # an earlier finding clears a later one of its rule, file, block and
   # One that was there before is shown without a reason, though its text holds the name of what the fix changed.
   jq -c '. + [.[0] | .id = "F-002" | .line = 1 | .summary = "Nothing checks `size` here."]' <<< "$E" > "$TMP/fp0.json"; jq -c '[.[1] | .id = "F-001"]' "$TMP/fp0.json" > "$TMP/fp.json"
   reviewed_run "$(cat "$TMP/fp0.json")" "$TMP/fp.json" && grep -qx 'already in the pull request: structure.docs-contradict-code variables.tf:1 MEDIUM' "$TMP/compare.out" && ! grep -q "to confirm by id\\|may be the fix's" "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
-  # Evidence comes first: other words that name what the fix changed stop the push.
-  jq -c '.[0].line = 7 | .[0].summary = "`variable \"size\"` takes text."' <<< "$E" > "$TMP/fp.json"
-  BESIDE0="$E" beside_run "$ONX" "$(cat "$TMP/fp.json")" extra.tf 's/type        = number/type        = string/' && outcome "another finding on evidence" stop "" variables.tf R1-F-001 || return 1
+  # The fix changes the type of var.size, and the review repeats an old finding on it. The same words, also rated lower, are that
+  # finding; other words ask; and the fix's own is one on a line it added, one rated higher and one with no earlier finding.
+  while IFS=';' read -r x want o; do
+    jq -c "$x" <<< "$E" > "$TMP/fp.json"; case "$want" in none) jq -c '.[0].rule_id = "structure.z"' <<< "$E" ;; *) echo "$E" ;; esac > "$TMP/fp0.json"
+    BESIDE0="$(cat "$TMP/fp0.json")" beside_run "$ONX" "$(cat "$TMP/fp.json")" extra.tf 's/type        = number/type        = string/' || return 1
+    if [ "$want" = known ]; then GATE && grep -q "^already in the pull request: structure.docs-contradict-code variables.tf:5 $o\$" "$TMP/gate.last" && ! grep -q "to confirm by id\\|new or rated higher, and\\|may be the fix's" "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { echo "$x"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+    elif [ "$want" = ask ]; then outcome "$x" ask 'an earlier finding of this rule here said something else: `variable "size"` says it is in seconds.' variables.tf R1-F-001 || return 1
+    else outcome "$x" stop "" variables.tf R1-F-001 || return 1; fi
+  done <<'ROWS'
+.;known;MEDIUM
+.[0].severity = "LOW";known;LOW
+.[0].summary = "`variable \"size\"` names no unit.";ask;
+.[0].line = 7 | .[0].summary = "`variable \"size\"` takes text.";stop;
+.[0].severity = "HIGH";stop;
+.;none;
+ROWS
   # With no line on a file the fix left alone, an earlier one of the rule and file stands for one other: not for a second, not for
-  # one rated higher, and not on a file the fix changed.
+  # one rated higher, not on a file the fix changed, and not for one that names what the fix changed.
   x='def f($i; $r; $f; $m): {id: $i, rule_id: $r, severity: "MEDIUM", file: $f, line: null, summary: "The usage is old.", suggested_fix: "Write it."} + $m; {summary: "Nobody can run `resource \"null_resource\" \"b\"`."} as $n |'
-  BESIDE0="$(jq -c "$x"' . + [f("F-002"; "structure.z"; "main.tf"; {}), f("F-003"; "structure.y"; "extra.tf"; {}), f("F-004"; "structure.v"; "main.tf"; {})]' <<< "$E")" beside_run "$ONX" "$(jq -n -c "$x"' [f("F-102"; "structure.z"; "main.tf"; $n), f("F-103"; "structure.y"; "extra.tf"; $n), f("F-104"; "structure.v"; "main.tf"; $n + {severity: "HIGH"}), f("F-105"; "structure.z"; "main.tf"; $n + {summary: "Its text is short."})]')" &&
-    grep -qx 'not mergeable: 3 to confirm by id before a push, unless a round fixes them: R1-F-103, R1-F-104, R1-F-105' "$TMP/compare.out" && grep -qx 'already in the pull request: structure.z main.tf MEDIUM' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
+  BESIDE0="$(jq -c "$x"' . + [f("F-002"; "structure.z"; "main.tf"; {}), f("F-003"; "structure.y"; "extra.tf"; {}), f("F-004"; "structure.v"; "main.tf"; {}), f("F-006"; "structure.u"; "main.tf"; {})]' <<< "$E")" beside_run "$ONX" "$(jq -n -c "$x"' [f("F-102"; "structure.z"; "main.tf"; $n), f("F-103"; "structure.y"; "extra.tf"; $n), f("F-104"; "structure.v"; "main.tf"; $n + {severity: "HIGH"}), f("F-105"; "structure.z"; "main.tf"; $n + {summary: "Its text is short."}), f("F-106"; "structure.u"; "main.tf"; {summary: "Nothing sets `size` here."})]')" &&
+    grep -qx 'not mergeable: 4 to confirm by id before a push, unless a round fixes them: R1-F-103, R1-F-104, R1-F-105, R1-F-106' "$TMP/compare.out" && grep -qx 'already in the pull request: structure.z main.tf MEDIUM' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
   # The same words are the earlier one itself, wherever they stand, so the other one has nothing left to stand for it.
-  [ "$(JL -n -c 'include "fix-run"; def f($m): {rule_id: "r.a", severity: "HIGH", file: "a.tf", line: null, summary: $m, suggested_fix: ""}; [f("old")] as $e | [([f("new"), f("old")] | said_before($e; 0; "")), ([f("old"), f("new")] | said_before($e; 1; "")), ([f("new")] | said_before($e; 0; ""))]')" = '[false,false,true]' ] || return 1
+  [ "$(JL -n -c 'include "fix-run"; def f($m): {rule_id: "r.a", severity: "HIGH", file: "a.tf", line: null, summary: $m, suggested_fix: ""}; [f("old")] as $e | [([f("new"), f("old")] | said_before($e; 0; "")), ([f("old"), f("new")] | said_before($e; 1; "")), ([f("new")] | said_before($e; 0; "")),
+    ([f("new") | .severity = "LOW"] + [f("newer")] | said_before($e; (0, 1); "")), ([[f("old")], [f("old"), (f("new") | .may = {said: true}), f("other")]] | earlier | map(.summary) | join(" "))]')" = '[false,false,true,false,true,"old other"]' ] || return 1
   # The earlier one keeps its label beside another one of its tuple.
   [ "$(JL -n -r 'include "fix-run"; {id: "A", rule_id: "r.a", severity: "HIGH", file: "a.tf", line: 1, summary: "", suggested_fix: ""} as $a | [$a] | held_lines([$a | fp("")]; [$a, ($a | .may = {prior: true, why: "x"})])')" = 'already in the pull request: r.a a.tf:1 HIGH' ] || return 1
   # Beside the one that was known, the other takes no place away from it.
@@ -4364,19 +4393,31 @@ mutate "a longer name taken for the address" 's/ \+ "\(\?!\[A-Za-z0-9_-\]\)"\)\)
 mutate "a caller of a changed variable not asked about" 's/    if \[ -n "\$calls" \]; then/    if false; then/' t_calls
 mutate "a new variable no change for a caller" 's/ and \(\.declaration\.default \| IN\("null", "literal", "other"\)\)//' t_calls
 mutate "an engine that names no caller read as none" 's/ elif IN\(\$x \+ \$told\[\]\.dir\) then empty/ elif \$ex == null or IN(\$x + \$told[].dir) then empty/' t_calls
-mutate "an unchanged line of a caller clearing another finding" 's/if \[ -n "\$7" \]; then :\n  elif \[ "\$l" != - \]/if [ "\$l" != - ]/' t_calls
+mutate "an added variable with a validation breaking nobody" 's/; print "var\\x1f\$d\\n" if grep \{ \/\\bvalidation\\b\/ \} \@l//' t_calls
+mutate "an added sensitive output breaking nobody" 's/print "output\\x1f\$d\\n" if grep \{[^}]*\} \@l; //' t_calls
+mutate "a line moved within its directory taken for an added one" 's/, \[\$old, -1\]\)/)/' t_calls
+mutate "another fix in a caller taken for the same finding" 's/ and \(\$c == "" or \.suggested_fix == \$f\.suggested_fix\)//' t_calls
+mutate "a repeated finding counted twice" 's/  \| if \.k\[\$k\] then \. else/  | if false then . else/' t_prior
+mutate "a finding an earlier one stood for counted beside it" 's/\(\.\[\] \| \.\[\] \| select\(\.may\.said \| not\)\) as \$f/(.[] | .[]) as \$f/' t_prior
+mutate "an earlier finding given to the lower rated one first" 's/sort_by\(-\(\.value \| rank\), \.key\)/sort_by(.key)/' t_prior
+mutate "an unchanged line of a caller clearing another finding" 's/ \|\| \[ -n "\$7" \] \|\| \[ "\$\{e%% \*\}" = rated \]; then :/ || [ "\${e%% *}" = rated ]; then :/' t_calls
 mutate "an example the engine leaves out read as no caller" 's/ elif IN\(\$x \+ \$told\[\]\.dir\) then empty/ elif \$ex != null and \$ex.fallback == null then empty/' t_calls
 mutate "an added variable with a default counted for a caller" 's/, "literal", "other"\)\)\) \| \(\.file/, "literal", "other") | not) and false) | (.file/' t_calls
 mutate "an added output counted for a caller" 's/\[\(\$n\.added\[\] \| select\(test\("\(\\\\A\|:\)output\\\\\."\)\)\),/[/' t_calls
 mutate "evidence on another finding taken for the earlier one" 's/another: \(\$w != ""\)/another: false/' t_prior
-mutate "a doubt before the evidence" 's/if \[ "\$s" = stop \]; then jq/if [ -z "\$w" ] \&\& [ "\$s" = stop ]; then jq/' t_prior
+mutate "an old finding that names what the fix changed stopping the push" 's/if \[ "\$s" = stop \] && \{ \[ -z "\$w" \] \|\| \[ "\$added" = true \]; \}; then/if [ "\$s" = stop ]; then/' t_prior
+mutate "other words that name what the fix changed cleared by an unchanged line" 's/  if \[ "\$s" = stop \] \|\| \[ -n "\$7" \]/  if [ -n "\$7" ]/' t_prior
+mutate "an old finding rated lower taken for a new one" 's/  \[ "\$e" != lower \] \|\| /  true || /' t_prior
+mutate "an earlier finding standing for one rated higher" 's/ == \$k\[0:3\] and rank >= \(\$f \| rank\)\)/ == \$k[0:3])/' t_prior
+mutate "a doubt before the evidence" 's/\{ \[ -z "\$w" \] \|\| \[ "\$added" = true \]; \}; then jq/[ -z "\$w" ]; then jq/' t_prior
 mutate "an earlier finding with no line standing for two" 's/\$at != null and \$at < \(\$left \| length\)/\$at != null and (\$left | length) > 0/' t_prior
 mutate "an earlier finding with no line standing for one rated higher" 's/ and rank >= \(\$m \| rank\)//' t_prior
-mutate "an earlier finding with no line cleared on a changed file" 's/elif \[ "\$same_file" = true \] && J -e --argjson i/elif J -e --argjson i/' t_prior
+mutate "an earlier finding with no line cleared on a changed file" 's/elif \[ "\$same_file" = true \] && \[ -z "\$s" \]/elif [ -z "\$s" ]/' t_prior
+mutate "a name of what the fix changed cleared with no line" 's/elif \[ "\$same_file" = true \] && \[ -z "\$s" \]/elif [ "\$same_file" = true ]/' t_prior
 mutate "the earlier finding taken for the other one beside it" 's/\(\.summary \| IN\(\$said\[\]\) \| not\) and //' t_prior
 mutate "the label of an earlier finding lost beside another one" 's/\(\$all \| map\(select\(another \| not\) \| fp\(""\)\) \| counts\)/(\$all | map(fp("")) | counts)/' t_prior
 mutate "another earlier finding clearing a new one" 's/  if \[ -n "\$w" \]; then ask/  if false; then ask/' t_prior
-mutate "the earlier finding's own words not read" 's/if \. == \[\] or any\(\.\[\]; \. == \$f\.summary\) then/if . == [] then/' t_prior
+mutate "the earlier finding's own words not read" 's/\] as \$eq \|/] as \$read | [] as \$eq |/' t_prior
 mutate "a word of one letter taken for a name" 's/select\(\(\.said \| length\) > 1 or \(\(\.said\[0\] \| length\) > 1 and /select((.said | length) > 1 or (.said != [] and /' t_ask
 mutate "the word this taken for a name" 's/ and \.said != \["this"\]//' t_ask
 mutate "a reason under a finding that was there before" 's/\(select\(\$was \| not\) \| \.may/(.may/' t_prior

@@ -126,6 +126,7 @@ def addr:
 def fp($prefix):
   [.rule_id, (if $prefix == "" then .file elif .file == "." then $prefix else $prefix + "/" + .file end), addr, .severity];
 def open_sev: IN("CRITICAL", "HIGH", "MEDIUM");
+def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity];
 def verdict: if length == 0 then "clean" elif all(.[]; .severity == "LOW") then "nits" else "open" end;
 def counts: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
 # The MEDIUM or higher tuples whose count at $now is above their count at $pin.
@@ -219,12 +220,16 @@ def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(anoth
   | introduced_late($pin; $lb; $now; $late) as $all
   | {introduced: (introduced_late($pin; $lb; $now; $late + $bs) + [.attributable[] | select(.may.stop and (.severity | open_sev)) | fp("")] | unique),
      asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
+# Input: the findings of round 0 and each counted round's late ones, a list of lists. The earlier findings, each once: one a later
+# round repeated is no second one, nor is one that an earlier finding stood for.
+def earlier: reduce (.[] | .[] | select(.may.said | not)) as $f ({k: {}, l: []}; ($f | [fp(""), .summary, .suggested_fix] | tojson) as $k
+  | if .k[$k] then . else .k[$k] = true | .l += [$f] end) | .l;
 # Input: the round's findings, $e the earlier ones, repository-relative, $i the index of a finding with no line, $x the prefix.
-# Whether an earlier finding of its rule and file, rated as high or higher, stands for it: one for one, and none twice.
-def said_before($e; $i; $x): def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity]; . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
+# Whether an earlier finding of its rule and file, rated as high or higher, stands for it: one for one, the highest first.
+def said_before($e; $i; $x): . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
   | [$e[] | select(fp("")[0:2] == $k)] as $old | [$f | to_entries[] | select(.value | fp($x)[0:2] == $k)] as $now
   | ([$now[].value.summary] | unique) as $said | ([$old[].summary] | unique) as $told
-  | [$old[] | select((.summary | IN($said[]) | not) and rank >= ($m | rank))] as $left | [$now[] | select(.value.summary | IN($told[]) | not) | .key] as $new
+  | [$old[] | select((.summary | IN($said[]) | not) and rank >= ($m | rank))] as $left | [$now[] | select(.value.summary | IN($told[]) | not)] | sort_by(-(.value | rank), .key) | map(.key) | . as $new
   | ($new | index($i)) as $at | $at != null and $at < ($left | length);
 
 # Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already in the pull
@@ -542,9 +547,11 @@ def header: split(".") as $p | if $p[0] == "var" then "variable \"\($p[1])\"" el
   elif $p[0] | IN("output", "module", "provider", "check") then "\($p[0]) \"\($p[1])\"" else "resource \"\($p[0])\" \"\($p[1])\"" end;
 # Input: that report; $b as above. The variables and outputs by which the fix can break a caller, one for each directory: {d, what},
 # the declaration by its header. Those are the ones it dropped or changed, a description alone aside, and a variable it added
-# with no default. An added output, or an added variable with a default, breaks nobody.
-def faces($b): net as $n | [($n.added[] | select(test("(\\A|:)output\\."))),
-    ($b.triggers[] | select(.declaration.added == true and (.declaration.default | IN("null", "literal", "other"))) | (.file | dir_of | in_dir) + .address)] as $free
+# with no default. Any other added variable breaks nobody unless it holds a validation, and an added output unless it is
+# sensitive or ephemeral: $strict lists the directories where the fix may have added such a one, {k, d}.
+def faces($b; $strict): net as $n | [$strict[] | .k + " " + (.d | in_dir)] as $st | [($n.added[] | select(test("(\\A|:)output\\."))),
+    ($b.triggers[] | select(.declaration.added == true and (.declaration.default | IN("null", "literal", "other"))) | (.file | dir_of | in_dir) + .address)
+    | select((capture("\\A(?<d>[^:]*:)?(?<k>var|output)\\.") | .k + " " + (.d // "")) | IN($st[]) | not)] as $free
   | [(($n.added + $n.removed)[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>(?:var|output)\\.[^.]+)\\z") | {d: (.d // ""), a}),
     ($b.triggers[] | select((.address // "" | test("\\A(var|output)\\.[^.]+\\z")) and (.file | endswith(".tf"))) | {d: (.file | dir_of), a: .address})]
   | map(select(((.d | in_dir) + .a | IN($free[])) | not)) | group_by(.d) | map({d: .[0].d, what: (map(.a) | max | header)});
