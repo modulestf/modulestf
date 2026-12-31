@@ -1,4 +1,4 @@
-# Shared by suites that run a named case against mutated shell scripts or jq modules.
+# Shared by suites that run a named case against mutated shell scripts, jq modules or Perl files.
 mutation_shard_init() { # environment variable name, i/N or empty
   local name="$1" setting="$2"
   mutation_index=0 mutation_shard_index=0 mutation_shard_count=1
@@ -28,6 +28,7 @@ mutation_shard_next() {
 # heredoc under -n.
 check_mutant() { # description, directory of originals, paths to copies
   local name="$1" originals="$2" path file compared changed=false
+  local parser=()
   shift 2
   for path in "$@"; do
     file="${path##*/}"
@@ -35,6 +36,15 @@ check_mutant() { # description, directory of originals, paths to copies
       printf 'self-check: %s (empty mutant: %s)\n' "$name" "$file" >&2
       return 1
     fi
+    case "$file" in
+      *.sh) parser=(bash -n "$path") ;;
+      *.jq) parser=(jq -n -L "${path%/*}" "include \"${file%.jq}\"; empty") ;;
+      *.pl) parser=(perl -c "$path") ;;
+      *)
+        printf 'self-check: %s (unsupported mutant extension: %s)\n' "$name" "$file" >&2
+        return 1
+        ;;
+    esac
     compared=0
     cmp -s "$path" "$originals/$file" || compared=$?
     case "$compared" in
@@ -45,10 +55,7 @@ check_mutant() { # description, directory of originals, paths to copies
         return 1
         ;;
     esac
-    case "$file" in
-      *.sh) bash -n "$path" ;;
-      *.jq) jq -n -L "${path%/*}" "include \"${file%.jq}\"; empty" ;;
-    esac || {
+    "${parser[@]}" || {
       printf 'self-check: %s (mutant does not parse: %s)\n' "$name" "$file" >&2
       return 1
     }
@@ -63,6 +70,8 @@ check_mutant() { # description, directory of originals, paths to copies
 mutation_control() { # description, case function and its arguments
   local control_name="$1" control_key control_before="$fails" control_status
   shift
+  # Cached results assume equivalent fixtures on each invocation. Pass changed
+  # fixture inputs as distinct arguments so the case is checked again.
   # Bash 3.2 has no associative arrays. %q keeps each invocation on one line.
   printf -v control_key '%q ' "$@"
   case "${mutation_controls_passed-}" in *$'\n'"$control_key"$'\n'*) return 0 ;; esac

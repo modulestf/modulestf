@@ -339,6 +339,8 @@ guard="$TMP/mutation-guard"
 mkdir -p "$guard/original" "$guard/copy"
 printf 'true\n' > "$guard/original/sample.sh"
 printf 'def sample: true;\n' > "$guard/original/sample.jq"
+printf 'sub sample { return 1; }\n' > "$guard/original/sample.pl"
+printf 'original\n' > "$guard/original/sample.txt"
 guard_refuses() { # description, expected diagnostic, mutation, file
   local msg status
   cp "$guard/original/$4" "$guard/copy/$4"
@@ -349,7 +351,9 @@ guard_refuses "unchanged" "unchanged mutant" 's/absent/false/' sample.sh
 guard_refuses "empty" "empty mutant: sample.sh" 's/.*//s' sample.sh
 guard_refuses "invalid Bash" "mutant does not parse: sample.sh" 's/true/if/' sample.sh
 guard_refuses "invalid jq" "mutant does not parse: sample.jq" 's/true//' sample.jq
-guard_refuses "invalid Perl" "mutation command failed" 's/[' sample.sh
+guard_refuses "invalid Perl mutant" "mutant does not parse: sample.pl" 's/return 1;/return ( ;/' sample.pl
+guard_refuses "unsupported extension" "unsupported mutant extension: sample.txt" 's/original/modified/' sample.txt
+guard_refuses "invalid Perl substitution" "mutation command failed" 's/[' sample.sh
 guard_refuses "undeclared Perl variable" "mutation command failed" 's/true/$v/' sample.sh
 guard_refuses "uninitialized Perl sort variable" "mutation command failed" 's/true/true$b/' sample.sh
 cp "$guard/original/sample.sh" "$guard/copy/sample.sh"
