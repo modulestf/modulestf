@@ -3005,6 +3005,30 @@ t_swap() { # review-run.sh copy -> 0 when no module root call took the tree
 }
 t_swap "$RR"; check "prepare: a module root under a link in the merge base worktree takes the files list" $?
 rmut "prepare not checking the module root of the tree" 's/\[ "\$new_module" = true \] \|\| ! base_root_ok "\$prefix" \|\| bmod=/[ "\$new_module" = true ] || bmod=/' t_swap
+# --repository-root (behaviour-pass.md, Example Floors): classify gets it only when both trees are the
+# whole repository, so with no module root prefix and a merge base tree that holds the module root.
+rroot_log() { [ "$(grep -c '^behaviour classify ' "$STUB_LOG")" -ge 1 ] && [ "$(grep -c -- '--repository-root' "$STUB_LOG")" = "$1" ]; }
+t_rroot() { # review-run.sh copy -> 0 when the root module's classify got the flag beside its base tree
+  mkrepo widget; ghfiles open false APPROVED; : > "$STUB_LOG"; mrprep "$1" ""; local s=1
+  rroot_log 1 && grep -q "^behaviour classify .*--dir $RUN/clone .*--base $RUN/base --repository-root " "$STUB_LOG" && s=0
+  run_rr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+}
+t_rroot_pfx() { # neither the module root run nor the depth's run on the repository root gets it
+  mbt_setup; : > "$STUB_LOG"; mrprep "$1" ""; local s=1
+  rroot_log 0 && grep -q "^behaviour classify .*--base $RUN/base/modules/a " "$STUB_LOG" && s=0
+  run_rr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+}
+t_rroot_new() { # a new module has no base tree for classify
+  mkempty widget; ghfiles open false APPROVED; : > "$STUB_LOG"; mrprep "$1" ""; local s=1
+  rroot_log 0 && s=0
+  run_rr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+}
+t_rroot "$RR"; check "prepare: classify on a repository's root module gets --repository-root beside the merge base tree" $?
+t_rroot_pfx "$RR"; check "prepare: no classify run gets --repository-root under a module root prefix" $?
+t_rroot_new "$RR"; check "prepare: a new module's classify gets no --repository-root" $?
+rmut "classify not told it has both whole trees" 's/ \$\{rroot\[\@\]\+"\$\{rroot\[\@\]\}"\}//' t_rroot
+rmut "classify told it has whole trees under a module root prefix" 's/rroot=\(\); \[ -n "\$prefix" \] \|\| /rroot=(); /' t_rroot_pfx
+rmut "classify told it has whole trees with no base tree" 's/rroot=\(\); (\[ -n "\$prefix" \] \|\| )\[ "\$\{#bmod\[\@\]\}" = 0 \] \|\| /rroot=(); $1/' t_rroot_new
 # The skip rules of AFF_COVERS, on the filter taken from the script.
 AC_SRC() { awk '/^AFF_COVERS=/ { on = 1 } on { print } on && /'"'"'$/ { exit }' "${1:-$RR}"; }
 acv() { # script, files list JSON, changed JSON -> 0 when the report counts

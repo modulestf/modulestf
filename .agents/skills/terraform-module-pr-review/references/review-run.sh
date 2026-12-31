@@ -645,9 +645,12 @@ cmd_prepare() {
       broot="$RUN/base"; bt=(--base "$RUN/base")
       [ "$new_module" = true ] || ! base_root_ok "$prefix" || bmod=(--base "$RUN/base${prefix:+/$prefix}")
     fi
+    # Both trees are the whole repository, checked out at the pinned head and merge base: only then
+    # can the engine say that no configuration loads an example (behaviour-pass.md, Example Floors).
+    local rroot=(); [ -n "$prefix" ] || [ "${#bmod[@]}" = 0 ] || rroot=(--repository-root)
     stats_for behaviour classify
     bash "$HERE/behaviour-pass.sh" classify --facts "$facts" --dir "$mroot" --diff "$RUN/host/files.json" \
-      --prefix "$prefix" ${bmod[@]+"${bmod[@]}"} ${sch[@]+"${sch[@]}"} ${SPASS[@]+"${SPASS[@]}"} \
+      --prefix "$prefix" ${bmod[@]+"${bmod[@]}"} ${rroot[@]+"${rroot[@]}"} ${sch[@]+"${sch[@]}"} ${SPASS[@]+"${SPASS[@]}"} \
       --out "$RUN/behaviour" > "$RUN/state/classify.out" 2>&1
     if [ -f "$RUN/behaviour/behaviour.json" ]; then behaviour=classified
     else behaviour="not-run: $(head -c 64 "$RUN/behaviour/status" 2> /dev/null | tr -cd 'a-z -')"; fi

@@ -4282,5 +4282,112 @@ mutate "the wording not named by the leak scan" 's/\n             \+ \[\$dec\[\]
 mutate "wording outside its grammar taken" 's/and \(\.choice == null or \(\.choice \| type == "string" and length <= 200/and (true or (.choice | type == "string" and length <= 200/' t_od_bad_choice
 mutate "an owner decision with an unknown key taken" 's/    and keys == \["address", "choice", "file", "rule_id"\]\n//' t_od_bad_shape
 mutate "the cap of 20 owner decisions dropped" 's/type == "array" and length > 0 and length <= 20 and all\(\.\[\]; type == "object"\n    and keys == \["address"/type == "array" and length > 0 and all(.[]; type == "object"\n    and keys == ["address"/' t_od_cap
+# --- Terraform floors in examples (verdict.md, Terraform floors in examples): a trigger
+# behaviour-pass.sh marked example_floor is judged by that example's own plan: approve with nits at
+# best, listed as information. Anything else keeps it an unknown at rule 4.
+XF='{id: "T-001", file: "examples/complete/versions.tf", line: 2, category: "provider-version-floor-change", state: "unverifiable", example_floor: true}'
+RXF() { runf "xf-$1" '.plan_ran = true | .behaviour.triggers = ['"$XF"'] | '"${2:-.}"; }
+XFRAT='No finding is open, and an example raises or adds its Terraform version floor. The example planned on one Terraform release, which need not be the floor itself, so approve with nits is the best verdict (ladder rule 7).'
+XFROW='- Planned: `examples/complete/versions.tf:2`: `examples/complete` planned at the head with its new Terraform version floor, on one release that need not be the floor itself.'
+XFGAP='- Behaviour change at `examples/complete/versions.tf:2` (provider-version-floor-change): not verified.'
+cat > "$TMP/want-xf.md" <<WANT
+The change looks right.
+
+**Good to merge, with nits.**
+
+$XFRAT
+
+Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 1 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified.
+
+Terraform version floors in examples, judged by each example's own plan: 1.
+
+### Terraform floors in examples
+
+$XFROW
+WANT
+t_xf() {
+  render "$NONE" "" "" "$(RXF f)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
+    && cmp -s "$O/comment.md" "$TMP/want-xf.md" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+}
+t_xf_keep() { # run update [findings] [host] -> rule 4, the trigger in section 5, nothing judged
+  render "${2:-$NONE}" "${3:-}" "" "$(RXF "k$oc" "$1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] && grep -qxF -- "$XFGAP" "$O/comment.md" && ! grep -qF -- '- Planned:' "$O/comment.md"
+}
+t_xf_mark() { t_xf_keep '.behaviour.triggers |= map(del(.example_floor))'; }
+t_xf_noplan() { t_xf_keep '.plan_ran = false'; }
+t_xf_own() { t_xf_keep '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/complete", reason: "budget"}]}'; }
+t_xf_scope() { t_xf_keep ".depth = $(dep focused '.examples_selected = ["examples/other"] | .examples_out_of_scope = ["examples/complete"]')"; }
+t_xf_compat() { t_xf_keep . "$(f compat.version-constraint-raised LOW examples/complete/main.tf 3 "The example narrows a version constraint." "needs decision: (a) keep (b) revert." | list xfc)"; }
+t_xf_prefix() {
+  render "$NONE" "$(host xfp '.prefix = "modules/a"')" "" "$(RXF pfx)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF -- 'examples/complete/versions.tf:2` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF -- '- Planned:' "$O/comment.md"
+}
+t_xf_other() { # another example not planned is an unknown of its own, and this trigger stays judged
+  render "$NONE" "" "" "$(RXF oth '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/other", reason: "budget"}]}')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF -- "$XFROW" "$O/comment.md" && ! grep -qxF -- "$XFGAP" "$O/comment.md"
+}
+t_xf_low() { # beside a LOW finding the LOW rationale stands and the trigger is still listed
+  render "$(f examples.disabled-call-missing LOW examples/complete/main.tf null "No example turns the module off." "Add a disabled call." | list xfl)" "" "" "$(RXF l)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && ! grep -qxF "$XFRAT" "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
+}
+t_xf_med() { render "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "" "$(RXF m)"; [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
+t_xf_floors() { # Check A's reading of the same directory does not lift the cap, and counts no provider floor
+  render "$NONE" "" "" "$(RXF fl '.floors = {head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: "examples/complete", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true}]}')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && cmp -s "$O/comment.md" "$TMP/want-xf.md"
+}
+t_xf_own_block() { # over our own cleared request for changes: COMMENT, the block stands
+  render "$NONE" "$HOWN" "" "$(RXF own "$EOKX")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"
+}
+t_xf_covered() { # beside covered skips, as a provider floor Check A judged
+  rc "$(F556C)" "$(R556K xf '.behaviour.triggers += ['"$XF"' | .id = "T-002"]')" "$H556N"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && grep -qF '### Examples not planned' "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
+}
+t_xf_acc() { acc7_caps "$(RXF acc)"; }
+t_xf; check "example floor: alone it is approve with nits, COMMENT, STANDARD, byte for byte, accepted by host-pass.sh" $?
+t_xf_mark; check "example floor: a trigger with no mark stays an unknown" $?
+t_xf_noplan; check "example floor: no plan pass leaves it an unknown" $?
+t_xf_own; check "example floor: its own example not planned leaves it an unknown" $?
+t_xf_scope; check "example floor: its own example out of scope leaves it an unknown" $?
+t_xf_compat; check "example floor: a compat finding in the example's directory leaves it an unknown" $?
+t_xf_prefix; check "example floor: a module root prefix leaves it an unknown" $?
+t_xf_other; check "example floor: another example not planned is its own unknown and the trigger stays judged" $?
+t_xf_low; check "example floor: beside a LOW finding the LOW rationale stands and the trigger is listed" $?
+t_xf_med; check "example floor: a MEDIUM finding still blocks" $?
+t_xf_floors; check "example floor: provider floors read in the same directory do not lift the cap" $?
+t_xf_own_block; check "example floor: over a cleared block of ours it proposes COMMENT and says the block stands" $?
+t_xf_covered; check "example floor: beside covered skips the skips stay covered" $?
+t_xf_acc; check "accept --run: a forged approve over an example floor is refused" $?
+xf_bad() { render "$NONE" "" "" "$(RXF "b$oc" ".behaviour.triggers[0] |= ($1)")"; [ "$ST" = 2 ] && empty_out; }
+t_xf_state() { xf_bad '.state = "covered"'; }
+t_xf_false() { xf_bad '.example_floor = false'; }
+t_xf_cat() { xf_bad '.category = "literal-argument-change"'; }
+t_xf_also() { xf_bad '.also_categories = ["literal-argument-change"]'; }
+t_xf_file() { xf_bad '.file = "modules/a/versions.tf"'; }
+t_xf_state; check "refused: an example floor on a trigger that is not unverifiable" $?
+t_xf_false; check "refused: an example floor that is not true" $?
+t_xf_cat; check "refused: an example floor of another category" $?
+t_xf_also; check "refused: an example floor with a merged category" $?
+t_xf_file; check "refused: an example floor outside examples/" $?
+mutate "an unmarked example floor judged" 's/if \.example_floor == true and \(\$gone/if .category == "provider-version-floor-change" and (\$gone/' t_xf_mark
+mutate "an example floor judged with no plan pass" 's/ or \(\$run\.plan_ran \| not\) or \$h\.prefix != ""/ or \$h.prefix != ""/' t_xf_noplan
+mutate "an example floor judged with its own example not planned" 's/\(\[\$run\.coverage\.unplanned\[\]\.dir\] \+ (\(\$run\.depth\.examples_out_of_scope \/\/ \[\]\))\) as \$gone/$1 as \$gone/' t_xf_own
+mutate "an example floor judged with its own example out of scope" 's/(\(\[\$run\.coverage\.unplanned\[\]\.dir\]) \+ \(\$run\.depth\.examples_out_of_scope \/\/ \[\]\)\) as \$gone/$1) as \$gone/' t_xf_scope
+mutate "an example floor judged beside a compat finding" 's/\n             and \(any\(\$findings\[\]; \(\.rule_id \| startswith\("compat\."\)\) and \(\.file \| file_dir\) == \$d\) \| not\)\n/\n/' t_xf_compat
+mutate "an example floor judged under a module root prefix" 's/ or \(\$run\.plan_ran \| not\) or \$h\.prefix != ""/ or (\$run.plan_ran | not)/' t_xf_prefix
+mutate "rule 7 not reached by an example floor" 's/ or \.example_floors > 0 or / or /' t_xf
+mutate "Check A's reading kept beside an example floor" 's/then del\(\.floor\) \+ \{example_floor_judged: true\}/then (if .floor == true then . else . + {example_floor_judged: true} end)/' t_xf_floors
+mutate "the example floor rationale dropped" 's/\n    elif \$r == 7 and \(any\(\$f\[\]; \.severity == "LOW"\) \| not\) and \$in\.example_floors > 0 then tx\("rationale-7-example-floor"\)//' t_xf
+mutate "the example floor section dropped" 's/     \+ section\("Terraform floors in examples"/     + [] + section("dropped"/' t_xf
+mutate "the example floor count line dropped" 's/\n    \+ \(\$b \| example_floor_count[^\n]*//' t_xf
+mutate "What to do with no item rendered beside an example floor" 's/ or \(\$l\.example_floors > 0 and \$items == \[\]\)//' t_xf
+mutate "an example floor counted as a gap" 's/def floor_ok: \.floor == true or example_floor_ok;/def floor_ok: .floor == true;/' t_xf
+mutate "an example floor on a trigger that passed accepted" 's/\(\.example_floor == true and \.state == "unverifiable"\n/(.example_floor == true\n/' t_xf_state
+mutate "an example floor of another category accepted" 's/\n              and \.category == "provider-version-floor-change" and \(\.file \| test\("\^examples/\n              and (.file | test("^examples/' t_xf_cat
+mutate "an example floor outside examples/ accepted" 's/ and \(\.file \| test\("\^examples\/\[A-Za-z0-9\._-\]\+\/\[\^\/\]\+\\\\\.tf\$"\)\)\n              and \(has\("also_categories"\)/\n              and (has("also_categories")/' t_xf_file
+mutate "an example floor with a merged category accepted" 's/and \(has\("also_categories"\) or has\("complete"\)/and (has("complete")/' t_xf_also
+mutate_hp "an example floor not a rule 7 cause" 's/\n  or \.example_floor == true\n/\n/' t_xf_acc
+
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi
