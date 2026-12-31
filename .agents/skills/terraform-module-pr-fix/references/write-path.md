@@ -278,14 +278,16 @@ One function, `in_force` of `fix-run.jq`, reads the log, and `decide`, a round's
 An answer goes on to a finding of a later review only when both have the same rule, the same file and the same block, named by both, and no review of the run holds two of those. The severity and the words may differ, since a reviewer words its finding anew every round. Nobody is asked, and the run goes on:
 
 - With the same summary and fix, `compare` prints one line: `same words again, as you answered <item>: <id> <file>:<line>: <summary>`.
-- With other words, `compare` and `decisions` print one line with the new words and the answer: `answered as <item>, new words: <id> <file>:<line>: <words>; your answer: <choice>`. The gate lists every carry of the run, also one of an earlier round and when the last review is clean, with both texts whole, as `new |` and `before |`, or as `both |` when they are the same, so the user can object before the push. Under it stands how to give another answer, or `replaced since by your answer on <item>`. While a round is left `decide` takes another answer on that finding, also when a round applied the earlier one. After the last round the gate says that another answer takes a new run.
+- With other words, `compare` and `decisions` print one line with the new words and the answer: `answered as <item>, new words: <id> <file>:<line>: <words>; your answer: <choice>`. The gate prints one block for each answer that a later finding of the run took over, also when the last review is clean: `your answer on <item>: <choice>`, then each text it was given or taken for, once and whole, under `for <ids>:`, so the user can object before the push, and one line `another answer:`, which names `decide` only where `decide` takes one, or `replaced since by your answer on <item>`. While a round is left `decide` takes another answer on that finding, also when a round applied the earlier one. After the last round the gate says that another answer takes a new run.
 
-Every other finding is a new one. When the user answered a finding of the same rule in the same file before, it is an open decision, and nothing is taken over: `decisions` shows its words, the words of the earlier finding as `before | you answered <item>: <summary>` and the earlier answer as `choice | the same answer as before: <choice>`. When the user takes that choice, record the earlier words as the new choice. A round does not edit for a finding that waits: its task lists it as `Waiting for the user:`.
+Every other finding is a new one. When the user answered a finding of the same rule in the same file of an earlier review, it is an open decision; findings of one review never bear on each other. It is a question then, and nothing is taken over: `decisions` shows its words, the words of the earlier finding as `before | you answered <item>: <summary>` and the earlier answer as `choice | the same answer as before: <choice>`. When the user takes that choice, record the earlier words as the new choice. A round does not edit for a finding that waits: its task lists it as `Waiting for the user:`.
+
+The maintainer's question of the last round belongs to the finding with its id. It is shown on a finding of a later review only when that one took over the user's answer, or when one finding and one answer share the block. A question that belongs to another finding is shown as `on <id>, a finding of an earlier review: <question>`.
 
 | The later finding, against the answered one | The next round | `decide` with the earlier id |
 |---|---|---|
 | Same block, same words, once in each review | The answer holds, one line; the text at the gate | Recorded on the new id; refused when a round applied the answer |
-| Same block, other words, once in each review | The answer holds, one line with the new words and the answer; both texts at the gate | Recorded on the new id; when a round applied the answer, only with the new id |
+| Same block, other words, once in each review | The answer holds, one line with the new words and the answer; every text at the gate | Recorded on the new id; when a round applied the answer, only with the new id |
 | Another block, no block named by one or both, or two of them | Asked, with the earlier finding and answer shown | Refused; `decisions` lists the ids of the last review |
 
 - When no round is left to take an answer, `compare` prints `open for a new run: <n>` and each such finding with its words, and the gate prints it as `open item: <id>` with its words and `not taken over: your answer on <item>: <choice>`.
@@ -419,6 +421,8 @@ After round n, the first row that holds decides:
 | 4 | No item of the previous reviewed round's open set is gone from this round's, counted as a multiset | Stop: no progress |
 | 5 | n is 3 | Stop: the last round |
 | 6 | Otherwise | The next round may start |
+
+Rounds are judged in order. `round` refuses while an earlier round has its work in the tree and no comparison, and `compare` refuses a round older than one already compared. Each says what to run next.
 
 `round` counts every round it started, a failed attempt included: one with no commit, no review or no comparison still uses its number, and `round` refuses a fourth. A round starts only when the last comparison did not stop, or the user [decided](#decisions) an item after it.
 

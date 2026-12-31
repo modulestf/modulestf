@@ -662,6 +662,11 @@ cmd_round() {
   local n=1 k last
   for k in 1 2 3; do [ -d "$RUN/rounds/$k" ] && n=$((k + 1)); done
   [ "$n" -le "$LIMIT" ] || fail "round $LIMIT was the last; the loop stops"
+  # Rounds are judged in order: the next one starts from the review of this one, and so do the answers it takes over.
+  for k in 1 2 3; do
+    [ -d "$RUN/rounds/$k" ] && round_done "$k" && [ ! -f "$RUN/rounds/$k/review.json" ] || continue
+    fail "round $k has its work in the tree and no review has judged it, so round $n cannot start; next: verify $RUN --round $k, the reviewer, then compare $RUN --round $k --findings <file>"
+  done
   last="$(last_reviewed)"
   # A decision the user made after the last review reopens a stopped loop, within the round limit.
   if [ "$last" != 0 ] && jq -e '.decision.stop' "$RUN/rounds/$last/review.json" > /dev/null &&
@@ -1650,6 +1655,10 @@ cmd_compare() {
   [ "${3-}" = --findings ] && f="${4-}" || die "compare needs --round <n> --findings <file>"
   round_arg "$1" "$2"
   [ ! -e "$RD/review.json" ] || fail "round $ROUND has a review already"
+  local later; for later in 1 2 3; do
+    [ "$later" -gt "$ROUND" ] && [ -f "$RUN/rounds/$later/review.json" ] || continue
+    fail "round $ROUND cannot be compared any more: round $later is, and its review judged this round's work too; next: decisions $RUN, then round $RUN or gate $RUN"
+  done
   round_done "$ROUND" || fail "round $ROUND has no commit: a refused round is not compared; start the next one"
   [ -f "$f" ] && J -e 'include "fix-run"; findings_ok' "$f" > /dev/null || fail "the findings are not a findings list"
   if [ -f "$RD/dispositions.json" ]; then
@@ -1795,7 +1804,7 @@ gate_check() {
     | (([$pin[0][], .late[]?] | map(fp(""))) + $lb) as $p
     | [.attributable[] | select(fp("") | IN($p[]))] as $held | [.unattributed[] | select(.severity | open_sev)] as $un
     | ([$held[] | select(.severity | open_sev)] + $un | select(length > 0) | "not mergeable: \(length) blocking " + (if length == 1 then "finding" else "findings" end) + " that the fix is not known to have caused still open; the push does not fix " + (if length == 1 then "it" else "them" end)),
-      ($held | held_lines($pv; $all)), ($un[] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)")' "$RUN/rounds/$last/review.json" > "$r/late.txt" || echo "the open findings cannot be listed"
+      ($held | held_lines($pv; $all; finding_text)), ($un[] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)", finding_text)' "$RUN/rounds/$last/review.json" > "$r/late.txt" || echo "the open findings cannot be listed"
   # The push precondition: at least one item resolved, no MEDIUM or higher introduced.
   local disp='[]' k
   disp="$(counted_table dispositions.json)" || disp='[]'
@@ -1918,14 +1927,14 @@ cmd_gate() {
     # Uncapped: the user decides the push with every finding it leaves open, and every decision, in view.
     cat "$RUN/gate/late.txt"
     # What the last review still says and no line above names: a LOW, and what somebody has to look up.
-    J -r --slurpfile h "$RUN/gate/held.json" 'include "fix-run"; (.attributable[] | select(.severity == "LOW" and (.id | IN($h[0][]) | not)) | "still open: \(.id) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " LOW"),
+    J -r --slurpfile h "$RUN/gate/held.json" 'include "fix-run"; (.attributable[] | select(.severity == "LOW" and (.id | IN($h[0][]) | not)) | "still open: \(.id) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " LOW", finding_text),
       ((.attributable + .unattributed)[] | select(.rule_id | IN("review.check-not-run", "review.verification-incomplete")) | "to look up: \(.id) \(.file | shown): \(.summary[0:160] | shown)")' "$RUN/rounds/$last/review.json"
     callers "$(G write-tree)"
     decided_lines
     round_items "$last" > "$RUN/gate/items.json" || fail "the items cannot be read"
-    # Every finding of the run that took an answer over, both texts whole, also when the last review has none: the push is
+    # Every answer a later finding of the run took over, with each text whole, also when the last review has none: the push is
     # the user's last chance to object.
-    J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile i "$RUN/gate/items.json" 'include "fix-run"; carried_over([$i[0][].id]; $no; $r)' "$RUN/in-force.json"
+    J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile i "$RUN/gate/items.json" 'include "fix-run"; carried_over($i[0]; $no; $r)' "$RUN/in-force.json"
     open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
       + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end),
       (select(.source == "finding") | (.text | split("\n")[] | "  | " + shown), (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'

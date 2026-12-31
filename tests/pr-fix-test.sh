@@ -2700,7 +2700,7 @@ t_engine_() { # what the engine reads: every declared form, a move in the direct
   rm "$RUN/clone/after.tf" "$RUN/clone/bom.tf" "$RUN/clone/masked.tf"
   sq_refused 1 "$RMS output.after" "$RMS output.bom" "$RMS output.masked" || return 1
   sq_round 2 && cat "$RUN/clone/moved.tf" >> "$RUN/clone/variables.tf" && rm "$RUN/clone/moved.tf" && sq_ok 2 || return 1
-  sq_round 3 && printf 'variable "x" {\n' >> "$RUN/clone/variables.tf" && sq_refused 3 'declarations unreadable: variables.tf (parse-error)' && sq_end || return 1
+  sq_end; sq_run "$SO" "$SR0" && printf 'variable "x" {\n' >> "$RUN/clone/variables.tf" && sq_refused 1 'declarations unreadable: variables.tf (parse-error)' && sq_end || return 1
   # A file of the author the engine does not read, in a directory the fix touches; another directory is no matter.
   sq_run "$SJ" "$SR0" && printf '# x\n' >> "$RUN/clone/main.tf" && sq_refused 1 'declarations unreadable: j.tf.json (json)' || return 1
   sq_round 2 && printf '# x\n' >> "$RUN/clone/examples/complete/main.tf" && sq_ok 2 || return 1
@@ -2798,7 +2798,7 @@ t_held_() { # the second pilot: round 0 missed a HIGH of the pull request, round
   sq_disp 2 '[{"item": "R1-F-001", "decision": "needs-decision", "question": "Which input wins?"}]'
   printf '# x\n' >> "$RUN/clone/examples/complete/main.tf"; sq_ok 2 && sq_compare 2 "$TMP/held.json" && sq_has "$TMP/c.out" 'loop: stop, every open item is non-actionable' || return 1
   fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
-  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 1' '  question | Which input wins?' && grep -q '^  | Fix: needs decision: which input wins. (a) .* (b) ' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 1' '  question | on R1-F-001, a finding of an earlier review: Which input wins?' && grep -q '^  | Fix: needs decision: which input wins. (a) .* (b) ' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
   # Refused: an unknown item, one drafted only, a choice that is empty, holds a line break or an escape. None records anything.
   local c; for c in "F-009|b" "V-501|b" "R2-F-001| " "R2-F-001|b"$'\n'more "R2-F-001|b"$'\033'[2J; do fr decide "$RUN" --item "${c%%|*}" --choice "${c#*|}" > "$TMP/d.out" 2>&1 && { echo "took $c"; return 1; }; done
   [ ! -e "$RUN/decisions.json" ] || return 1
@@ -2890,6 +2890,8 @@ run t_shown "decisions: control and direction characters of findings and drafts 
 
 t_baseline_() { # a round that committed and was never compared: the next step takes its wrapper as the baseline
   wrap_run "$WB" "$WH" "$ROUND0B" && raise versions.tf 6.46 6.50 && fr wrappers "$RUN" --round 1 > /dev/null 2>&1 && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
+  fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
+  grep -q '^fix-run.sh: round 1 has its work in the tree and no review has judged it' "$TMP/r.out" && jq -c '.[:1]' <<< "$ROUND0B" > "$TMP/b1.json" && fr compare "$RUN" --round 1 --findings "$TMP/b1.json" > "$TMP/c.out" 2>&1 || { cat "$TMP/r.out" "$TMP/c.out"; return 1; }
   next_round 2 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: unchanged wrappers/versions.tf' "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
   raise versions.tf 6.50 6.60 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: updated wrappers/versions.tf' "$TMP/w.out" && sq_end
 }
@@ -3077,7 +3079,25 @@ TABLE
     def said($id; $a; $d; $q): f($id; $a) + {round: 1, done: true, counted: true, decision: $d, reason: null, question: $q};
     {records: [], reviewed: [0, 1], said: [said("F-2"; ""; "needs-decision"; "Which?"), said("F-1"; b; "apply"; null)], refused: [], gone: []} | in_force as $f
     | [f("R1-1"; b)] | with_decisions($f) | with_state[0] | "\(.open) \(.question)"')"
-  [ "$got" = 'the last round left it to the user Which?' ] || { echo "$got"; return 1; }
+  [ "$got" = 'the last round left it to the user on F-2, a finding of an earlier review: Which?' ] || { echo "$got"; return 1; }
+  # Whose question it is: "<what round 1 said, as id, block and question>|<the findings now>|<each with its question>".
+  want="$(cat <<'TABLE'
+1A:p 2A:q|1A 2A|1=p 2=q
+2A:q 1A:p|1A 2A|1=p 2=q
+1A:p|3A|3=p
+1A:p 2A:q|3A|3=on 1, a finding of an earlier review: p/on 2, a finding of an earlier review: q
+1A:p|3A 4A|3=on 1, a finding of an earlier review: p 4=on 1, a finding of an earlier review: p
+1A:p 2B:q|3A 4B|3=p 4=q
+1A:p 2-:q|3A|3=p/on 2, a finding of an earlier review: q
+1-:p 2-:q|1- 2-|1=p 2=q
+1A:p|1A 3A|1=p 3=-
+1A:p|3B|3=on 1, a finding of an earlier review: p
+TABLE
+)"
+  got="$(printf '%s\n' "$want" | JL -R -r 'include "fix-run"; def f: {id: .[0:1], text: "w", source: "finding", apply: true, removes: null, fingerprint: (["r.x", "main.tf", (if .[1:2] == "-" then "" else "variable \"\(.[1:2])\"" end), "LOW"] | tojson)};
+    split("|") as [$a, $b] | {records: [], reviewed: [0], refused: [], gone: [], said: [$a | split(" ")[] | . as $w | f + {round: 1, done: false, counted: false, decision: "needs-decision", reason: null, question: ($w | split(":")[1])}]} | in_force as $f
+    | "\($a)|\($b)|" + ([$b | split(" ")[] | f] | with_decisions($f) | with_state | map("\(.id)=\(.question // "-" | gsub("\n"; "/"))") | join(" "))')"
+  [ "$got" = "$want" ] || { diff <(printf '%s\n' "$want") <(printf '%s\n' "$got"); return 1; }
   # In other words, after a round left it open and the tree lost an address the answer let go: a question again.
   got="$(JL -n -r 'include "fix-run"; def f($id; $w): {id: $id, text: $w, source: "finding", apply: true, removes: null, fingerprint: (["r.x", "main.tf", "variable \"A\"", "LOW"] | tojson)};
     {records: [{basis: 0, rounds: 0, choice: "c", remove: ["g"], keep: [], keep_inputs: false} | decision([]; f("F-1"; "w") + {replaces: []})], reviewed: [0, 1], refused: [], gone: ["g"],
@@ -3131,14 +3151,14 @@ t_reword_() { # the same block in other words: the answer goes on, the new words
     k="${e#*|}"; printf '%s\n' "${k%|*}" > "$TMP/q.json"; L="answered as F-005, new words: R1-F-001 main.tf:41: ${e##*|}; your answer: Leave the inputs out."
     sq_compare 1 "$TMP/q.json" && sq_has "$TMP/c.out" "$L" && ! grep -q 'open decisions\|same words again\|open for a new run' "$TMP/c.out" || { cat "$TMP/c.out"; return 1; }
     fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 0' "$L" "next: nothing waits for the user; when the user objects to an answer beside its new words: decide $RUN --item <id> --choice <the user's words>" && ! grep -q 'in the patch' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
-    GATE && sq_has "$TMP/gate.last" "$L" "  new | $(jq -r '.[0].summary' "$TMP/q.json")" '  new | Fix: Add `threshold`.' "  before | $(jq -r '.[0].summary' <<< "$A")" '  before | Fix: Add the inputs.' "  another answer: decide $RUN --item R1-F-001 --choice <the user's words>, then a round, not this push" && ! grep -q '^open item' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+    GATE && sq_has "$TMP/gate.last" 'your answer on F-005: Leave the inputs out.' '  for F-005:' '  for R1-F-001 main.tf:41:' "    | $(jq -r '.[0].summary' "$TMP/q.json")" '    | Fix: Add `threshold`.' "    | $(jq -r '.[0].summary' <<< "$A")" '    | Fix: Add the inputs.' "  another answer: decide $RUN --item R1-F-001 --choice <the user's words>, then a round, not this push" && ! grep -q '^open item' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
     # The user objects at the gate: taken, also after a round applied the first answer, and the next round carries it out.
     fr decide "$RUN" --item R1-F-001 --choice "Add it here." > "$TMP/d.out" 2>&1 && sq_round 2 && grep -qx 'Answer of the user on R1-F-001: Add it here.' "$RUN/rounds/2/task.md" && ! grep -q 'Leave the inputs out' "$RUN/rounds/2/task.md" && sq_end || { cat "$TMP/d.out"; return 1; }
   done
   # After the last round the gate names it and the way out is a new run.
   oau_run "$A" && sq_disp 1 '[{"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/oau1.json" && sq_round 2 && printf 'x\n' > "$RUN/clone/Makefile" && ! sq_commit 2 && sq_round 3 && printf '# 3\n' >> "$RUN/clone/outputs.tf" && sq_ok 3 && printf '%s\n' "$V" > "$TMP/q.json" && sq_compare 3 "$TMP/q.json" || return 1
   L='answered as F-005, new words: R3-F-001 main.tf:41: `resource "aws_cloudwatch_metric_alarm" "dlq"` lacks inputs. Fix: Add `threshold`.; your answer: Leave the inputs out.'
-  sq_has "$TMP/c.out" "$L" && ! grep -q 'open for a new run' "$TMP/c.out" && GATE && sq_has "$TMP/gate.last" "$L" '  new | Fix: Add `threshold`.' '  before | Fix: Add the inputs.' '  another answer: do not push, start a new run, since round 3 was the last' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  sq_has "$TMP/c.out" "$L" && ! grep -q 'open for a new run' "$TMP/c.out" && GATE && sq_has "$TMP/gate.last" 'your answer on F-005: Leave the inputs out.' '  for F-005, R1-F-001 main.tf:41:' '  for R3-F-001 main.tf:41:' '    | Fix: Add `threshold`.' '    | Fix: Add the inputs.' '  another answer: do not push, start a new run, since round 3 was the last' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
 }
 t_reword() { pilot t_reword_; }
 run t_reword "decisions: an answer goes on to the same block in other words with no question: one line with the new words and the answer after the round, both texts at the gate, another answer taken while a round is left, and a new run named after the last"
@@ -3151,11 +3171,11 @@ t_log_() { # who answered what is recorded once: a replaced answer stays replace
   L="answered as F-005, new words: R1-F-001 main.tf:41: $(jq -r '.[0] | "\(.summary) Fix: \(.suggested_fix)"' "$TMP/q.json"); your answer: Leave the inputs out."
   sq_has "$TMP/c.out" "$L" && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "$L" && [ "$(jq -c 'map([.kind, .item, .decision])' "$RUN/decisions.json")" = '[["decision","F-005",null],["carry","R1-F-001","D1"]]' ] || return 1
   sq_round 2 && printf '# 2\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && echo '[]' > "$TMP/empty.json" && sq_compare 2 "$TMP/empty.json" && GATE &&
-    sq_has "$TMP/gate.last" "$L" "  new | $(jq -r '.[0].summary' "$TMP/q.json")" "  new | Fix: $(jq -r '.[0].suggested_fix' "$TMP/q.json")" "  before | $(jq -r '.[0].summary' <<< "$A")" '  before | Fix: Add the inputs.' '  another answer: do not push, start a new run, since the last review no longer has this finding' && sq_end || { cat "$TMP/gate.last"; return 1; }
+    sq_has "$TMP/gate.last" 'your answer on F-005: Leave the inputs out.' "    | $(jq -r '.[0].summary' "$TMP/q.json")" "    | Fix: $(jq -r '.[0].suggested_fix' "$TMP/q.json")" "    | $(jq -r '.[0].summary' <<< "$A")" '    | Fix: Add the inputs.' '  another answer: do not push, start a new run, since the last review no longer has this finding' && sq_end || { cat "$TMP/gate.last"; return 1; }
   # Replaced after round 1, then two findings on the block: only the new answer binds round 3, and the gate says what became of the first.
   oau_run "$A" && sq_disp 1 '[{"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/q.json" && fr decide "$RUN" --item R1-F-001 --choice "Expose them." > /dev/null 2>&1 && sq_round 2 && printf '# 2\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && printf '%s\n' "$D" > "$TMP/q2.json" && sq_compare 2 "$TMP/q2.json" || return 1
   sq_has "$TMP/c.out" "open decisions: 2, the user's to make: decisions $RUN" && ! grep -q '^answered as\|^same words' "$TMP/c.out" && fr decide "$RUN" --item R2-F-001 --choice "Expose them here too." > /dev/null 2>&1 && sq_round 3 && ! grep -q 'Leave the inputs out\|on R1-F-001' "$RUN/rounds/3/task.md" && grep -qx 'Answer of the user on R2-F-001: Expose them here too.' "$RUN/rounds/3/task.md" || { cat "$TMP/c.out" "$RUN/rounds/3/task.md"; return 1; }
-  printf '# 3\n' >> "$RUN/clone/outputs.tf"; sq_ok 3 && sq_compare 3 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" "$L" '  replaced since by your answer on R2-F-001: Expose them here too.' 'decided: F-005 (after round 0): Leave the inputs out.' 'decided: R1-F-001 (after round 1): Expose them.' 'decided: R2-F-001 (after round 2): Expose them here too.' &&
+  printf '# 3\n' >> "$RUN/clone/outputs.tf"; sq_ok 3 && sq_compare 3 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" 'your answer on F-005: Leave the inputs out.' '  replaced since by your answer on R2-F-001: Expose them here too.' 'decided: F-005 (after round 0): Leave the inputs out.' 'decided: R1-F-001 (after round 1): Expose them.' 'decided: R2-F-001 (after round 2): Expose them here too.' &&
     [ "$(grep -c '^  replaced by a later decision$' "$TMP/gate.last")" = 2 ] || { cat "$TMP/gate.last"; return 1; }
   # A stop inside compare, the log written and the trust record not yet: the run ends, and nothing is taken over by halves.
   sq_end; oau_run "$A" && sq_disp 1 '[{"item": "F-006", "decision": "apply"}]' && sq_ok 1 && cp "$OUT/trust.sha256" "$TMP/before.sha256" && sq_compare 1 "$TMP/q.json" && cp "$TMP/before.sha256" "$OUT/trust.sha256" || return 1
@@ -3168,6 +3188,70 @@ t_log_() { # who answered what is recorded once: a replaced answer stays replace
 }
 t_log() { pilot t_log_; }
 run t_log "decisions: an answer the user replaced never binds again, also when a later review has two findings on the block; a finding that took an answer over is shown whole after its round and at the gate after a clean review; a stop between the log and the trust record ends the run, and a run of an earlier version is refused"
+t_order_() { # rounds are judged in order, two questions on one block stay with their findings, and the gate names decide only where it takes an answer
+  local A D
+  A="$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005"), $o[1]]' <<< "$OAU1")"; D="$(jq -c '[.[0], (.[0] | .id = "F-002" | .suggested_fix = "Drop it.")]' <<< "$OAU1")"
+  oau_run "$A" && sq_disp 1 '[{"item": "F-006", "decision": "apply"}]' && sq_ok 1 && fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
+  sq_has "$TMP/r.out" "fix-run.sh: round 1 has its work in the tree and no review has judged it, so round 2 cannot start; next: verify $RUN --round 1, the reviewer, then compare $RUN --round 1 --findings <file>" && [ ! -e "$RUN/rounds/2" ] || return 1
+  printf '%s\n' "$D" > "$TMP/q.json"; sq_compare 1 "$TMP/q.json" && sq_round 2 && sq_disp 2 '[{"item": "R1-F-001", "decision": "needs-decision", "question": "Expose them?"}, {"item": "R1-F-002", "decision": "needs-decision", "question": "Drop it?"}]' && printf 'x\n' > "$RUN/clone/Makefile" && ! sq_commit 2 || return 1
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && [ "$(grep '^decision: \|^  question' "$TMP/d.out" | tr '\n' ' ')" = 'decision: R1-F-001 maintainer main.tf:41   question | Expose them? decision: R1-F-002 maintainer main.tf:41   question | Drop it? ' ] || { cat "$TMP/d.out"; return 1; }
+  # A round of a run that went on without its comparison, as an earlier version let it: its review comes too late.
+  sq_round 3 && printf '# 3\n' >> "$RUN/clone/outputs.tf" && sq_ok 3 && sq_compare 3 "$TMP/q.json" && rm -f "$RUN/rounds/1/review.json" "$RUN/rounds/1/findings-repo.json" && retrust || return 1
+  fr compare "$RUN" --round 1 --findings "$TMP/q.json" > "$TMP/c.out" 2>&1 && return 1
+  sq_has "$TMP/c.out" "fix-run.sh: round 1 cannot be compared any more: round 3 is, and its review judged this round's work too; next: decisions $RUN, then round $RUN or gate $RUN" && [ ! -e "$RUN/rounds/1/review.json" ] && sq_end || { cat "$TMP/c.out"; return 1; }
+  # Applied and raised again in the same words: decide refuses it, so the gate does not name decide. Not applied: it does, and decide takes it.
+  oau_run "$A" && sq_disp 1 '[{"item": "F-005", "decision": "apply"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/oau1.json" && GATE && sq_has "$TMP/gate.last" '  another answer: do not push, start a new run, since this run has carried it out' && ! grep -q 'another answer: decide' "$TMP/gate.last" && carried --item R1-F-001 --choice "Add them." && sq_end || { cat "$TMP/gate.last"; return 1; }
+  oau_run "$A" && sq_disp 1 '[{"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/oau1.json" && GATE && sq_has "$TMP/gate.last" "  another answer: decide $RUN --item R1-F-001 --choice <the user's words>, then a round, not this push" && fr decide "$RUN" --item R1-F-001 --choice "Add them." > /dev/null 2>&1 && sq_end || { cat "$TMP/gate.last"; return 1; }
+  # With an address the answer lets go, the gate says that decide wants it named.
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Remove it." --remove "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 1 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && GATE && sq_has "$TMP/gate.last" "  another answer: decide $RUN --item R1-F-002 --choice <the user's words>, with --keep or --remove for $ALARM, then a round, not this push" && sq_end || { cat "$TMP/gate.last"; return 1; }
+}
+t_order() { pilot t_order_; }
+run t_order "rounds: none starts before the last one is compared and none is compared after a later one, each refusal naming the next command; two questions on one block stay with their findings; the gate names decide only where it takes an answer"
+t_answers_() { # three answers over two rounds: one block each at the gate; an answer never turns another finding of its own review into a question
+  local B F N1 N2 want
+  B="$(jq -c '.[0]' <<< "$OAU1")"
+  F="$(jq -n -c --argjson b "$B" '[($b | .id = "F-005"), ($b | .id = "F-006" | .line = 5 | .summary = "`variable \"create\"` has no input."), ($b | .id = "F-007" | .rule_id = "structure.y" | .summary = "`output \"arn\"` is missing." | .suggested_fix = "Add it."),
+    ($b | .id = "F-008" | .rule_id = "structure.z" | .file = "variables.tf" | .line = 1 | .summary = "`variable \"name\"` is vague." | .suggested_fix = "Say more.")]')"
+  oau_run "$F" || return 1
+  # Before round 1: the answer on F-005 leaves F-006, of the same rule and file, to the round.
+  grep -q '^Waiting for the user' "$RUN/rounds/1/task.md" && { cat "$RUN/rounds/1/task.md"; return 1; }
+  grep -qx 'Apply: F-005, F-006, F-007, F-008' "$RUN/rounds/1/task.md" || return 1
+  sq_end; use "$SQ" "$SB" "$SA"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SA"; pages repos/o/r/pulls/7/comments '[[]]'; new_run; round0 "$OUT" "$F"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 || return 1
+  fr decide "$RUN" --item F-005 --choice "Leave the inputs out." > /dev/null 2>&1 && fr decide "$RUN" --item F-007 --choice "No output." > /dev/null 2>&1 && fr decide "$RUN" --item F-008 --choice "Keep it short." > /dev/null 2>&1 && sq_round 1 && sq_output || return 1
+  sq_disp 1 '[{"item": "F-005", "decision": "reject"}, {"item": "F-006", "decision": "apply"}, {"item": "F-008", "decision": "apply"}]'
+  N1="$(jq -c '[.[0], (.[2] | .id = "F-002" | .summary = "`output \"arn\"` would help."), (.[3] | .id = "F-003")]' <<< "$F")"; N2="$(jq -c '[(.[0] | .id = "F-009" | .summary = "`resource \"aws_cloudwatch_metric_alarm\" \"dlq\"` hides inputs."), (.[2] | .id = "F-001"), (.[0] | .id = "F-004" | .rule_id = "structure.new" | .file = "outputs.tf" | .line = 1 | .severity = "LOW" | .summary = "The output has no type." | .suggested_fix = "Say which.")]' <<< "$N1")"
+  sq_ok 1 && printf '%s\n' "$N1" > "$TMP/n1.json" && sq_compare 1 "$TMP/n1.json" && sq_round 2 && printf '# 2\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && printf '%s\n' "$N2" > "$TMP/n2.json" && sq_compare 2 "$TMP/n2.json" && GATE || { cat "$TMP/c.out" "$TMP/r.out" "$TMP/gate.last"; return 1; }
+  want="$(cat <<'BLOCK'
+your answer on F-005: Leave the inputs out.
+  for F-005, R1-F-005 main.tf:41:
+    | `resource "aws_cloudwatch_metric_alarm" "dlq"` omits `actions_enabled`.
+    | Fix: Add the inputs.
+  for R2-F-009 main.tf:41:
+    | `resource "aws_cloudwatch_metric_alarm" "dlq"` hides inputs.
+    | Fix: Add the inputs.
+  another answer: decide RUN --item R2-F-009 --choice <the user's words>, then a round, not this push
+your answer on F-007: No output.
+  for F-007:
+    | `output "arn"` is missing.
+    | Fix: Add it.
+  for R1-F-002 main.tf:41:
+    | `output "arn"` would help.
+    | Fix: Add it.
+  another answer: do not push, start a new run, since the last review no longer has this finding
+your answer on F-008: Keep it short.
+  for F-008, R1-F-003 variables.tf:1, R2-F-001 variables.tf:1:
+    | `variable "name"` is vague.
+    | Fix: Say more.
+  another answer: do not push, start a new run, since this run has carried it out
+BLOCK
+)"
+  [ "$(sed -n '/^your answer on /,/^  another answer/p' "$TMP/gate.last" | sed "s|$RUN|RUN|")" = "$want" ] || { cat "$TMP/gate.last"; return 1; }
+  # Each finding the last review leaves open is there in its own words.
+  grep -A 2 'structure.new outputs.tf:1' "$TMP/gate.last" | grep -qx '  | The output has no type.' && grep -A 2 'structure.new outputs.tf:1' "$TMP/gate.last" | grep -qx '  | Fix: Say which.' && sq_end || { cat "$TMP/gate.last"; return 1; }
+}
+t_answers() { pilot t_answers_; }
+run t_answers "gate: one block for each answer over the rounds, with each text once and whole and one way to another answer, named only where decide takes it; an open finding in its own words; and an answer leaves the other findings of its own review to the round"
 t_other_() { # every other finding of the rule in the file is asked, with the earlier answer offered and never taken
   local A Q e old
   A="$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005"), $o[1]]' <<< "$OAU1")"; Q="$(jq -c '[.[0] | .summary = "The queue omits one."]' <<< "$OAU1")"
@@ -3323,8 +3407,8 @@ t_kinds_() {
   sq_end; sq_run "$SK" "$SR0" && : > "$RUN/clone/x.tfvars" && printf '# run\n\n/* run "a" {\n} */ // x\n' > "$RUN/clone/tests/main.tftest.hcl" && sq_refused 1 "$RMS tests:main.tftest.hcl" "$RMS x.tfvars" && sq_end || return 1
   sq_run "$SK" "$SR0" && printf '# c\na = "#"\n' > "$RUN/clone/x.tfvars" && sq_ok 1 || return 1
   # One of two moved blocks; then a test file alone, with no .tf changed; then the user lets it go.
-  sq_round 2 && perl -0pi -e 's/moved \{.*?\n\}\n\n//s' "$RUN/clone/moved.tf" && sq_refused 2 "$RMS moved" || return 1
-  sq_round 3 && rm "$RUN/clone/tests/main.tftest.hcl" && sq_refused 3 "$RMS tests:main.tftest.hcl" && sq_end || return 1
+  sq_end; sq_run "$SK" "$SR0" && perl -0pi -e 's/moved \{.*?\n\}\n\n//s' "$RUN/clone/moved.tf" && sq_refused 1 "$RMS moved" || return 1
+  sq_round 2 && rm "$RUN/clone/tests/main.tftest.hcl" && sq_refused 2 "$RMS tests:main.tftest.hcl" && sq_end || return 1
   sq_run "$SK" "$SR0" && fr decide "$RUN" --item F-002 --choice "Drop the test." --remove tests:main.tftest.hcl > /dev/null 2>&1 && rm "$RUN/clone/tests/main.tftest.hcl" && sq_ok 1 && sq_end
 }
 t_kinds() { pilot t_kinds_; }
@@ -3679,15 +3763,26 @@ mutate "two findings that name no block told apart by nothing" 's/if \.\[2\] == 
 mutate "an answer lost with other words" 's/select\(\(\.replaced \| not\) and \(\.fingerprint \| block_of\) == \$b\)\] \| last\) as \$d/select((.replaced | not) and (.fingerprint | block_of) == \$b)] | last) as \$d | select(\$d.text == .text)/' t_reword
 mutate "new words not told after the round" 's/\\\(at\)"\), reworded,/\\(at)"),/' t_reword
 mutate "new words not told by decisions" 's/    reworded, \(\.\[\] \| select\(\.carried\)/    (.[] | select(.carried)/' t_reword
-mutate "the new words whole not shown at the gate" 's/"  new \| " \+ shown/empty/' t_reword
-mutate "the answered words not shown at the gate" 's/, \(\$x\.text \| split\("\\n"\)\[\] \| "  before \| " \+ shown\)//' t_reword
+mutate "the new words whole not shown at the gate" 's/"    \| " \+ shown/empty/' t_answers
+mutate "the answered words not shown at the gate" 's/\(\[\$x \| \{text, at: "\\\(\.item \| shown\)"\}\] \+ /(/' t_answers
 mutate "no way to another answer at the gate" 's/elif \$no != "" then "  another answer/elif false then "  another answer/' t_reword
+mutate "a question on one of two findings of a block shown on the other" 's/if \$by_id != \[\] then \$by_id elif \$by_carry/if \$by_carry/' t_order
+mutate "a question matched by a block two answers share" 's/\(\$by_block \| length\) == 1 and/(\$by_block | length) >= 1 and/' t_force
+mutate "a question matched by a block two findings share" 's/ and \(\[\$now\[\] \| select\(\(\.fingerprint \| block_of\) == \$b\)\] \| length\) == 1 then \$by_block/ then \$by_block/' t_force
+mutate "another finding's question shown as the item's own" 's/"on \\\(\.id\), a finding of an earlier review: \\\(\.question\)"/.question/' t_force
+mutate "a round started before the last one is compared" 's/round_done "\$k" && \[ ! -f "\$RUN\/rounds\/\$k\/review\.json" \] \|\| continue/false || continue/' t_order
+mutate "a round compared after a later one" 's/\[ "\$later" -gt "\$ROUND" \] && /false \&\& /' t_order
+mutate "decide named at the gate where it refuses" 's/elif \(\$now \| no_answer\(\$f; \$i\)\) != null then/elif false then/' t_answers
+mutate "the addresses decide wants not named at the gate" 's/if \$x\.remove == \[\] then "" else/if true then "" else/' t_order
+mutate "an answer making a question of a finding of its own review" 's/ and \.basis < \$f\.at//' t_answers
+mutate "one text of an answer shown again for each finding" 's/if any\(\.\[\]; \.text == \$t\.text\) then/if false then/' t_answers
+mutate "an open finding at the gate without its own words" 's/def finding_text: [^\n]*/def finding_text: empty;/' t_answers
 mutate "a replaced answer back once a later review has two" 's/\.replaced = \(\.id \| IN\(\$out\[\]\)\)/.replaced = false/' t_log
 mutate "an answer on a repeated block kept beside the new one" 's/ or \(\$b != null and \(\.fingerprint \| block_of\) == \$b and \(any\(\.items\[\]; IN\(\$now\[\]\.id\)\) \| not\)\)//' t_force
 mutate "an answer on one of two findings replacing the other's" 's/ and \(any\(\.items\[\]; IN\(\$now\[\]\.id\)\) \| not\)\)\)\] as \$old/))] as \$old/' t_force
 mutate "a carry of a review that never counted" 's/ and \(\.round \| IN\(\$l\.reviewed\[\]\)\)//' t_force
 mutate "the new words cut" 's/split\("\\n"\) \| join\(" "\) \| shown\)"/split("\\n") | join(" ") | .[0:200] | shown)"/' t_log
-mutate "a carried finding gone after a clean review" 's/    \.carries\[\] \| \. as \$c/    .carries[] | select(.item | IN(\$now[])) | . as \$c/' t_log
+mutate "a carried finding gone after a clean review" 's/select\(\.decision == \$x\.id\)\] \| select\(length > 0\)/select(.decision == \$x.id and (.item | IN(\$now[].id)))] | select(length > 0)/' t_log
 mutate "the gate silent on what replaced a carried answer" 's/if \$n != null then "  replaced since/if false then "  replaced since/' t_log
 mutate "a run of an earlier version read" 's/all\(\.\[\]; \.kind\)/true/' t_log
 mutate "another answer on new words refused once the first was applied" 's/\(\$i == null or \$i\.text == \$o\.text\)/true/' t_reword
@@ -3726,8 +3821,8 @@ mutate "an unchanged README called regenerated" 's/ \|\| l="unchanged \$\{l#rege
 mutate "an answer in the patch shown as not carried out" 's/elif \.held and \.row\.decision != "apply" then "held"/elif false then "held"/' t_again
 mutate "an answer in the patch asked again" 's/\.carried = \(\$d != null and \$d\.held and \.decided\.before == null\)/.carried = false/' t_again
 mutate "an address the tree lost not taken as carried out" 's/ or any\(\$x\.remove\[\]; IN\(\$l\.gone\[\]\)\)//' t_again
-mutate "an answer applied taken back" 's/ or \(\$o\.held == true and /  or (false and /' t_carried
-mutate "an address the tree lost taken back" 's/if any\(\$addresses\[\]; IN\(\$gone\[\]\)\) or/if/' t_carried
+mutate "an answer applied taken back" 's/if \$o\.held == true and \(\$i == null or \$i\.text == \$o\.text\) then carried_out\n    elif/if/' t_carried
+mutate "an address the tree lost taken back" 's/\(if any\(\$addresses\[\]; IN\(\$gone\[\]\)\) then carried_out else no_answer/(if false then carried_out else no_answer/' t_carried
 mutate "an answer applied taken back before the review" 's/any\(\$rows\[\]; \.done and \.decision == "apply"\)/any(\$rows[]; .counted and .decision == "apply")/' t_carried
 mutate "a permission never used not taken back" 's/any\(\$rows\[\]; \.done and \.decision == "apply"\)/any(\$rows[]; .done)/' t_unused
 mutate "an answer no round carried out held" 's/any\(\$rows\[\]; \.done and \.decision == "apply"\)/any(\$rows[]; .done)/' t_second
