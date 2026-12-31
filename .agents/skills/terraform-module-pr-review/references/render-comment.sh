@@ -45,8 +45,9 @@
 #                 reasons and what is out of scope (verdict.md, Rule 4 per depth). Without the key
 #                 the body is the one this script rendered before the key existed.
 #   --assessment  section 1, the one part the model writes: printable ASCII, at most two short
-#                 paragraphs and 700 characters, and nothing that markdown reads as another part of the
-#                 body (assessment_wrong of render-comment.jq). check-assessment <file> runs that check alone.
+#                 paragraphs and 700 characters (assessment_wrong of render-comment.jq). check-assessment
+#                 <file> runs that check alone. The body prints it, and the text of each finding,
+#                 with everything markdown would read escaped, code spans aside (prose there).
 #   --run-dir     the run directory, which the leak scan looks for and --out must lie outside
 #   --out         an existing directory holding none of the files written
 #   --event       the event the user confirmed when it is not the proposed one: section 6 and the
@@ -157,7 +158,7 @@ assessment_wrong() { jq -L "$HERE" -r -R --slurp 'include "render-comment"; asse
 if [ "${1-}" = check-assessment ]; then
   [ $# = 2 ] && [ -f "$2" ] && [ ! -L "$2" ] && [ "$(wc -c < "$2")" -le 4096 ] || die "check-assessment needs one regular file of at most 4096 bytes"
   wrong="$(assessment_wrong "$2")" || die "the assessment cannot be read"
-  [ -z "$wrong" ] || { echo "assessment refused: $wrong. Write it again as plain sentences and check again"; exit 1; }
+  [ -z "$wrong" ] || { echo "assessment refused: $wrong. Write it again within the limits and check again"; exit 1; }
   echo "assessment accepted"; exit 0
 fi
 
@@ -223,7 +224,7 @@ RJ -e -n --slurpfile f "$findings" --slurpfile r "$run" 'include "render-comment
   > /dev/null 2>&1 || die "a claim.* finding with no refuted state in the behaviour object"
 one "$findings" render-comment band_ok || die "$(RJ -n -r 'include "render-comment"; tx("refuse-band")')"
 wrong="$(assessment_wrong "$assessment")" || die "the assessment cannot be read"
-[ -z "$wrong" ] || die "the assessment is refused: $wrong. Write it again as plain sentences and render again"
+[ -z "$wrong" ] || die "the assessment is refused: $wrong. Write it again within the limits and render again"
 
 # The Checks signal: the checks file when host-pass.sh accepts it, else unknown (host-pass.md).
 # jobless_only: every read complete, the job-less list under host-pass.sh's cap of 10 (a list at
@@ -266,7 +267,7 @@ RJ -n --slurpfile f "$findings" --slurpfile h "$host" --slurpfile r "$run" --raw
   --argjson c "$cj" --argjson lits "$lits" --argjson std "$standard" --arg link_base "$link_base" --argjson reg "$registry" \
   --arg confirmed "$confirmed" '
   include "render-comment";
-  ($a | sub("\n+$"; "")) as $text
+  ($a | assessment_text) as $text
   | render({findings: $f[0], host: $h[0], checks: $c, run: $r[0], assessment: $text, standard: $std, registry: $reg,
             confirmed: (if $confirmed == "" then null else $confirmed end)}) as $o
   | (if $r[0].plan_ran then

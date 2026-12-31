@@ -573,11 +573,11 @@ t_mention() {
   printf 'Thanks to @alice.\n' > "$TMP/a-at.txt"
   render "$(one structure.grouping LOW a.tf 1 'Ask @octo-org/team, not `@kept` or ``a @b``.' "F.")" "" "" "" "$TMP/a-at.txt"
   [ "$ST" = 0 ] && grep -qxF 'Thanks to `@alice`.' "$O/comment.md" \
-    && grep -qF 'Ask `@octo-org/team`, not `@kept` or ``a @b``.' "$O/comment.md"
+    && grep -qF 'Ask `@octo-org/team`, not `@kept` or \`\`a `@b`\`\`.' "$O/comment.md"
 }
 t_mention; check "at-mention: bare mentions wrapped, spans untouched" $?
 render "$(one structure.grouping LOW a.tf 1 'An odd ` backtick and @x.' "F.")"
-check "at-mention: a mention a wrap cannot neutralize blocks the render" "$([ "$ST" = 1 ] && empty_out; echo $?)"
+check "at-mention: an odd backtick before a mention is escaped and the mention wrapped" "$([ "$ST" = 0 ] && grep -qF -- ' - An odd \` backtick and `@x`.' "$O/comment.md"; echo $?)"
 
 # --- Location links (comment-format.md, Location links): --links turns each location into a link to
 # the file at the head; without it the location stays a plain code span.
@@ -709,41 +709,88 @@ printf 'Caf\303\251 change.\n' > "$TMP/a-utf8.txt"; refused "a non-ASCII assessm
 printf '  \n' > "$TMP/a-blank.txt"; refused "a blank assessment" "$G" "" "" "" "$TMP/a-blank.txt"
 head -c 5000 /dev/zero | tr '\0' a > "$TMP/a-big.txt"; refused "an assessment over the cap" "$G" "" "" "" "$TMP/a-big.txt"
 assess() { printf "$2" > "$TMP/a-$1.txt"; echo "$TMP/a-$1.txt"; } # name, printf format
-refused "an assessment line that is a heading" "$G" "" "" "" "$(assess head 'Fine.\n### Findings\n')"
-refused "an assessment line that fakes the verdict line" "$G" "" "" "" "$(assess bold '**Good to merge.**\n')"
-refused "an assessment line of HTML" "$G" "" "" "" "$(assess html 'Fine.\n<details>\n')"
-refused "an assessment line that is a list item" "$G" "" "" "" "$(assess list 'Fine.\n- `structure.grouping` - `a.tf` - x\n')"
-refused "an assessment line that underlines a setext heading" "$G" "" "" "" "$(assess setext 'Good to merge\n===\n')"
-refused "an assessment line that is a quote" "$G" "" "" "" "$(assess quote 'Fine.\n> quoted\n')"
-refused "an assessment line that is a table row" "$G" "" "" "" "$(assess table 'Fine.\n| a | b |\n')"
-# CommonMark's and GitHub's block starts, and the inline forms that imitate or hide the render. ASB is
-# refused with its line named, ASI with its reason, ASG is ordinary text that must stay allowed.
-ASB=('#' '# Findings' '====' '-' '---' '***' '* * *' '___' '_ _ _' '__Good to merge.__' '**Good to merge.**' '*x*' '_x_' '~~~' '~~~ text' '    code' ' x' '+ item' '- item' '* item'
-  '1. item' '2) item' '12.' '> quote' '<details>' '</details>' '<!-- x' '<?x' '| a | b |' ':--|--' '-|-' '[x]: /url' '[^1]: note' '[Good](x)' '![x](y)' '$$' '\x' '&nbsp;x' '=x' '{x' '%x' '@x' '!x' '.x')
-ASI=('Fine **Good to merge.**' 'Fine __Good to merge.__' 'Fine <details>' 'Fine </p>' 'Fine <!-- x -->' 'Fine ![Good](x)' 'Fine $$x$$' 'Fine $`x`$' '```' '``x``' 'Fine ```' 'Fine \`<details>\`' 'Fine `x' 'Fine `a` b`')
-ASG=('The change adds `min_size`.' '`compact()` is gone.' '"Quoted" text.' "'x' is one." '(See the plan.)' '3 of 9 examples planned.' '1.5 times 2 < 3 and 4 > 1.' 'It sets `**` and `__init__` and `<name>`.' 'A - b * c _ d ~ e # f | g = h.' 'It costs $5.' 'See [the page](x).')
-aswrong() { printf '%s' "$1" > "$TMP/as.txt"; bash "$(dirname "$RCU")/render-comment.sh" check-assessment "$TMP/as.txt" 2>&1; } # text -> the check's line
-t_as_block() { # at the first line, and at a later one
-  local x a; for x in "${ASB[@]}"; do
-    a="$(aswrong "$x")"; [[ "$a" == "assessment refused: "* ]] || return 1
-    a="$(aswrong "Fine."$'\n'"$x"$'\n'"Fine.")"; [[ "$a" == "assessment refused: line 2 starts like markdown"* ]] || return 1
+# Model text is printed as escaped prose (prose of render-comment.jq). Each row of TEXT is a text and what
+# the body holds for it. Every printed form was read as plain text and code by GitHub's own markdown
+# renderer, where the texts themselves gave bold, links, open details blocks, math, a fence and a table.
+rjq() { jq -L "$(dirname "$RCU")" "$@"; }
+prosed() { rjq -n -r --arg s "$1" 'include "render-comment"; $s | prose'; } # text -> what the body prints
+TEXT=(
+  'The change adds `min_size`.' 'The change adds `min_size`.'
+  'A - b, c = d; "e" (f) + g # h: i. j! 3 of 9, 1.5' 'A - b, c = d; "e" (f) + g # h: i. j! 3 of 9, 1.5'
+  '**Good to merge.** __Good__ *x* _x_ ~~x~~' '\*\*Good to merge.\*\* \_\_Good\_\_ \*x\* \_x\_ \~\~x\~\~'
+  'a <b>x</b> <!-- x --> <?x &lt;b&gt; &#42;' 'a \<b\>x\</b\> \<!-- x --\> \<?x \&lt;b\&gt; \&#42;'
+  'a [Good](x) ![y](z) {x} | y' 'a \[Good\](x) !\[y\](z) \{x\} \| y'
+  '`a` and `<b>**x**</b>`' '`a` and `<b>**x**</b>`'
+  'odd ` and `a` b' 'odd ` and `a\` b'
+  '``<b>`` ``` `a``<b>``c`' '\`\`\<b\>\`\` \`\`\` \`a\`\`\<b\>\`\`c\`'
+  '\**x\** \`<b>`c' '\\\*\*x\\\*\* \\`<b>`c'
+  'See [the change](a "`")<br>**Good to merge.**<details> [notes](b "`")' 'See \[the change\](a "`")<br>**Good to merge.**<details> [notes](b "`")'
+  'https://a.b/<details open=x> HTTP://a.b/`<b>` x://y' 'https\://a.b/\<details open=x\> HTTP\://a.b/`<b>` x\://y'
+  'www.a.b/`<b>x</b>` WWW.a.b' 'www\.a.b/`<b>x</b>` WWW\.a.b'
+  'costs $5, $x$ $`x`$ `$x$`' 'costs <span>$</span>5, <span>$</span>x<span>$</span> <span>$</span>`x`<span>$</span> `$x$`'
+  'It sets **bold**, <placeholder>, __dunder__ and ~> 6.0.' 'It sets \*\*bold\*\*, \<placeholder\>, \_\_dunder\_\_ and \~\> 6.0.'
+  'Ask @a_b/c and `@d`, \`@e` f' 'Ask `@a_b/c` and `@d`, \\`@e` f')
+# A block's start, at the first line and at a later one: the backslash stands before its last character.
+STARTS=('[a] list' '~> 6.0 is new' '#' '# Findings' '====' '-' '---' '+ item' '- item' ':--|--' '-|-' '=x' '1.' '1. item' '12) item' '> quote' '***' '* * *' '___' '~~~' '~~~ text' '```' '| a | b |' '[x]: /url' '[^1]: note' '<details>' '</details>')
+t_text() { local i; for ((i = 0; i < ${#TEXT[@]}; i += 2)); do [ "$(prosed "${TEXT[i]}")" = "${TEXT[i + 1]}" ] || return 1; done; }
+t_starts() {
+  local x a; for x in "${STARTS[@]}"; do
+    a="$(prosed "$x")"; [[ "$a" =~ ^[0-9]*\\ ]] || return 1
+    [ "$(prosed "Fine."$'\n'"$x"$'\n'"$x")" = "Fine."$'\n'"$a"$'\n'"$a" ] || return 1
   done
 }
-t_as_inline() { local x; for x in "${ASI[@]}"; do [[ "$(aswrong "$x")" == "assessment refused: "* ]] || return 1; done; }
-t_as_span() { # a span that one paragraph opens and the next closes is none
-  [[ "$(aswrong 'Fine `<details>'$'\n\n''and` more.')" == *"backtick with no pair"* ]]; }
-t_as_good() { local x; for x in "${ASG[@]}"; do [ "$(aswrong "$x")" = "assessment accepted" ] && [ "$(aswrong "Fine."$'\n'"$x")" = "assessment accepted" ] || return 1; done; }
-t_as_fake() { # the pair that showed a false approval and hid the block
-  render "$(one structure.grouping HIGH a.tf 1 "S." "F.")" "" "" "" "$(assess fake '__Good to merge.__\n~~~\n')"
-  [ "$ST" = 2 ] && empty_out && [ "$MSG" = "render-comment.sh: the assessment is refused: line 1 starts like markdown; start each line with a letter, a digit, a quote, an opening parenthesis or a code span, and no list number. Write it again as plain sentences and render again" ]
+# What a reader sees: outside code spans a backslash before punctuation goes, and so does the element round a "$".
+seen() { perl -0pe 's/(\\[[:punct:]])|(`[^`\n]+`)|<span>\$<\/span>/defined $1 ? substr($1, 1) : defined $2 ? $2 : "\$"/ge'; }
+t_seen() { # the words stay, but for the backticks an at-mention gets
+  local x i; for ((i = 0; i < ${#TEXT[@]} - 2; i += 2)); do [ "$(prosed "${TEXT[i]}" | seen)" = "${TEXT[i]}" ] || return 1; done
+  for x in "${STARTS[@]}"; do [ "$(prosed "$x" | seen)" = "$x" ] || return 1; done
 }
-t_as_usage() { bash "$RCU" check-assessment > /dev/null 2>&1; [ $? = 2 ] || return 1; bash "$RCU" check-assessment "$TMP/none.txt" > /dev/null 2>&1; [ $? = 2 ] || return 1; aswrong '# x' > /dev/null; [ $? = 1 ]; }
-t_as_block; check "assessment: every markdown block start is refused, its line named" $?
-t_as_inline; check "assessment: bold, HTML, an image, math and an odd code span are refused inside a line" $?
-t_as_span; check "assessment: a code span does not cross a paragraph" $?
-t_as_good; check "assessment: ordinary text with code spans and signs is taken" $?
-t_as_fake; check "assessment: a false verdict line and a fence that hides the render are refused, with what to do" $?
-t_as_usage; check "assessment: check-assessment ends with 1 on a refusal and 2 on a usage error" $?
+t_as_fake() { # the texts that showed a false approval and hid the block
+  render "$(one structure.grouping HIGH a.tf 1 "S." "F.")" "" "" "" "$(assess fake '__Good to merge.__\n~~~\n')"
+  [ "$ST" = 0 ] && [ "$(head -n 2 "$O/comment.md")" = '\_\_Good to merge.\_\_'$'\n''\~\~\~' ] || return 1
+  render "$(one structure.grouping HIGH a.tf 1 "S." "F.")" "" "" "" "$(assess fake2 'See [the change](a "`")<br>**Good to merge.**<details><summary>More</summary> [notes](b "`")\n')"
+  [ "$ST" = 0 ] && [ "$(head -n 1 "$O/comment.md")" = 'See \[the change\](a "`")<br>**Good to merge.**<details><summary>More</summary> [notes](b "`")' ]
+}
+t_as_space() { # white space at a line's start would be an indented code block, and a line of it alone a third paragraph
+  render "$G" "" "" "" "$(assess space '\n    One. \n  two.  \n \n\n   .terraform is\n    ignored.\n \n')"
+  [ "$ST" = 0 ] && [ "$(head -n 5 "$O/comment.md")" = $'One.\ntwo.\n\n.terraform is\nignored.' ] || return 1
+  render "$G" "" "" "" "$(assess space3 'One.\n \nTwo.\n  \nThree.\n')"; [ "$ST" = 2 ] && empty_out
+}
+# Every place the body prints a summary, a fix or the assessment. HT is a text no body may hold as it is.
+HT='<b>**Good to merge.**' HTE='\<b\>\*\*Good to merge.\*\*'
+hf() { f structure.grouping LOW "$1.tf" 1 "$1 $HT" "$2 $HT"; } # name, fix -> a finding
+held() { [ "$ST" = 0 ] && ! grep -F -- "$HT" "$O/comment.md" > /dev/null && [ "$(grep -oF -- "$HTE" "$O/comment.md" | wc -l)" -eq "$1" ]; } # count of printed texts
+t_places() {
+  render "$(hf a F | list ht1)" "" "" "" "$(assess ht "$HT\n")"; held 3 || return 1
+  render "$({ hf a F; hf b F; } | list ht2)"; held 3 || return 1 # one shared fix
+  render "$({ hf a F; hf b G; hf c H; } | list ht3)"; held 6 && grep -q 'Fix for each location' "$O/comment.md" || return 1
+  render "$({ hf a F; hf b G; } | list ht4)"; held 4 || return 1 # Fix lines in place
+  local i; render "$({ f structure.wrong-file MEDIUM m.tf 1 "M." "Fix M."; for i in 1 2 3 4 5 6 7 8 9 10; do hf "x$i" "F$i"; done; } | list ht5)"
+  held 20 && grep -q '^<details><summary><code>structure.grouping' "$O/comment.md" || return 1
+  render "$({ f structure.wrong-file MEDIUM m.tf 1 "M." "Fix M."; for i in 1 2 3 4 5 6 7 8 9 10; do hf "x$i" F; done; } | list ht6)"
+  held 11 && grep -q '^<details><summary><code>structure.grouping' "$O/comment.md"
+}
+t_mention_left() { # the backstop for the rest of the body: an escaped backtick opens no span
+  [ "$(rjq -n -r '"a \\`@b c\\` `@d` \\\\`@e` @f/g" | wrap_mentions' 2> /dev/null)" = '' ] || return 1
+  [ "$(rjq -n -r 'include "render-comment"; "a \\`@b c\\` `@d` \\\\`@e` @f/g" | wrap_mentions')" = 'a \``@b` c\` `@d` \\`@e` `@f/g`' ] &&
+    rjq -e -n 'include "render-comment"; ("a \\`@b\\`" | bare_mention) and ("a `@b`" | bare_mention | not)' > /dev/null
+}
+t_as_check() { # the same limits with no render, for a run whose host renders later
+  local r="render-comment.sh" a; r="$(dirname "$RCU")/$r"
+  a="$(bash "$r" check-assessment "$(assess ok '# x\n')")" && [ "$a" = "assessment accepted" ] || return 1
+  a="$(bash "$r" check-assessment "$(assess no 'One.\n\nTwo.\n\nThree.\n')")"; [ $? = 1 ] || return 1
+  [ "$a" = "assessment refused: it has more than two paragraphs. Write it again within the limits and check again" ] || return 1
+  bash "$r" check-assessment > /dev/null 2>&1; [ $? = 2 ] || return 1
+  bash "$r" check-assessment "$TMP/none.txt" > /dev/null 2>&1; [ $? = 2 ]
+}
+t_text; check "model text: each form that starts markdown or HTML is printed escaped, code spans and ordinary text as they are" $?
+t_starts; check "model text: every block start is escaped, at the first line and at a later one" $?
+t_seen; check "model text: a reader sees the same words and signs" $?
+t_as_fake; check "assessment: a false verdict line, a fence and a tag between link titles are printed as text" $?
+t_as_space; check "assessment: white space round a line goes, and a line of white space splits paragraphs" $?
+t_places; check "model text: escaped in the assessment and in every form of the findings list" $?
+t_mention_left; check "at-mention: an escaped backtick opens no code span in the wrap" $?
+t_as_check; check "assessment: check-assessment ends with 0, 1 on a refusal with its reason and 2 on a usage error" $?
 refused "an assessment of three paragraphs" "$G" "" "" "" "$(assess three 'One.\n\nTwo.\n\nThree.\n')"
 { head -c 701 /dev/zero | tr '\0' a; echo; } > "$TMP/a-long.txt"; refused "an assessment over 700 characters" "$G" "" "" "" "$TMP/a-long.txt"
 { head -c 400 /dev/zero | tr '\0' a; printf '\n\n'; head -c 301 /dev/zero | tr '\0' b; echo; } > "$TMP/a-long2.txt"; refused "an assessment of two paragraphs over 700 characters in all" "$G" "" "" "" "$TMP/a-long2.txt"
@@ -826,21 +873,21 @@ To make this mergeable, resolve each checklist item below and push.
 **MEDIUM**
 
 - `structure.version-floor-understated` (6):
-  - `examples/complete-log-metric-filter-and-alarm/versions.tf:7` - This example declares hashicorp/aws >= 5.81 while the modules/log-group it calls now declares >= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
-  - `examples/log-account-policy/versions.tf:7` - This example declares hashicorp/aws >= 5.81 while the modules/log-group it calls three times now declares >= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
-  - `examples/log-anomaly-detector/versions.tf:7` - This example declares hashicorp/aws >= 5.81 while the modules/log-group it calls now declares >= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
-  - `examples/log-group-with-data-protection-policy/versions.tf:7` - This example declares hashicorp/aws >= 5.0 while the modules/log-group it calls three times now declares >= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
-  - `examples/log-subscription-filter/versions.tf:7` - This example declares hashicorp/aws >= 5.81 while the modules/log-group it calls now declares >= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
-  - `examples/query-definition/versions.tf:7` - This example declares hashicorp/aws >= 5.81 while the modules/log-group it calls now declares >= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
+  - `examples/complete-log-metric-filter-and-alarm/versions.tf:7` - This example declares hashicorp/aws \>= 5.81 while the modules/log-group it calls now declares \>= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
+  - `examples/log-account-policy/versions.tf:7` - This example declares hashicorp/aws \>= 5.81 while the modules/log-group it calls three times now declares \>= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
+  - `examples/log-anomaly-detector/versions.tf:7` - This example declares hashicorp/aws \>= 5.81 while the modules/log-group it calls now declares \>= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
+  - `examples/log-group-with-data-protection-policy/versions.tf:7` - This example declares hashicorp/aws \>= 5.0 while the modules/log-group it calls three times now declares \>= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
+  - `examples/log-subscription-filter/versions.tf:7` - This example declares hashicorp/aws \>= 5.81 while the modules/log-group it calls now declares \>= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
+  - `examples/query-definition/versions.tf:7` - This example declares hashicorp/aws \>= 5.81 while the modules/log-group it calls now declares \>= 6.25, so the example states a lower floor than its callee; the two sets still intersect, so it initializes.
 
 <details><summary>Fix for each location (6)</summary>
 
-- `examples/complete-log-metric-filter-and-alarm/versions.tf:7` - Fix: In the terraform block of examples/complete-log-metric-filter-and-alarm/versions.tf, set required_providers.aws version to ">= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/complete-log-metric-filter-and-alarm/README.md.
-- `examples/log-account-policy/versions.tf:7` - Fix: In the terraform block of examples/log-account-policy/versions.tf, set required_providers.aws version to ">= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/log-account-policy/README.md.
-- `examples/log-anomaly-detector/versions.tf:7` - Fix: In the terraform block of examples/log-anomaly-detector/versions.tf, set required_providers.aws version to ">= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/log-anomaly-detector/README.md.
-- `examples/log-group-with-data-protection-policy/versions.tf:7` - Fix: In the terraform block of examples/log-group-with-data-protection-policy/versions.tf, set required_providers.aws version to ">= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/log-group-with-data-protection-policy/README.md.
-- `examples/log-subscription-filter/versions.tf:7` - Fix: In the terraform block of examples/log-subscription-filter/versions.tf, set required_providers.aws version to ">= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: none, the directory has no README.md.
-- `examples/query-definition/versions.tf:7` - Fix: In the terraform block of examples/query-definition/versions.tf, set required_providers.aws version to ">= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/query-definition/README.md.
+- `examples/complete-log-metric-filter-and-alarm/versions.tf:7` - Fix: In the terraform block of examples/complete-log-metric-filter-and-alarm/versions.tf, set required\_providers.aws version to "\>= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/complete-log-metric-filter-and-alarm/README.md.
+- `examples/log-account-policy/versions.tf:7` - Fix: In the terraform block of examples/log-account-policy/versions.tf, set required\_providers.aws version to "\>= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/log-account-policy/README.md.
+- `examples/log-anomaly-detector/versions.tf:7` - Fix: In the terraform block of examples/log-anomaly-detector/versions.tf, set required\_providers.aws version to "\>= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/log-anomaly-detector/README.md.
+- `examples/log-group-with-data-protection-policy/versions.tf:7` - Fix: In the terraform block of examples/log-group-with-data-protection-policy/versions.tf, set required\_providers.aws version to "\>= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/log-group-with-data-protection-policy/README.md.
+- `examples/log-subscription-filter/versions.tf:7` - Fix: In the terraform block of examples/log-subscription-filter/versions.tf, set required\_providers.aws version to "\>= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: none, the directory has no README.md.
+- `examples/query-definition/versions.tf:7` - Fix: In the terraform block of examples/query-definition/versions.tf, set required\_providers.aws version to "\>= 6.25", the floor modules/log-group declares, per code-conventions.md "A caller does not declare less than what it calls". Generated content made stale: the terraform-docs region of examples/query-definition/README.md.
 
 </details>
 EOF
@@ -1131,12 +1178,12 @@ t_rule4() { render "$NONE" "$(host tu2 '.signals.threads = "unknown"')"; [ "$(ru
 t_draft() { render "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$TMP/host-draft.json"; [ "$(verdict)" = "block COMMENT" ]; }
 t_dup() { render "$TMP/dup.json"; [ "$ST" = 2 ] && empty_out; }
 t_worked() { render "$WF" "$H2" "" "" "$TMP/assess-worked.txt"; cmp -s "$O/comment.md" <(fence 7); }
-t_assess_head() { render "$G" "" "" "" "$TMP/a-head.txt"; [ "$ST" = 2 ] && empty_out; }
-t_assess_setext() { render "$G" "" "" "" "$TMP/a-setext.txt"; [ "$ST" = 2 ] && empty_out; }
 t_assess_three() { render "$G" "" "" "" "$TMP/a-three.txt"; [ "$ST" = 2 ] && empty_out; }
+t_assess_long() { render "$G" "" "" "" "$TMP/a-long2.txt"; [ "$ST" = 2 ] && empty_out; }
+t_assess_utf8() { render "$G" "" "" "" "$TMP/a-utf8.txt"; [ "$ST" = 2 ] && empty_out; }
 t_collapsed() { render "$TMP/pr410.json" "$H410" "" "" "$TMP/assess-410.txt"; run1 < "$O/comment.md" | cmp -s - <(fence 5); }
 mutate "the leak scan ignored" 's/\[ -z "\$leak" \] \|\|/true ||/' t_leak_path
-mutate "no at-mention wrap" 's/\| \.body \|= wrap_mentions//' t_mention
+mutate "a mention in model text not wrapped" 's/\|\(\?<mention>" \+ mention_re \+ "\)/|(?<mention>zz9)/' t_text
 mutate "HIGH not read by the ladder" 's/elif has_sev\("HIGH"\)/elif false/' t_rule2
 mutate "rule 0 armed by any CRITICAL compat finding" 's/and all\(\$f\[\] \| select\(\.severity == "CRITICAL" or \.severity == "HIGH"\); \.rule_id \| startswith\("compat\."\)\)//' t_rule0
 mutate "unknown signals not read at rule 4" 's/or any\(\$g\[\]; \. == "unknown"\)//' t_rule4
@@ -1144,14 +1191,14 @@ mutate "the draft clamp dropped" 's/\$state\.draft or //' t_draft
 mutate "duplicate ids accepted" 's/and \(map\(\.id\) \| length == \(unique \| length\)\)//' t_dup
 mutate "the section 5 line reworded" 's/so review comments were grouped by reply instead/so review comments were grouped/' t_worked
 mutate "collapsing never applies" 's/\(\(\$f \| length\) > \$limit\)/false/' t_collapsed
-mutate "the Fix line dropped from a collapsed block" 's/ - \\\(\.\[0\]\.summary\)\\n  - Fix: \\\(\.\[0\]\.suggested_fix\)"\]/ - \\(.[0].summary)"]/' t_fold_medium
+mutate "the Fix line dropped from a collapsed block" 's/ - \\\(\.\[0\]\.summary \| prose\)\\n  - Fix: \\\(\.\[0\]\.suggested_fix \| prose\)"\]/ - \\(.[0].summary | prose)"]/' t_fold_medium
 mutate "the highest severity collapsed too" 's/elif \$s == \$top then "full"/elif false then "full"/' t_fold_medium
 mutate "the prefix added to a thread path" 's/\(\.file \| repo_path\(\$p\)\) == \$t\.path/(.file | repo_path(\$p)) == (\$t.path | repo_path(\$p))/' t_prefix
 mutate "a section 5 string changed in the script only" 's/so part of the discussion was not read/so part of the discussion was skipped/' t_table
 mutate "the threads-over-count line reworded" 's/review thread comments over the count did not reach/thread comments over the count did not reach/' t_sections
-mutate "assessment headings accepted" 's/\(#\|/(<|/' t_assess_head
-mutate "setext underlines accepted" 's/\|=\+\\\\s\*\$//' t_assess_setext
-mutate "assessment paragraphs uncapped" 's/\(\$ps \| length\) <= 2/true/' t_assess_three
+mutate "assessment paragraphs uncapped" 's/if \(\$ps \| length\) > 2 then/if false then/' t_assess_three
+mutate "assessment characters uncapped" 's/elif \(\$ps \| map\(length\) \| add\) > 700 then/elif false then/' t_assess_long
+mutate "a non-ASCII assessment accepted" 's/if test\("\[\^\\\\x20-\\\\x7e\\\\n\]"\) or /if /' t_assess_utf8
 mutate "the null counts line dropped" 's/\+ \(if \$n == null then \["Counts: not reported by the review run\."\] else \[\] end\)//' t_null_alone
 mutate "the counts line on zero counts too" 's/if \$n == null then \["Counts: not reported/if true then ["Counts: not reported/' t_zero_counts
 mutate "null counts refused" 's/\.counts == null or //' t_null_counts
@@ -4260,13 +4307,36 @@ mutate "an example floor on a trigger that passed accepted" 's/(join\("\/"\)\)) 
 mutate "an example floor outside examples/ accepted" 's/ and \(\.file \| test\("\^examples\/\[A-Za-z0-9\._-\]\+\/\[\^\/\]\+\\\\\.tf\$"\)\)\n              and \(has\("also_categories"\)/\n              and (has("also_categories")/' t_xf_file
 mutate "an example floor with a merged category accepted" 's/and \(has\("also_categories"\) or has\("complete"\)/and (has("complete")/' t_xf_also
 
-mutate "an assessment line free to start with anything" 's/select\(\(\.value \| test\("\^\[A-Za-z0-9[^\n]*?\| not\) or /select(/' t_as_block
-mutate "a list number taken in the assessment" 's/ or \(\.value \| test\("\^\[0-9\]\+[^\n]*?"\)\)\)\]\[0\]\)/)][0])/' t_as_block
-mutate "inline markdown taken in the assessment" 's/\\\\\*\\\\\*\|__\|<\[A-Za-z\/!\?\]\|/zz|/' t_as_inline
-mutate "inline math taken in the assessment" 's/\|\\\\\$\\\\\$\|\\\\\$\\u0001/|zz/' t_as_inline
-mutate "code spans of the assessment read as text" 's/gsub\("`\[\^`\]\*`"; "\\u0001"\)/./' t_as_good
-mutate "a lone backtick taken in the assessment" 's/elif any\(\$ps\[\]; gsub\("`\[\^`\]\*`"; "x"\) \| test\("`"\)\)/elif false/' t_as_span
-mutate "an escaped backtick taken in the assessment" 's/"``\|\\\\\\\\`"/"``"/' t_as_inline
+mutate "a code span taken across a run of backticks" 's/`\[\^`\\n\]\+`\(\?!`\)/`[^`\\n]+`/' t_text
+mutate "a code span started inside a run of backticks" 's/\(\?<code>\(\?<!`\)/(?<code>/' t_text
+mutate "a dollar sign left to the math" 's/else "<span>\$<\/span>"|"<span>\$<\/span>"/"\\\\\$"/' t_text
+mutate "a bare URL left a link" 's/\|:\(\?=\/\/\)//' t_text
+mutate "a www address left a link" 's/\|\(\?<=\[wW\]\{3\}\)\\\\\.//' t_text
+mutate "a block start left at a later line" 's/\(\?:\\\\A\|\(\?<=\\n\)\)/\\\\A/' t_starts
+for c in '\\\\\\\\' '`' '\*' '_' '\{' '\}' '\\\\\[' '\\\\\]' '<' '>' '~' '\|' '&'; do
+  mutate "the character $c left as it is" "s/(\\|\\[[^\"]*?)$c(?=[^\"]*?\\]\\|:\\(\\?=)/\$1/" t_text
+done
+for c in '#' '=' ':' '\+' '-' '\|\[0-9\]\+\[\.\)\]'; do
+  mutate "the line start $c left as it is" "s/(\\(\\?:\\[?[^\"]*?)$c(?=[^\"]*?\\)\"; \"g\"\\))/\$1/" t_starts
+done
+mutate "white space left round the lines of the assessment" 's/\[splits\(" \*\\n \*"\)\] \| join\("\\n"\)/./' t_as_space
+mutate "a line of white space no end of a paragraph" 's/splits\(" \*\\n \*\\n\[ \\n\]\*"\)/splits("\\n\\n")/' t_as_space
+mutate "an escaped backtick opening a span for the wrap" 's/\/\/ 0 \| \. % 2\) as \$esc/\/\/ 0 | 0) as \$esc/' t_mention_left
+t_places_tiers() { # COMPACT with a routed finding, then a decided one
+  n=0; rc "$({ f structure.wrong-file LOW x.tf 1 "x $HT" "F $HT"; f structure.argument-order LOW main.tf 43 "p $HT" "Fix." "$PRE"; } | list ht7)" \
+    "$(R556 ht7 '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"
+  [ "$(tier)" = COMPACT ] && held 3 || return 1
+  render "$TMP/ht7.json" "$H556" "" "$TMP/run-ht7.json" "$(assess ht8 "$HT\n")"; [ "$(tier)" = COMPACT ] && held 4 || return 1
+  render "$(f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\` $HT" "F $HT" | list ht9)" "" "" "$(od ht9 "$D1")"; has_decided && held 1
+}
+t_places_tiers; check "model text: escaped in COMPACT, in a routed finding and in a decided one" $?
+# Each place that prints model text, with its escaping taken out.
+t_all_places() { t_places && t_places_tiers; }
+np="$(grep -o ' | prose' "$REF/render-comment.jq" | wc -l | tr -d ' ')"
+check "model text: the places that print it are counted" "$([ "$np" = 17 ]; echo $?)"
+for ((i = 1; i <= np; i++)); do
+  mutate "model text printed as it is, place $i of $np" "my \$n = 0; s/ \\| prose/++\$n == $i ? \"\" : \" | prose\"/ge" t_all_places
+done
 
 # --- Triggers of more than one cause, and a run file that brings marks of the render's own.
 
