@@ -1145,5 +1145,43 @@ if ! grep -qxF "conflict markers" "$TMP/failed"; then
   echo "ok   conflict markers ($nmd markdown files; 4 mutations caught)"
 fi
 
+# --- The Tests section of AGENTS.md: exactly one bullet for each tests/*-test.sh, each bullet starting with
+# the name of one existing suite, and no start of a bullet inside another. A merge can cut or join two of
+# these paragraphs in a file that still reads as markdown. Negative self-check: one broken copy per rule.
+suite_bullets() { # file, list of suites: one line per problem
+  LC_ALL=C awk -v list="$2" '
+    BEGIN { while ((getline s < list) > 0) want[s] = 1 }
+    /^## / { on = ($0 == "## Tests"); next }
+    !on { next }
+    {
+      rest = $0
+      if (/^[ \t]*[-*+] /) {
+        if (match($0, /^- `tests\/[a-z0-9-]+-test\.sh` /)) {
+          s = substr($0, 4, RLENGTH - 5); n[s]++; rest = substr($0, RLENGTH + 1)
+          if (!(s in want)) print FNR ": the bullet names no suite: " s
+        } else print FNR ": a bullet that does not start with a suite"
+      }
+      if (rest ~ /- `tests\/[a-z0-9-]+-test\.sh`/) print FNR ": a second bullet inside this one"
+    }
+    END { for (s in want) if (n[s] != 1) print "0: " n[s] + 0 " bullets for " s }' "$1"
+}
+grep -E '^tests/[^/]+-test\.sh$' "$TMP/all" | sort -u > "$TMP/suites"
+while IFS= read -r p; do fail "suite bullets" "AGENTS.md:${p%%: *}" "${p#*: }"; done < <(suite_bullets AGENTS.md "$TMP/suites")
+nb=0
+while IFS='~' read -r what want prog; do
+  perl -0pe "$prog" AGENTS.md > "$TMP/agents.md"; nb=$((nb + 1))
+  ! cmp -s AGENTS.md "$TMP/agents.md" && suite_bullets "$TMP/agents.md" "$TMP/suites" | grep -F -- "$want" > /dev/null ||
+    fail "suite bullets" AGENTS.md "self-check: $what is not reported"
+done <<'EOF'
+a bullet dropped~0 bullets for tests/depth-test.sh~s/\n- `tests\/depth-test\.sh` [^\n]*//
+a bullet twice~2 bullets for tests/depth-test.sh~s/(\n- `tests\/depth-test\.sh` [^\n]*)/$1$1/
+a bullet for no suite~the bullet names no suite: tests/gone-test.sh~s/\n- `tests\/depth-test\.sh` /\n- `tests\/gone-test.sh` /
+two bullets joined~a second bullet inside this one~s/\n(- `tests\/depth-test\.sh` )/ $1/
+a bullet cut at its start~a bullet that does not start with a suite~s/\n- `tests\/depth-test\.sh` runs/\n- runs/
+EOF
+if ! grep -qxF "suite bullets" "$TMP/failed"; then
+  echo "ok   suite bullets ($(wc -l < "$TMP/suites" | tr -d ' ') suites; $nb mutations caught)"
+fi
+
 if [ "$fails" != 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
