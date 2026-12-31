@@ -131,7 +131,7 @@ The files, written once at the end of Step 11, in this order:
 
 | File | Holds |
 |------|-------|
-| `assessment.txt` | Section 1 of [comment-format.md](comment-format.md#section-order) as plain text: printable ASCII, at most two paragraphs of at most 1000 characters each, no line that starts like a heading, a bold line, HTML, a list item, a quote or a table row. [render-comment.sh](render-comment.sh) refuses any other text, and then the host renders nothing |
+| `assessment.txt` | Section 1 of [comment-format.md](comment-format.md#section-order) as plain text: printable ASCII, at most two paragraphs and 700 characters in all, each line starting with a letter, a digit, a quote, an opening parenthesis or a code span in single backticks, with no list number, and no bold, HTML, image or math outside a code span. [render-comment.sh](render-comment.sh) refuses any other text, and then the host renders nothing, so the run checks it first with `render-comment.sh check-assessment <file>` and writes it again until that prints `assessment accepted` |
 | `model-output.json` | The reviewer's envelope exactly as it replied, one JSON object with the keys `candidate_decisions`, `findings` and `counts` and no others, paths module-root-relative. Without `counts`, the host's render says `Counts: not reported by the review run.` and shows no count as 0 |
 
 `model-output.json` appears last, by a rename of a checked temporary file, so a present `model-output.json` means both files are complete:

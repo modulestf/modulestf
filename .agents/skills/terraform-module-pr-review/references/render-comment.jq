@@ -523,17 +523,28 @@ def valid_run:
                      "review.quoted-claim-unverifiable"]
         and all(.[]; nat)));
 
-# Model text, so it must not pass for another part of the body: printable ASCII and newlines,
-# at most two paragraphs and 700 characters in all, and no line that starts like a
-# heading (ATX or a setext underline), a bold verdict line, HTML, a list item, a quote or a
-# table row.
-def valid_assessment: type == "string" and length <= 4096
-  and test("^[\\x20-\\x7e\\n]*$") and test("[\\x21-\\x7e]")
-  and (sub("\n+$"; "") | split("\n\n") as $ps
-       | ($ps | length) <= 2
-       and ($ps | map(length) | add) <= 700
-       and all($ps[]; length > 0 and (test("^\\s|\\s$|\n\\s*\n") | not))
-       and all(split("\n")[]; test("^\\s*(#|\\*\\*|<|[-*+] |[0-9]+[.)] |>|\\||=+\\s*$|-+\\s*$)") | not));
+# Model text, so it must not pass for another part of the body or hide one: printable ASCII and
+# newlines, at most two paragraphs and 700 characters in all. A line may start only with a letter, a
+# digit, a quote, "(" or a code span, and with no list number. Every block of CommonMark and of GitHub's
+# own markdown starts with another character or with white space: a heading and its underline, a rule,
+# a fence, indented code, a quote, a list, HTML, a table's delimiter row, a link or footnote definition.
+# Outside code spans it holds no bold, HTML, image or math. A code span is one pair of single
+# backticks, with no backslash before one, so what is read as code here is code on GitHub.
+# null when it holds, else what is wrong, a fixed text with the line's number.
+def assessment_wrong:
+  if type != "string" or length > 4096 or (test("^[\\x20-\\x7e\\n]*$") and test("[\\x21-\\x7e]") | not) then "it is not printable ASCII text"
+  else sub("\n+$"; "") as $t | ($t | split("\n\n")) as $ps
+    | if ($ps | length) > 2 then "it has more than two paragraphs"
+      elif ($ps | map(length) | add) > 700 then "it is over 700 characters"
+      elif any($ps[]; length == 0 or test("^\\s|\\s$|\n\\s*\n")) then "it has a blank line, or a paragraph with white space at its start or end"
+      else ([$t | split("\n") | to_entries[] | select(.value != "")
+             | select((.value | test("^[A-Za-z0-9\"'(`]") | not) or (.value | test("^[0-9]+[.)]([ \t]|$)")))][0]) as $l
+        | if $l != null then "line \($l.key + 1) starts like markdown; start each line with a letter, a digit, a quote, an opening parenthesis or a code span, and no list number"
+          elif $t | test("``|\\\\`") then "it has two backticks in a row or a backslash before one"
+          elif any($ps[]; gsub("`[^`]*`"; "x") | test("`")) then "it has a backtick with no pair in its paragraph"
+          elif any($ps[]; gsub("`[^`]*`"; "\u0001") | test("\\*\\*|__|<[A-Za-z/!?]|!\\[|\\$\\$|\\$\u0001")) then "it has bold, HTML, an image or math outside a code span"
+          else null end end end;
+def valid_assessment: assessment_wrong == null;
 
 # --- Paths: Step 8 puts the module root prefix back in front of a module-root-relative path.
 

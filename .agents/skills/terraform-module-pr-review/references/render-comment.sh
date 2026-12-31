@@ -45,7 +45,8 @@
 #                 reasons and what is out of scope (verdict.md, Rule 4 per depth). Without the key
 #                 the body is the one this script rendered before the key existed.
 #   --assessment  section 1, the one part the model writes: printable ASCII, at most two short
-#                 paragraphs and 700 characters, no line that starts like a heading, a bold line, HTML or a list item
+#                 paragraphs and 700 characters, and nothing that markdown reads as another part of the
+#                 body (assessment_wrong of render-comment.jq). check-assessment <file> runs that check alone.
 #   --run-dir     the run directory, which the leak scan looks for and --out must lie outside
 #   --out         an existing directory holding none of the files written
 #   --event       the event the user confirmed when it is not the proposed one: section 6 and the
@@ -150,6 +151,16 @@ sha_re='^[0-9a-f]{40}$'
 die() { echo "render-comment.sh: $1" >&2; exit 2; }
 stop() { echo "render-comment.sh: $1" >&2; exit 1; }
 
+# What is wrong with an assessment, empty when nothing is.
+assessment_wrong() { jq -L "$HERE" -r -R --slurp 'include "render-comment"; assessment_wrong // ""' "$1" 2> /dev/null; }
+# render-comment.sh check-assessment <file>: the same check alone, for a run whose host renders later.
+if [ "${1-}" = check-assessment ]; then
+  [ $# = 2 ] && [ -f "$2" ] && [ ! -L "$2" ] && [ "$(wc -c < "$2")" -le 4096 ] || die "check-assessment needs one regular file of at most 4096 bytes"
+  wrong="$(assessment_wrong "$2")" || die "the assessment cannot be read"
+  [ -z "$wrong" ] || { echo "assessment refused: $wrong. Write it again as plain sentences and check again"; exit 1; }
+  echo "assessment accepted"; exit 0
+fi
+
 head="" findings="" host="" checks="" run="" assessment="" rundir="" out="" standard=false links=false confirmed=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -211,8 +222,8 @@ RJ -e -n --slurpfile r "$run" --slurpfile h "$host" \
 RJ -e -n --slurpfile f "$findings" --slurpfile r "$run" 'include "render-comment"; claims_consistent($f[0]; $r[0])' \
   > /dev/null 2>&1 || die "a claim.* finding with no refuted state in the behaviour object"
 one "$findings" render-comment band_ok || die "$(RJ -n -r 'include "render-comment"; tx("refuse-band")')"
-RJ -e -R --slurp 'include "render-comment"; valid_assessment' "$assessment" > /dev/null 2>&1 \
-  || die "the assessment is not printable ASCII text of at most two paragraphs and 700 characters, the STANDARD limit"
+wrong="$(assessment_wrong "$assessment")" || die "the assessment cannot be read"
+[ -z "$wrong" ] || die "the assessment is refused: $wrong. Write it again as plain sentences and render again"
 
 # The Checks signal: the checks file when host-pass.sh accepts it, else unknown (host-pass.md).
 # jobless_only: every read complete, the job-less list under host-pass.sh's cap of 10 (a list at

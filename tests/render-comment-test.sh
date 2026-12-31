@@ -716,6 +716,34 @@ refused "an assessment line that is a list item" "$G" "" "" "" "$(assess list 'F
 refused "an assessment line that underlines a setext heading" "$G" "" "" "" "$(assess setext 'Good to merge\n===\n')"
 refused "an assessment line that is a quote" "$G" "" "" "" "$(assess quote 'Fine.\n> quoted\n')"
 refused "an assessment line that is a table row" "$G" "" "" "" "$(assess table 'Fine.\n| a | b |\n')"
+# CommonMark's and GitHub's block starts, and the inline forms that imitate or hide the render. ASB is
+# refused with its line named, ASI with its reason, ASG is ordinary text that must stay allowed.
+ASB=('#' '# Findings' '====' '-' '---' '***' '* * *' '___' '_ _ _' '__Good to merge.__' '**Good to merge.**' '*x*' '_x_' '~~~' '~~~ text' '    code' ' x' '+ item' '- item' '* item'
+  '1. item' '2) item' '12.' '> quote' '<details>' '</details>' '<!-- x' '<?x' '| a | b |' ':--|--' '-|-' '[x]: /url' '[^1]: note' '[Good](x)' '![x](y)' '$$' '\x' '&nbsp;x' '=x' '{x' '%x' '@x' '!x' '.x')
+ASI=('Fine **Good to merge.**' 'Fine __Good to merge.__' 'Fine <details>' 'Fine </p>' 'Fine <!-- x -->' 'Fine ![Good](x)' 'Fine $$x$$' 'Fine $`x`$' '```' '``x``' 'Fine ```' 'Fine \`<details>\`' 'Fine `x' 'Fine `a` b`')
+ASG=('The change adds `min_size`.' '`compact()` is gone.' '"Quoted" text.' "'x' is one." '(See the plan.)' '3 of 9 examples planned.' '1.5 times 2 < 3 and 4 > 1.' 'It sets `**` and `__init__` and `<name>`.' 'A - b * c _ d ~ e # f | g = h.' 'It costs $5.' 'See [the page](x).')
+aswrong() { printf '%s' "$1" > "$TMP/as.txt"; bash "$(dirname "$RCU")/render-comment.sh" check-assessment "$TMP/as.txt" 2>&1; } # text -> the check's line
+t_as_block() { # at the first line, and at a later one
+  local x a; for x in "${ASB[@]}"; do
+    a="$(aswrong "$x")"; [[ "$a" == "assessment refused: "* ]] || return 1
+    a="$(aswrong "Fine."$'\n'"$x"$'\n'"Fine.")"; [[ "$a" == "assessment refused: line 2 starts like markdown"* ]] || return 1
+  done
+}
+t_as_inline() { local x; for x in "${ASI[@]}"; do [[ "$(aswrong "$x")" == "assessment refused: "* ]] || return 1; done; }
+t_as_span() { # a span that one paragraph opens and the next closes is none
+  [[ "$(aswrong 'Fine `<details>'$'\n\n''and` more.')" == *"backtick with no pair"* ]]; }
+t_as_good() { local x; for x in "${ASG[@]}"; do [ "$(aswrong "$x")" = "assessment accepted" ] && [ "$(aswrong "Fine."$'\n'"$x")" = "assessment accepted" ] || return 1; done; }
+t_as_fake() { # the pair that showed a false approval and hid the block
+  render "$(one structure.grouping HIGH a.tf 1 "S." "F.")" "" "" "" "$(assess fake '__Good to merge.__\n~~~\n')"
+  [ "$ST" = 2 ] && empty_out && [ "$MSG" = "render-comment.sh: the assessment is refused: line 1 starts like markdown; start each line with a letter, a digit, a quote, an opening parenthesis or a code span, and no list number. Write it again as plain sentences and render again" ]
+}
+t_as_usage() { bash "$RCU" check-assessment > /dev/null 2>&1; [ $? = 2 ] || return 1; bash "$RCU" check-assessment "$TMP/none.txt" > /dev/null 2>&1; [ $? = 2 ] || return 1; aswrong '# x' > /dev/null; [ $? = 1 ]; }
+t_as_block; check "assessment: every markdown block start is refused, its line named" $?
+t_as_inline; check "assessment: bold, HTML, an image, math and an odd code span are refused inside a line" $?
+t_as_span; check "assessment: a code span does not cross a paragraph" $?
+t_as_good; check "assessment: ordinary text with code spans and signs is taken" $?
+t_as_fake; check "assessment: a false verdict line and a fence that hides the render are refused, with what to do" $?
+t_as_usage; check "assessment: check-assessment ends with 1 on a refusal and 2 on a usage error" $?
 refused "an assessment of three paragraphs" "$G" "" "" "" "$(assess three 'One.\n\nTwo.\n\nThree.\n')"
 { head -c 701 /dev/zero | tr '\0' a; echo; } > "$TMP/a-long.txt"; refused "an assessment over 700 characters" "$G" "" "" "" "$TMP/a-long.txt"
 { head -c 400 /dev/zero | tr '\0' a; printf '\n\n'; head -c 301 /dev/zero | tr '\0' b; echo; } > "$TMP/a-long2.txt"; refused "an assessment of two paragraphs over 700 characters in all" "$G" "" "" "" "$TMP/a-long2.txt"
@@ -4231,6 +4259,14 @@ mutate "an example floor counted as a gap" 's/def floor_ok: \.floor == true or e
 mutate "an example floor on a trigger that passed accepted" 's/(join\("\/"\)\)) and \.state == "unverifiable"\n/$1\n/' t_xf_state
 mutate "an example floor outside examples/ accepted" 's/ and \(\.file \| test\("\^examples\/\[A-Za-z0-9\._-\]\+\/\[\^\/\]\+\\\\\.tf\$"\)\)\n              and \(has\("also_categories"\)/\n              and (has("also_categories")/' t_xf_file
 mutate "an example floor with a merged category accepted" 's/and \(has\("also_categories"\) or has\("complete"\)/and (has("complete")/' t_xf_also
+
+mutate "an assessment line free to start with anything" 's/select\(\(\.value \| test\("\^\[A-Za-z0-9[^\n]*?\| not\) or /select(/' t_as_block
+mutate "a list number taken in the assessment" 's/ or \(\.value \| test\("\^\[0-9\]\+[^\n]*?"\)\)\)\]\[0\]\)/)][0])/' t_as_block
+mutate "inline markdown taken in the assessment" 's/\\\\\*\\\\\*\|__\|<\[A-Za-z\/!\?\]\|/zz|/' t_as_inline
+mutate "inline math taken in the assessment" 's/\|\\\\\$\\\\\$\|\\\\\$\\u0001/|zz/' t_as_inline
+mutate "code spans of the assessment read as text" 's/gsub\("`\[\^`\]\*`"; "\\u0001"\)/./' t_as_good
+mutate "a lone backtick taken in the assessment" 's/elif any\(\$ps\[\]; gsub\("`\[\^`\]\*`"; "x"\) \| test\("`"\)\)/elif false/' t_as_span
+mutate "an escaped backtick taken in the assessment" 's/"``\|\\\\\\\\`"/"``"/' t_as_inline
 
 # --- Triggers of more than one cause, and a run file that brings marks of the render's own.
 
