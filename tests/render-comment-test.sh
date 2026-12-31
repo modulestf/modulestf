@@ -4762,9 +4762,14 @@ t_xf_own_block() { # over our own cleared request for changes: COMMENT, the bloc
   render "$NONE" "$HOWN" "" "$(RXF own "$EOKX")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"
 }
-t_xf_covered() { # beside covered skips, as a provider floor Check A judged
-  rc "$(F556C)" "$(R556K xf '.coverage.planned = ["examples/complete"] | .behaviour.triggers += ['"$XF"' | .id = "T-002"]')" "$H556N"
-  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && grep -qF '### Examples not planned' "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
+t_xf_covered() { # A finding on the known root file leaves the example alone.
+  local r
+  r="$(R556K xf '.coverage.planned = ["examples/complete"] | .behaviour.triggers += ['"$XF"' | .id = "T-002"]')"
+  rc "$(F556)" "$r" "$H556N"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && rg -Fq '### Examples not planned' "$O/comment.md" && rg -Fxq -- "$XFROW" "$O/comment.md" || return 1
+  # The same review with a second compatibility finding on "." reaches the example too.
+  rc "$(F556C)" "$r" "$H556N"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fxq -- "$XFGAP" "$O/comment.md"
 }
 ordinary_case "example floor: alone it is approve with nits, COMMENT, STANDARD, byte for byte" t_xf
 ordinary_case "example floor: a trigger with no mark stays an unknown" t_xf_mark
