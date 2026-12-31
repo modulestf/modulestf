@@ -41,7 +41,7 @@ jq -e 'type == "array" and all(.[]; keys == ["file","id","line","rule_id","sever
   "$OUT/findings.json" > /dev/null
 ```
 
-The host reads it to check an incremental review ([host-pass.md](host-pass.md#incremental-review)) and keeps it, in the record of the review, for the next one.
+It is an output: `host-pass.sh accept` never reads one. The host keeps it, in the record of the review, for the next one ([host-pass.md](host-pass.md#incremental-review)).
 
 ## result.json
 
@@ -131,7 +131,7 @@ The files, written once at the end of Step 11, in this order:
 
 | File | Holds |
 |------|-------|
-| `assessment.txt` | Section 1 of [comment-format.md](comment-format.md#section-order) as plain text: printable ASCII, at most two paragraphs of at most 1000 characters each, no line that starts like a heading, a bold line, HTML, a list item, a quote or a table row. [render-comment.sh](render-comment.sh) refuses any other text, and then the host renders nothing |
+| `assessment.txt` | Section 1 of [comment-format.md](comment-format.md#section-order) as plain text: printable ASCII, at most two paragraphs and 700 characters in all. Only code spans in single backticks render as markdown; everything else is printed as [plain text](comment-format.md#model-text). [render-comment.sh](render-comment.sh) refuses a longer or non-ASCII text, and then the host renders nothing, so the run checks it first with `render-comment.sh check-assessment <file>` and writes it again until that prints `assessment accepted` |
 | `model-output.json` | The reviewer's envelope exactly as it replied, one JSON object with the keys `candidate_decisions`, `findings` and `counts` and no others, paths module-root-relative. Without `counts`, the host's render says `Counts: not reported by the review run.` and shows no count as 0 |
 
 `model-output.json` appears last, by a rename of a checked temporary file, so a present `model-output.json` means both files are complete:
