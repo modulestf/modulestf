@@ -1725,22 +1725,28 @@ added_line() { # path, line: whether that line of the judged tree is one the fix
 # path, line or "-", span kind, whether its file names what the fix changed, index, the findings file and the reason when its
 # directory calls what the fix changed, else ""; the blobs are in $RD.
 cause() {
-  local p="$1" l="$2" kind="$3" named="$4" j="$RD/span-j" h="$RD/span-p" at="$2" s="" w="" a="" st="" same_file=false said=false
+  local p="$1" l="$2" kind="$3" named="$4" j="$RD/span-j" h="$RD/span-p" at="$2" s="" w="" a="" st="" same_file=false said=false added=false e=""
   ask() { jq -n -c --argjson u "$1" --arg w "$2" '{r: "ask", untouched: $u, why: (if $w == "" then null else $w end)}'; }
   ! cmp -s "$j" "$h" || same_file=true
   [ "$l" != - ] && [ "$l" -ge 1 ] && [ "$l" -le "$(awk 'END { print NR }' "$j")" ] || l=-
-  # An earlier finding of its tuple clears it only when the two are the same: the same words, or a line the fix left alone, or no
-  # line in a file it left alone. In a caller of what the fix changed only the words count, since it breaks by what is elsewhere.
-  w="$(J -r --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(fp("") == $k) | .summary]
-    | if . == [] or any(.[]; . == $f.summary) then "" else .[0][:200] end' "$6")" || { ask false "the earlier findings cannot be read"; return; }
-  if [ -n "$7" ]; then :
-  elif [ "$l" != - ]; then added_line "$p" "$l" || w=""
-  elif [ "$same_file" = true ] && J -e --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; said_before($e[0]; $i; $x)' "$6" > /dev/null; then said=true; w=""; fi
+  # An earlier finding of its rule, file and block, rated as high or higher, and what it says of this one: same with the same
+  # words, lower when only this one's rating fell, else other or rated and its words.
+  e="$(J -r --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(fp("")[0:3] == $k[0:3] and rank >= ($f | rank))] as $old
+    | [$old[] | select(.summary == $f.summary)] as $eq | if $old == [] then "none" elif any($eq[]; fp("") == $k) then "same" elif $eq != [] then "lower" else (if any($old[]; fp("") == $k) then "other " else "rated " end) + $old[0].summary[:200] end' "$6")" ||
+    { ask false "the earlier findings cannot be read"; return; }
+  [ "$e" != lower ] || { echo '{"r": "same", "said": true}'; return; }
+  case "$e" in "other "* | "rated "*) w="${e#* }" ;; esac
+  [ "$l" = - ] || ! added_line "$p" "$l" || added=true
   jq -r --argjson i "$5" '.[$i] | .summary, .suggested_fix' "$6" > "$RD/words" &&
     s="$(J -r --rawfile t "$RD/words" --arg p "$p" --argjson i "$5" --slurpfile f "$6" --slurpfile n "$RUN/facts/new.all" 'include "fix-run"; if evidence($t; $f[0][$i] | fp("")[2]; $p | dir_of; $n[0]) then "stop" else hint($t) // "" end' "$RUN/facts/touched.json")" ||
     { ask false "what the fix changed cannot be compared with its text"; return; }
-  # Evidence first: the fix's own finding stops the push, also when an earlier one of its tuple said something else.
-  if [ "$s" = stop ]; then jq -n -c --arg w "$w" '{r: "stop", another: ($w != "")}'; return; fi
+  # Its text names what the fix changed: the fix's own finding, unless an earlier one may be the same and no line of the fix says otherwise.
+  if [ "$s" = stop ] && { [ -z "$w" ] || [ "$added" = true ]; }; then jq -n -c --arg w "$w" '{r: "stop", another: ($w != "")}'; return; fi
+  # The two are the same on a line the fix left alone, or with no line in a file it left alone. In a caller of what the fix changed
+  # only the words count, since it breaks by what is elsewhere, and so they do for a text that names what the fix changed.
+  if [ "$s" = stop ] || [ -n "$7" ] || [ "${e%% *}" = rated ]; then :
+  elif [ "$l" != - ]; then [ "$added" = true ] || w=""
+  elif [ "$same_file" = true ] && J -e --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; said_before($e[0]; $i; $x)' "$6" > /dev/null; then said=true; w=""; fi
   if [ -n "$w" ]; then ask false "an earlier finding of this rule here said something else: $w" | jq -c '.prior = true'; return; fi
   [ "$said" = false ] || { echo '{"r": "same", "said": true}'; return; }
   [ "$l" != - ] || { ask false "it cites no line of its file${s:+; $s}"; return; }
@@ -1805,7 +1811,7 @@ cmd_compare() {
     r="$(cause "${PREFIX:+$PREFIX/}$fl" "$ln" "$kind" "$named" "$i" "$f" "$calls")"
     if [ -n "$calls" ]; then
       refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"
-      r="$(jq -c --arg c "$calls" 'if .r == "same" then {r: "ask", untouched: true, why: $c} elif .prior then .why = "\($c); \(.why)" elif .r == "ask" and .why == null then .why = $c else . end' <<< "$r")"
+      r="$(jq -c --arg c "$calls" 'if .said then . elif .r == "same" then {r: "ask", untouched: true, why: $c} elif .prior then .why = "\($c); \(.why)" elif .r == "ask" and .why == null then .why = $c else . end' <<< "$r")"
     fi
     case "$(jq -r '.r' <<< "$r")" in
       same) same="$(jq -c --argjson i "$i" '. + [$i]' <<< "$same")"

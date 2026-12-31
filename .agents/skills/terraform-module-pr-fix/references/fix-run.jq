@@ -126,6 +126,7 @@ def addr:
 def fp($prefix):
   [.rule_id, (if $prefix == "" then .file elif .file == "." then $prefix else $prefix + "/" + .file end), addr, .severity];
 def open_sev: IN("CRITICAL", "HIGH", "MEDIUM");
+def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity];
 def verdict: if length == 0 then "clean" elif all(.[]; .severity == "LOW") then "nits" else "open" end;
 def counts: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
 # The MEDIUM or higher tuples whose count at $now is above their count at $pin.
@@ -221,7 +222,7 @@ def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(anoth
      asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
 # Input: the round's findings, $e the earlier ones, repository-relative, $i the index of a finding with no line, $x the prefix.
 # Whether an earlier finding of its rule and file, rated as high or higher, stands for it: one for one, and none twice.
-def said_before($e; $i; $x): def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity]; . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
+def said_before($e; $i; $x): . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
   | [$e[] | select(fp("")[0:2] == $k)] as $old | [$f | to_entries[] | select(.value | fp($x)[0:2] == $k)] as $now
   | ([$now[].value.summary] | unique) as $said | ([$old[].summary] | unique) as $told
   | [$old[] | select((.summary | IN($said[]) | not) and rank >= ($m | rank))] as $left | [$now[] | select(.value.summary | IN($told[]) | not) | .key] as $new
