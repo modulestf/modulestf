@@ -9,6 +9,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 BP="$REF/behaviour-pass.sh"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/behaviour-pass-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
@@ -1494,12 +1495,13 @@ t_wr_render; check "wrappers render: a run whose only trigger is a derived wrapp
 mn=0
 wmutate() { # name, perl substitution, case function [, file mutated, behaviour-pass.sh by default]
   mn=$((mn + 1)); local d="$TMP/wmut-$mn"; mkdir -p "$d"
+  mutation_control "$1" "$3" || return 1
   cp "$REF/behaviour-pass.sh" "$REF/wrapper-derive.pl" "$REF/facts-resolve.sh" "$REF/module-files.jq" "$d/"
-  local f="${4:-behaviour-pass.sh}"; perl -0pi -e "$2" "$d/$f"
-  if cmp -s "$d/$f" "$REF/$f"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
-  local keep="$BP" before="$fails"; BP="$d/behaviour-pass.sh"
+  mutate_files "$1" "$2" "$REF" "$d" "${4:-behaviour-pass.sh}" ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  local BP="$d/behaviour-pass.sh" before="$fails"
   "$3" > /dev/null 2>&1; local s=$?
-  BP="$keep"; fails="$before"
+  fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 # Claim scopes: the record line of a scoped claim names what the scope leaves out.

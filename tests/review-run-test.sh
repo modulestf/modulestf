@@ -40,6 +40,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 SKILL="$SRC/.agents/skills/terraform-module-pr-review"
 FX="$SRC/tests/review-run-fixture"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/review-run-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
@@ -942,9 +943,13 @@ rf_prefix() { # review-run.sh copy, prefix -> the prefix key of the run file it 
 }
 t_rf_prefix() { [ "$(rf_prefix "$1" modules/x)" = modules/x ] && [ "$(rf_prefix "$1" "")" = none ]; }
 t_rf_prefix "$RR"; check "render: the run file names the module root prefix, and none at the repository root" $?
-sed 's/ + (if \\$prefix != \\"\\" then {prefix: \\$prefix} else {} end)$//' "$RR" > "$SK/review-run-norfp.sh"
-check "self-check: the copy that leaves the prefix out of the run file is caught" "$(! cmp -s "$RR" "$SK/review-run-norfp.sh" && ! t_rf_prefix "$SK/review-run-norfp.sh"; echo $?)"
-rm -f "$SK/review-run-norfp.sh"
+prefix_mutant="$TMP/mutate-run-prefix"; mkdir -p "$prefix_mutant"
+cp "$RR" "$prefix_mutant/"
+if mutation_control "the run file prefix dropped" t_rf_prefix "$RR"; then
+  mutate_files "the run file prefix dropped" 's/ \+ \(if \$prefix != "" then \{prefix: \$prefix\} else \{\} end\)$//m' "$SK" "$prefix_mutant" review-run.sh &&
+    ! t_rf_prefix "$prefix_mutant/review-run.sh"
+  check "self-check: the run file prefix dropped is caught" $?
+fi
 DEPTH_STUB=deep prep
 SCHEMA_STUB=floorsmany with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-flmany"
@@ -2637,21 +2642,26 @@ od_planted() { cp "$TMP/od.keep" "$RUNB/state/owner-decisions.json"
 cp "$RUNA/state/owner-decisions.json" "$TMP/od.keep"
 # Negative self-check on copies of review-run.sh, while both runs are still open.
 od_mut() { # name, perl -0 expression, case command
-  local c="$SK/review-run.mut.sh" keep="$RR" s
-  perl -0pe "$2" "$keep" > "$c"
-  if cmp -s "$c" "$keep"; then rm -f "$c"; check "self-check: $1 (the mutation changed nothing)" 1; return; fi
-  RR="$c"; ( eval "$3" ) > /dev/null 2>&1; s=$?; RR="$keep"; rm -f "$c"
+  local d="$TMP/mutate-owner-render" c="$SK/review-run.mut.sh" s phase=control
+  mutation_control "$1" eval "$3" || return 1
+  mkdir -p "$d"; cp "$RR" "$d/"
+  mutate_files "$1" "$2" "$SK" "$d" review-run.sh ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  cp "$d/review-run.sh" "$c"
+  local RR="$c"
+  phase=mutant
+  ( eval "$3" ) > /dev/null 2>&1; s=$?; rm -f "$c"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 od_mut "the owner's words handed to the render without the opt-in" 's/if \$w and length <= 200 and test/if length <= 200 and test/' \
-  'od_render "$RUNA" "$TMP/od-m1"; od_private "$TMP/od-m1"'
-od_mut "--owner-wording accepted with no decisions" 's/\n  \[ "\$OWNER_WORDING" = false \] \|\| \[ -f "\$od" \] \|\| fail "--owner-wording needs owner decisions that prepare took"//' 'od_nowords m'
+  'od_render "$RUNA" "$TMP/od-m1-$phase" && od_private "$TMP/od-m1-$phase"'
+od_mut "--owner-wording accepted with no decisions" 's/\n  \[ "\$OWNER_WORDING" = false \] \|\| \[ -f "\$od" \] \|\| fail "--owner-wording needs owner decisions that prepare took"//' 'od_nowords "$phase"'
 od_mut "the kept decisions not handed to the render" 's/    \+ \(if \\\$od != null then \{owner_decisions: \\\$od\} else \{\} end\)\n//' \
-  'od_render "$RUNA" "$TMP/od-m2" && grep -qxF "owner decisions: 1 matched a finding" "$TMP/odr.out"'
+  'od_render "$RUNA" "$TMP/od-m2-$phase" && grep -qxF "owner decisions: 1 matched a finding" "$TMP/odr.out"'
 od_mut "render without the digest of the kept decisions" 's/\[ "\$\(shasum -a 256 < "\$od" \| cut -d\x27 \x27 -f1\)" = "\$\(cat "\$RUN\/state\/owner-decisions\.sha256" 2> \/dev\/null\)" \] \|\|\n      stop "the owner decisions changed after prepare"/true ||\n      stop "the owner decisions changed after prepare"/' \
-  'od_tamper m; s=$?; cp "$TMP/od.keep" "$RUNA/state/owner-decisions.json"; rm -f "$RUNA/state/stop"; [ "$s" = 0 ]'
+  'od_tamper "$phase"; s=$?; cp "$TMP/od.keep" "$RUNA/state/owner-decisions.json"; rm -f "$RUNA/state/stop"; [ "$s" = 0 ]'
 od_mut "a decisions file found in the run read with no digest" 's/  if \[ -e "\$od" \] \|\| \[ -L "\$od" \] \|\| \[ -e "\$RUN\/state\/owner-decisions\.sha256" \]; then/  if [ -e "\$RUN\/state\/owner-decisions.sha256" ]; then/' \
-  'od_planted m; s=$?; rm -f "$RUNB/state/owner-decisions.json" "$RUNB/state/stop"; [ "$s" = 0 ]'
+  'od_planted "$phase"; s=$?; rm -f "$RUNB/state/owner-decisions.json" "$RUNB/state/stop"; [ "$s" = 0 ]'
 od_tamper r; check "owner decisions: kept decisions changed after prepare stop the render, nothing rendered" $?
 od_planted r; check "owner decisions: a decisions file planted in a run that took none stops the render" $?
 run_rr cleanup "$RUNA" > /dev/null; run_rr cleanup "$RUNB" > /dev/null
@@ -2720,10 +2730,13 @@ for c in ok head pr repo fork branch user nouser base relative link dir perm unr
   "o_$c"; check "owner decisions file: $c" $?
 done
 o_mut() { # name, perl -0 expression, case
-  local c="$SK/review-run.odmut.sh"
-  perl -0pe "$2" "$RR" > "$c"
-  if cmp -s "$c" "$RR"; then rm -f "$c"; check "self-check: $1 (the mutation changed nothing)" 1; return; fi
-  ODS="$c"; "$3" > /dev/null 2>&1; local s=$?; ODS=""; rm -f "$c"
+  local d="$TMP/mutate-owner-prepare"
+  mutation_control "$1" "$3" || return 1
+  mkdir -p "$d"; cp "$RR" "$d/"
+  mutate_files "$1" "$2" "$SK" "$d" review-run.sh ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  local ODS="$d/review-run.sh"
+  "$3" > /dev/null 2>&1; local s=$?
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 o_mut "an owner decisions file for another head taken" 's/\[ -z "\$d" \] \|\| \{ no "it is for another pull request or head/true || { no "it is for another pull request or head/' o_head

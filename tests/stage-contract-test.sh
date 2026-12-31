@@ -7,6 +7,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 SC="$SRC/.agents/skills/terraform-module-pr-review/references/stage-contract.jq" # the library under test
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/stage-contract-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
@@ -140,12 +141,13 @@ check "owner_pin_diff does not read the base branch, its tip or the merge base" 
 oc=0
 mutate() { # name, perl substitution, case command (run with SC at the copy)
   local d="$TMP/mut-$oc"; oc=$((oc + 1)); mkdir -p "$d"
+  mutation_control "$1" eval "$3" || return 1
   cp "$SC" "$d/stage-contract.jq"
-  perl -0pi -e "$2" "$d/stage-contract.jq"
-  if cmp -s "$d/stage-contract.jq" "$SC"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
-  local keep="$SC" before="$fails"; SC="$d/stage-contract.jq"
+  mutate_files "$1" "$2" "${SC%/*}" "$d" stage-contract.jq ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  local SC="$d/stage-contract.jq" before="$fails"
   ( eval "$3" ) > /dev/null 2>&1; local s=$?
-  SC="$keep"; fails="$before"
+  fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 mutate "the extra-key test dropped" 's/  and \(keys - pin_keys - pin_info_keys \| length\) == 0\n//' \
