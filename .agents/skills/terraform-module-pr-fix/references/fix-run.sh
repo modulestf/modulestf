@@ -1174,14 +1174,15 @@ decl_check() { # tree
 fix_facts() { # tree
   FIXCODE=false
   fix_tf "$1" > "$RUN/fix-tf" || { FACTS_NO="the fix's changed files cannot be read"; return 1; }
-  if [ ! -s "$RUN/fix-tf" ]; then rm -rf "$RUN/facts"; mkdir "$RUN/facts"; echo '[]' > "$RUN/facts/names.json"; return 0; fi
+  if [ ! -s "$RUN/fix-tf" ]; then rm -rf "$RUN/facts"; mkdir "$RUN/facts"; echo '[]' | tee "$RUN/facts/names.json" > "$RUN/facts/touched.json"; echo '{"files": []}' > "$RUN/facts/new.all"; return 0; fi
   frozen || { FACTS_NO="$FROZEN_NO"; return 1; }
   facts_open "$1" && facts_pair head new || return 1
   J -c --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; changed_names($b[0])' "$RUN/facts/head-new.c" > "$RUN/facts/names.json" &&
+    J -c --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; touched($b[0])' "$RUN/facts/head-new.c" > "$RUN/facts/touched.json" &&
     FIXCODE="$(J 'include "fix-run"; code_changed' "$RUN/facts/head-new.b")" || { FACTS_NO="the fix's changed declarations cannot be read"; return 1; }
 }
 names_in() { # path, its text as a file: 0 when it names a declaration the fix gives a reason to look at
-  J -e --rawfile t "$2" --arg p "$1" 'include "fix-run"; names_in($p; $t)' "$RUN/facts/names.json" > /dev/null
+  J -e --rawfile t "$2" --arg p "$1" 'include "fix-run"; names_in($p; $t) != []' "$RUN/facts/names.json" > /dev/null
 }
 whole_same() { # path, judged blob, pinned blob: the fix left the file's code alone, removed no line of it but comments and blank ones, and added none
   cmp -s "$2" "$3" && return 0
@@ -1606,9 +1607,9 @@ proven() { # round: the tuples known to be the pull request's: round 0's, and th
 }
 
 # The evidence span check (write-path.md, Surfaced Late): kind (item or file), the judged blob, the
-# pinned blob and the line. Prints "same" and the span's last line when the span holding the line, as raw bytes with CR kept,
+# pinned blob and the line. Prints "same" or "differs" and the span's last line: same when the span holding the line, as raw bytes with CR kept,
 # occurs at the pinned head at least as often as in the judged tree, each line at the same depth and code where it is code: text
-# in a comment or a heredoc is no evidence for a block. Anything it cannot read differs.
+# in a comment or a heredoc is no evidence for a block. It prints nothing for what it cannot read.
 span_same() {
   perl -e '
     use strict; use warnings;
@@ -1690,30 +1691,49 @@ span_same() {
     my $span = join "", @j[$s .. $e]; my $w = $e - $s + 1;
     sub count { my ($a) = @_; my $c = 0; for my $x (0 .. @$a - $w) { $c++ if join("", @$a[$x .. $x + $w - 1]) eq $span } return $c }
     my $cp = count(\@p);
-    print(($cp > 0 && $cp >= count(\@j)) ? "same $last\n" : "differs\n");
+    print(($cp > 0 && $cp >= count(\@j)) ? "same" : "differs", " $last\n");
   ' "$@"
 }
 
-# Whether what span_same says holds for the engine too: its path, that answer, the judged blob and the pinned blob. The block
-# the span ends with is one the fix left alone. A span with no block after its comment, or one whose block is written on one
-# line, for which the engine gives no address, rests on the text alone.
-span_kept() {
-  local a
-  [ "$2" != differs ] && [ -n "$2" ] || return 1
-  ! cmp -s "$3" "$4" || return 0
-  a="$(line_block "$1" "$3" "${2#same }")" || return 0
-  J -e --arg p "$1" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; block_same($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c" > /dev/null
+added_line() { # path, line: whether that line of the judged tree is one the fix added or changed
+  G diff --no-ext-diff --no-textconv --no-renames -U0 "$PINNED" "$JUDGED" -- ":(top,literal)$1" 2> /dev/null |
+    perl -e 'my $l = shift; my $r = 1; while (<STDIN>) { next unless /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/; my $n = defined $2 ? $2 : 1; $r = 0 if $l >= $1 && $l < $1 + $n } exit $r' "$2"
 }
-# Whether a finding is on the author's lines of a file the fix changed (write-path.md, On the Author's Lines of a Changed
-# File): its repository-relative path, line, index, the findings file, the judged blob and the pinned blob. Anything that
-# cannot be read says no.
-beside_fix() {
-  local a
-  [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && a="$(line_block "$1" "$5" "$2")" && all_blocks new && all_blocks head &&
-    J -e --arg p "$1" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; left_alone($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c" > /dev/null &&
-    jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" > "$RD/words" &&
-    J -e --rawfile t "$RD/words" --argjson i "$3" --slurpfile f "$4" --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; names_one($t; $f[0][$i] | fp("")[2]; $b[0]) | not' "$RUN/facts/head-new.c" > /dev/null || return 1
-  names_in "$1" "$RD/words"; [ $? = 1 ] # 1 is a plain no; a check that could not run leaves the finding on the fix's lines
+# What ties a new finding to the fix (write-path.md, Three Outcomes), as one JSON object: {"r": "stop"} on evidence, {"r": "same"}
+# when its text and its block are proven unchanged, else {"r": "ask", untouched, why}, for the user to judge. Its repository-relative
+# path, line or "-", span kind, whether its file names what the fix changed, index and the findings file; the blobs are in $RD.
+cause() {
+  local p="$1" l="$2" kind="$3" named="$4" j="$RD/span-j" h="$RD/span-p" at="$2" s="" a="" st="" same_file=false
+  ask() { jq -n -c --argjson u "$1" --arg w "$2" '{r: "ask", untouched: $u, why: (if $w == "" then null else $w end)}'; }
+  ! cmp -s "$j" "$h" || same_file=true
+  jq -r --argjson i "$5" '.[$i] | .summary, .suggested_fix' "$6" > "$RD/words" &&
+    s="$(J -r --rawfile t "$RD/words" --arg p "$p" --argjson i "$5" --slurpfile f "$6" --slurpfile n "$RUN/facts/new.all" 'include "fix-run"; if evidence($t; $f[0][$i] | fp("")[2]; $p | dir_of; $n[0]) then "stop" else hint($t) // "" end' "$RUN/facts/touched.json")" ||
+    { ask false "what the fix changed cannot be compared with its text"; return; }
+  [ "$s" != stop ] || { echo '{"r": "stop"}'; return; }
+  [ "$l" != - ] && [ "$l" -ge 1 ] && [ "$l" -le "$(awk 'END { print NR }' "$j")" ] || { ask false "it cites no line of its file${s:+; $s}"; return; }
+  case "$kind" in
+    file) if [ "$same_file" = true ]; then echo '{"r": "same"}'; else echo '{"r": "stop"}'; fi; return ;;
+    item) st="$(span_same item "$j" "$h" "$l")"; at="${st#* }" ;;
+    *) [ "$named" = true ] || ! whole_same "$p" "$j" "$h" || { echo '{"r": "same"}'; return; }
+      [ "$named" = false ] || [ -n "$s" ] || s="$(J -r --rawfile t "$j" --arg p "$p" 'include "fix-run"; names_in($p; $t)[0].a // "something" | "its file names \(.), which the fix changed"' "$RUN/facts/names.json")"
+      [ "$same_file" = false ] || { ask true "$s"; return; } ;;
+  esac
+  if [ "$same_file" = true ]; then echo '{"r": "same"}'; return; fi
+  if [[ "$p" == *.tf ]] && a="$(line_block "$p" "$j" "${at:-$l}")"; then
+    s="${s:+$s; }"
+    case "$(J -r --arg p "$p" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; block_state($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c")" in
+      same) if [ "$kind" != item ]; then ask true "${s%; }"; return; fi
+        [ "${st%% *}" != same ] || { echo '{"r": "same"}'; return; }
+        a="the text around its block changed" ;;
+      changed) echo '{"r": "stop"}'; return ;;
+      *) a="the facts engine cannot tell whether the fix changed its block, $a" ;;
+    esac
+  else
+    # No block to ask about, such as a comment at the end of a file or a block on one line: the text alone.
+    [ "${st%% *}" != same ] || { echo '{"r": "same"}'; return; }
+    s="${s:+$s; }"; a="the fix changed other lines of its file, and no block tells whose this one is"
+  fi
+  if added_line "$p" "$l"; then echo '{"r": "stop"}'; else ask false "$s$a"; fi
 }
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
 NEW_LABEL="new or rated higher, and the fix may be the cause"
@@ -1740,22 +1760,22 @@ cmd_compare() {
   # Attribution: the round's changed paths are those between the pinned head and the judged tree.
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$tree" > "$RD/changed" 2> /dev/null || fail "the round's changed paths cannot be read"
   # The evidence spans: raw blobs from git cat-file, so no attribute, filter or diff driver applies.
-  local same='[]' refs='[]' beside='[]' named i fl ln kind r
+  local same='[]' refs='[]' asked='{}' named i fl ln kind r JUDGED="$tree"
   fix_facts "$tree" || fail "$FACTS_NO"
   while IFS=$'\t' read -r i fl ln kind; do
     G cat-file blob "$tree:${PREFIX:+$PREFIX/}$fl" > "$RD/span-j" 2> /dev/null || continue
     named=false; if names_in "${PREFIX:+$PREFIX/}$fl" "$RD/span-j"; then named=true; refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"; fi
-    [ "$ln" != - ] && G cat-file blob "$PINNED:${PREFIX:+$PREFIX/}$fl" > "$RD/span-p" 2> /dev/null || continue
-    if [ "$kind" != whole ]; then r="$(span_same "$kind" "$RD/span-j" "$RD/span-p" "$ln")"; span_kept "${PREFIX:+$PREFIX/}$fl" "$r" "$RD/span-j" "$RD/span-p" && r=same || r=differs
-    elif [ "$named" = false ] && [ "$ln" -ge 1 ] && [ "$ln" -le "$(awk 'END { print NR }' "$RD/span-j")" ] && whole_same "${PREFIX:+$PREFIX/}$fl" "$RD/span-j" "$RD/span-p"; then r=same
-    elif beside_fix "${PREFIX:+$PREFIX/}$fl" "$ln" "$i" "$f" "$RD/span-j" "$RD/span-p"; then r=differs; beside="$(jq -c --argjson i "$i" '. + [$i]' <<< "$beside")"
-    else r=differs; fi
-    [ "$r" != same ] || same="$(jq -c --argjson i "$i" '. + [$i]' <<< "$same")"
+    G cat-file blob "$PINNED:${PREFIX:+$PREFIX/}$fl" > "$RD/span-p" 2> /dev/null || continue # a file the fix added
+    r="$(cause "${PREFIX:+$PREFIX/}$fl" "$ln" "$kind" "$named" "$i" "$f")"
+    case "$(jq -r '.r' <<< "$r")" in
+      same) same="$(jq -c --argjson i "$i" '. + [$i]' <<< "$same")" ;;
+      ask) asked="$(jq -c --arg i "$i" --argjson r "$r" '. + {($i): ($r | del(.r))}' <<< "$asked")" ;;
+    esac
   done < <(J -r 'include "fix-run"; to_entries[] | .key as $i | .value | select(.file != "." and (.file | path_grammar))
     | [$i, .file, (if (.line | type) == "number" and .line == (.line | floor) then .line else "-" end), span_kind] | @tsv' "$f")
   rm -f "$RD/span-j" "$RD/span-p" "$RD/words"
-  J -n --slurpfile f "$f" --slurpfile pin "$RUN/round0-findings.json" --rawfile c "$RD/changed" --arg p "$PREFIX" --argjson same "$same" --argjson refs "$refs" --argjson beside "$beside" 'include "fix-run";
-    {findings: $f[0], pinned: $pin[0], changed: ($c | module_paths($p)), prefix: $p, same: $same, refs: $refs, beside: $beside} | attribution' > "$RD/attribution.json" ||
+  J -n --slurpfile f "$f" --slurpfile pin "$RUN/round0-findings.json" --rawfile c "$RD/changed" --arg p "$PREFIX" --argjson same "$same" --argjson refs "$refs" --argjson asked "$asked" 'include "fix-run";
+    {findings: $f[0], pinned: $pin[0], changed: ($c | module_paths($p)), prefix: $p, same: $same, refs: $refs, asked: $asked} | attribution' > "$RD/attribution.json" ||
     fail "the attribution could not be built"
   jq '.attributable' "$RD/attribution.json" > "$RD/attributable.json"
   for k in 0 1 2 3; do
@@ -1790,7 +1810,7 @@ cmd_compare() {
     (.late[0:10] | held_lines($pv; $all)),
     (.late | select(length > 10) | "on code the fix did not change: \(length - 10) more in \($rj)"),
     (.beside[0:10] | held_lines($pv; $all)),
-    (.beside | select(length > 10) | "on code the fix did not change: \(length - 10) more in \($rj)"),
+    (.beside | select(length > 10) | "the fix may be the cause: \(length - 10) more in \($rj)"),
     (.asks | select(length > 0) | "not mergeable: \(length) to confirm by id before a push, unless a round fixes them: \(map(shown) | join(", "))"),
     "loop: " + (if .decision.stop then "stop, " else "" end) + .decision.reason' "$RD/review.json"
   decisions_hint "$ROUND"
@@ -1876,9 +1896,9 @@ gate_check() {
     | def own_words: select(.id | IN($ca[]) | not) | finding_text; [.attributable[] | select(fp("") | IN($p[]))] as $held | [.unattributed[] | select(.severity | open_sev)] as $un
     | ([$held[] | select(.severity | open_sev)] + $un | select(length > 0) | "not mergeable: \(length) blocking " + (if length == 1 then "finding" else "findings" end) + " that the fix is not known to have caused still open; the push does not fix " + (if length == 1 then "it" else "them" end)),
       ($held | held_lines($pv; $all; own_words)), ($un[] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)", own_words)' "$RUN/rounds/$last/review.json" > "$r/late.txt" || echo "the open findings cannot be listed"
-  # What the user must confirm by id: the findings on the author's lines of a file the fix changed.
+  # What the user must confirm by id: each finding nobody can tie to the fix or clear of it.
   J --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" 'include "fix-run"; new_of([$pin[0][] | fp("")]; $lb).asks' "$RUN/rounds/$last/review.json" > "$r/asks.json" &&
-    J -r --slurpfile q "$r/asks.json" 'include "fix-run"; .attributable[] | select(.id | IN($q[0][])) | "confirm by id before a push: \(.id | shown) \(.rule_id) \(.file | shown):\(.line) \(.severity)"' "$RUN/rounds/$last/review.json" >> "$r/late.txt" || echo "the findings to confirm cannot be listed"
+    J -r --slurpfile q "$r/asks.json" 'include "fix-run"; .attributable[] | select(.id | IN($q[0][])) | "confirm by id before a push: \(.id | shown) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)"' "$RUN/rounds/$last/review.json" >> "$r/late.txt" || echo "the findings to confirm cannot be listed"
   # The push precondition: at least one item resolved, no MEDIUM or higher introduced.
   local disp='[]' k
   disp="$(counted_table dispositions.json)" || disp='[]'
@@ -2214,7 +2234,7 @@ cmd_checks() {
     (if $c.class == "passing" and $un == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks; not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
      else "not finished: verdict \($v[0].verdict), checks \($c.class)" + (if $un > 0 then ", \($un) unattributed of MEDIUM or higher open" else "" end)
        + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) end),
-    ([$v[0].asks[]?] | select(length > 0) | "not mergeable: \(map(shown) | join(", ")) still open, on code the fix did not change; the cause may be the fix")'
+    ([$v[0].asks[]?] | select(length > 0) | "not mergeable: \(map(shown) | join(", ")) still open, and the fix may be the cause")'
   ! jq -e '.remote_ok' "$RUN/pushed.json" > /dev/null || owner_decisions "$sha"
 }
 
