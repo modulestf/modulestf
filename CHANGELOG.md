@@ -1,3 +1,17 @@
+# [0.25.0](https://github.com/modulestf/modulestf/compare/v0.24.3...v0.25.0) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Isolate saved plans and compare read-only show outputs ([#399](https://github.com/modulestf/modulestf/issues/399)) ([889cbf3](https://github.com/modulestf/modulestf/commit/889cbf3708b07fe9a0059671178bc34f8804c694))
+
+
+### Features
+
+* **pr-review:** Judge a Terraform floor in an example by that example's plan ([#393](https://github.com/modulestf/modulestf/issues/393)) ([3577f06](https://github.com/modulestf/modulestf/commit/3577f0609f7fc93f85acde6785bce4c123823930)), closes [#394](https://github.com/modulestf/modulestf/issues/394) [#394](https://github.com/modulestf/modulestf/issues/394) [#390](https://github.com/modulestf/modulestf/issues/390) [#394](https://github.com/modulestf/modulestf/issues/394)
+
+
+
 ## [0.24.3](https://github.com/modulestf/modulestf/compare/v0.24.1...v0.24.3) (2026-12-31)
 
 

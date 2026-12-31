@@ -600,7 +600,7 @@ DIFFDIRS="$(printf '%s' "$DIFFDIRS" | grep -Ex '\.|[A-Za-z0-9_][A-Za-z0-9._-]*(/
 case "$PHASE" in
   '') ;;
   init) [ "$GMODE" = runner ] || { echo "plan pass not run: phase needs runner mode"; exit 0; } ;;
-  plan|base-init|base-plan|show|validate|diff-init|diff-plan|diff) [ "$GMODE" = runner ] || { echo "plan pass not run: phase needs runner mode"; exit 0; }
+  plan|base-init|base-plan|show|validate|diff-init|diff-plan|mixed-plan|base-show|head-show|diff) [ "$GMODE" = runner ] || { echo "plan pass not run: phase needs runner mode"; exit 0; }
     printf '%s\n' "$INDEX" | grep -Eqx '[1-9][0-9]{0,3}' && [ "$#" -eq 1 ] ||
       { echo "plan pass not run: phase $PHASE needs --index and one example"; exit 0; } ;;
   *) echo "plan pass not run: phase unknown"; exit 0 ;;
@@ -625,7 +625,7 @@ fi
 for t in terraform jq aws perl git; do
   command -v "$t" > /dev/null 2>&1 || { echo "plan pass not run: $t missing"; exit 0; }
 done
-aws --version 2>&1 | grep -Eq '^aws-cli/2\.' || { echo "plan pass not run: AWS CLI version 2 missing"; exit 0; }
+[ "$PHASE" = diff ] || aws --version 2>&1 | grep -Eq '^aws-cli/2\.' || { echo "plan pass not run: AWS CLI version 2 missing"; exit 0; }
 if [ -n "$PHASE" ] && [ "$PHASE" != init ]; then
   [ -d "$RUN/plan/state" ] || { echo "plan pass not run: no saved init phase"; exit 0; }
 else
@@ -1190,6 +1190,7 @@ $a[0] as $A | $b[0] as $B
 # example directory, with no credentials. Status 2 when there is no saved plan.
 pd_show() {
   [ -f "$PLAN/saved/$1.tfplan" ] || return 2
+  [ "$GMODE" != runner ] || [ ! -L "$PLAN/saved/$1.tfplan" ] || return 2
   AK=; SK=; ST=; set_env "$1"
   CAP_BYTES=16777216 CAP_QUIET_ERR=1 run_capped "$(left 120)" "$PLAN/out/$1-show.json" "${TFENV[@]}" \
     terraform show -json -no-color "$PLAN/saved/$1.tfplan"
@@ -1523,7 +1524,7 @@ tree_git() { # directory, git arguments
 }
 # The head the plan diff reads: the caller's pin, which provider code cannot move as it can the
 # clone's HEAD, else that HEAD as this process found it (runner mode: a fresh copy of the clone).
-[ -n "$HEADSHA" ] || HEADSHA="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}' 2> /dev/null)"
+[ "$PHASE" = diff ] || [ -n "$HEADSHA" ] || HEADSHA="$(tree_git "$DIR" rev-parse --verify -q 'HEAD^{commit}' 2> /dev/null)"
 printf '%s\n' "$HEADSHA" | grep -Eqx '[0-9a-f]{40}' || HEADSHA=no-head # every git call on it fails
 clone_objects() { (cd "$DIR" && CDPATH= cd "$(tree_git . rev-parse --git-path objects)" && pwd -P); }
 own_tree() { # directory: a new .git there that borrows the clone's objects, with no config of the clone's
@@ -1662,12 +1663,12 @@ if [ "$PHASE" = diff-init ]; then
   # The plan diff of an example whose head planned (Plan diff): the merge base example at the
   # base, and, when the change touches the example, the merge base example in the head tree.
   # No credentials.
-  # The decision is recorded before any init: diff reads a missing one as no evidence.
+  # Record the decision before init. Tell the host which saved plan to mount only at the end.
   rel_ex=$1; key="e$INDEX"
   case "$rel_ex" in /*|*..*) exit 0 ;; esac
-  { printf '%s\n' "$BASESHA" | grep -Eqx '[0-9a-f]{40}' && base_ready; } || { : > "$PLAN/state/$key-diff.nobase"; exit 0; }
+  { printf '%s\n' "$BASESHA" | grep -Eqx '[0-9a-f]{40}' && base_ready; } || { echo no-base; exit 0; }
   B="$(cd "$RUN/base" && pwd -P)"
-  [ -d "$B/$rel_ex" ] || { : > "$PLAN/state/$key-diff.absent"; exit 0; }
+  [ -d "$B/$rel_ex" ] || { echo absent-at-base; exit 0; }
   if example_changed "$rel_ex"; then : > "$PLAN/state/$key-diff.mixed"; else : > "$PLAN/state/$key-diff.unchanged"; fi
   init_state "$B/$rel_ex" "$key-base" "$B" "$RUN/g0-base.txt"
   if [ -f "$PLAN/state/$key-diff.mixed" ]; then
@@ -1677,43 +1678,46 @@ if [ "$PHASE" = diff-init ]; then
   fi
   # The diff-plan container mounts a tmpfs on the mixed tree, and its volume is read-only by
   # then: with no directory there it would not start, and the base plan would not run either.
-  mkdir -p "$RUN/mixed"
+  mkdir -p "$RUN/mixed" || exit 1
+  if [ -f "$PLAN/state/$key-diff.mixed" ]; then echo mixed; else echo unchanged; fi
   exit 0
 fi
-if [ "$PHASE" = diff-plan ]; then
-  # Both plans of the plan diff, saved; their classes stay in this container's log.
-  rel_ex=$1; key="e$INDEX"
-  for side in base mixed; do
-    load_state "$key-$side" > /dev/null || continue
-    if [ "$CLASS" = ready ]; then cd "$RUN/$side/$rel_ex" || CLASS='plan gate G0 unreadable'; fi
-    [ "$CLASS" = ready ] && pe_plan "$key-$side"
-    echo "diff plan $side: $CLASS"
-    # only a plan that succeeded is compared: a failed or stopped one can leave a saved plan
-    case "$CLASS" in planned|planned-no-changes) : > "$PLAN/saved/$key-$side.planned" ;; esac
-  done
+if [ "$PHASE" = diff-plan ] || [ "$PHASE" = mixed-plan ]; then
+  # The host takes success from this one container. A failed plan can still leave a file.
+  side=base; [ "$PHASE" != mixed-plan ] || side=mixed
+  key="e$INDEX-$side"
+  load_state "$key" > /dev/null && [ "$CLASS" = ready ] && cd "$RUN/$side/$1" || exit 1
+  pe_plan "$key"
+  case "$CLASS" in planned|planned-no-changes) echo planned ;; *) exit 1 ;; esac
   exit 0
 fi
-if [ "$PHASE" = diff ]; then
-  # A container with no network and no credentials, after the plans ended: the comparison, one
-  # plan-diff line, and for equal the head module plan's addresses for the host to check.
-  rel_ex=$1; key="e$INDEX"
-  case "$rel_ex" in /*|*..*) exit 0 ;; esac
-  if [ -f "$PLAN/state/$key-diff.nobase" ]; then echo "plan-diff: not-run no-base"; exit 0; fi
-  if [ -f "$PLAN/state/$key-diff.absent" ]; then echo "plan-diff: not-run absent-at-base"; exit 0; fi
-  if [ -f "$PLAN/state/$key-diff.mixed" ]; then hk=$key-mixed hd=$RUN/mixed/$rel_ex
-  elif [ -f "$PLAN/state/$key-diff.unchanged" ]; then hk=$key hd=$HROOT/$rel_ex
+if [ "$PHASE" = base-show ] || [ "$PHASE" = head-show ] || [ "$PHASE" = diff ]; then
+  key="e$INDEX"
+  if [ -f "$PLAN/state/$key-diff.mixed" ]; then hk=$key-mixed hd=$RUN/mixed/$1
+  elif [ -f "$PLAN/state/$key-diff.unchanged" ]; then hk=$key hd=$HROOT/$1
   else echo "plan-diff: not-run head-module-plan"; exit 0; fi
-  { cd "$RUN/base/$rel_ex" 2> /dev/null && [ -f "$PLAN/saved/$key-base.planned" ]; } || { echo "plan-diff: not-run base-plan"; exit 0; }
-  pd_show "$key-base" || { echo "plan-diff: not-run show"; exit 0; }
-  # the versions each side ran with: the lock file its init wrote and the module versions it saved
-  pd_versions "$key-base"
-  # an unchanged example's head plan is the plan phase's, whose class the host reads
-  { cd "$hd" 2> /dev/null && { [ "$hk" = "$key" ] || [ -f "$PLAN/saved/$hk.planned" ]; }; } || { echo "plan-diff: not-run head-module-plan"; exit 0; }
-  pd_show "$hk" || { echo "plan-diff: not-run show"; exit 0; }
-  pd_schema "$hk"
-  pd_versions "$hk"
-  pd_compare "$PLAN/out/$key-base-show.json" "$PLAN/out/$hk-show.json" "$PLAN/out/$hk-schema.json" \
-    "$PLAN/out/$key-base-versions.txt" "$PLAN/out/$hk-versions.txt"
+  # Show and schema can start providers. Each sees just its own saved plan, read-only,
+  # and writes to a fresh volume, never to the other side's output.
+  if [ "$PHASE" = base-show ]; then
+    cd "$RUN/base/$1" && pd_show "$key-base" || exit 1
+    pd_versions "$key-base"
+    exit 0
+  fi
+  if [ "$PHASE" = head-show ]; then
+    cd "$hd" && pd_show "$hk" || exit 1
+    pd_schema "$hk"
+    pd_versions "$hk"
+    exit 0
+  fi
+  # Only the comparison sees both outputs. They are read-only mount roots. A link
+  # could name the other side's file here even though its writer never saw it.
+  artifact() { [ ! -L "$1" ] && [ -f "$1" ] && [ "$(fsize "$1")" -le "$2" ]; }
+  b="$PLAN/saved/$key-base" h="$PLAN/out/$hk"
+  artifact "$b-show.json" 16777216 && artifact "$h-show.json" 16777216 &&
+    artifact "$h-schema.json" 268435456 || { echo "plan-diff: not-run show"; exit 0; }
+  artifact "$b-versions.txt" 16777216 && artifact "$h-versions.txt" 16777216 ||
+    { echo "plan-diff: unknown versions"; exit 0; }
+  pd_compare "$b-show.json" "$h-show.json" "$h-schema.json" "$b-versions.txt" "$h-versions.txt"
   [ -z "$PDADDR" ] || echo "plan-diff-json: $PDADDR"
   exit 0
 fi

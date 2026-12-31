@@ -2314,9 +2314,22 @@ pdjmut "that names an errored plan marker" 's/\.errored == true or \(\.resource_
 pdjmut "that names a deferred plan marker" 's/some\) then "deferred"/some) and false then "deferred"/' '.deferred_changes = [{reason: "x"}] | .resource_changes[0].change.after_unknown = true' "" "unknown deferred"
 pdjmut "that names a marker that is no object configured" 's/then "marker"/then empty/' '.resource_changes[0].change.after_unknown = true' "" "unknown marker"
 
-# The runner phases of the plan diff, from a copy without the container check: diff-init adds the
-# base worktree and the mixed tree, diff-plan saves both plans, diff compares them in a phase of
-# its own and prints one line and, for equal, the addresses.
+# Exercise the real phases with the two show outputs in the directories where
+# the host mounts them for comparison. No success file comes from a plan.
+pdread() { # script, index, example
+  local key=e$2
+  rp "$1" --phase diff-plan --index "$2" "$3" > /dev/null || { echo "plan-diff: not-run base-plan"; return; }
+  rp "$1" --phase base-show --index "$2" "$3" > /dev/null || { echo "plan-diff: not-run show"; return; }
+  mv "$R/plan/out/$key-base-show.json" "$R/plan/saved/" || return 1
+  [ ! -f "$R/plan/out/$key-base-versions.txt" ] || mv "$R/plan/out/$key-base-versions.txt" "$R/plan/saved/"
+  if [ -f "$R/plan/state/$key-diff.mixed" ]; then
+    rp "$1" --phase mixed-plan --index "$2" "$3" > /dev/null || { echo "plan-diff: not-run head-module-plan"; return; }
+  fi
+  rp "$1" --phase head-show --index "$2" "$3" > /dev/null || { echo "plan-diff: not-run show"; return; }
+  local before; before="$(wc -l < "$TMP/pd.log")"
+  rp "$1" --phase diff --index "$2" "$3"
+  [ "$before" = "$(wc -l < "$TMP/pd.log")" ] || echo 'unexpected terraform call in comparison'
+}
 pdphases() { # script copy, example -> the diff phase's output
   local R; R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"
   rp() { PATH="$TMP/pdbin:/usr/bin:/bin" PLAN_PASS_AWS_ACCESS_KEY_ID=ASIAFIXTUREFIXTURE01 PLAN_PASS_AWS_SECRET_ACCESS_KEY=s3cr3t-value-xyz \
@@ -2324,13 +2337,17 @@ pdphases() { # script copy, example -> the diff phase's output
   PATH="$TMP/pdbin:/usr/bin:/bin" bash "$PP" g0 "$R" > /dev/null
   rp "$1" --phase init "$2" > /dev/null
   rp "$1" --phase plan --index 1 --base "$PDBASE" "$2" > /dev/null
-  rp "$1" --phase diff-init --index 1 --base "$PDBASE" "$2" > /dev/null
-  rp "$1" --phase diff-plan --index 1 "$2" > /dev/null
-  rp "$1" --phase diff --index 1 "$2"
+  local decision; decision="$(rp "$1" --phase diff-init --index 1 --base "$PDBASE" "$2")"
+  case "$decision" in mixed|unchanged) pdread "$1" 1 "$2" ;; *) echo "plan-diff: not-run $decision" ;; esac
 }
 pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"y"}'; : > "$TMP/pd.log"
 check "runner phases: plan diff of an edited example equal in the mixed tree, with its addresses and merge base calls" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = "$(printf 'plan-diff: equal\nplan-diff-json: {"addresses":["module.b.aws_s3_bucket.this"],"module_calls":{"b":"../../"}}')" ]; echo $?)"
+sed '/^  pd_compare "\$b-show.json"/i\
+  pd_schema "$hk"
+' "$TMP/pp-runner.sh" > "$TMP/pp-runner-m.sh"
+check "runner phases: a mutation that starts providers during comparison is caught" \
+  "$(bash -n "$TMP/pp-runner-m.sh" && pdphases "$TMP/pp-runner-m.sh" examples/edited | grep -x 'unexpected terraform call in comparison' > /dev/null; echo $?)"
 check "runner phases: the diff phase reads with no credentials" "$(grep -q 'show with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
 check "runner phases: plan diff of an unchanged example that moved differs" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: differs module.b.aws_s3_bucket.this' ]; echo $?)"
@@ -2347,10 +2364,8 @@ pdtwo() { # script copy -> the diff phase's line for two edited examples, one pr
     rp "$1" --phase plan --index "$i" --base "$PDBASE" "$e" > /dev/null
     rp "$1" --phase diff-init --index "$i" --base "$PDBASE" "$e" > /dev/null
   done
-  rp "$1" --phase diff-plan --index 1 examples/edited > /dev/null
-  rp "$1" --phase diff-plan --index 2 examples/edited2 > /dev/null
-  rp "$1" --phase diff --index 1 examples/edited | head -n 1
-  rp "$1" --phase diff --index 2 examples/edited2 | head -n 1
+  pdread "$1" 1 examples/edited | head -n 1
+  pdread "$1" 2 examples/edited2 | head -n 1
 }
 pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"y"}'
 check "runner phases: two edited examples are both compared in the mixed tree" \
@@ -2360,7 +2375,7 @@ check "runner phases: the mutation that reads no head for the second example is 
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdtwo "$TMP/pp-runner-m.sh" | sed -n 2p)" != 'plan-diff: equal' ]; echo $?)"
 # An example the change does not edit has no mixed tree, and the diff-plan container mounts a
 # tmpfs there over a read-only volume: diff-init leaves the directory, empty, and a later edited
-# example still gets its tree. The versions of the two sides are read in the diff phase.
+# example still gets its tree. The offline shows read the versions.
 pdmixed() { # script copy -> what diff-init of an unchanged example leaves, then the diff of each example
   local R i=0 e; R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"
   rp() { PATH="$TMP/pdbin:/usr/bin:/bin" PLAN_PASS_AWS_ACCESS_KEY_ID=ASIAFIXTUREFIXTURE01 PLAN_PASS_AWS_SECRET_ACCESS_KEY=s3cr3t-value-xyz \
@@ -2372,15 +2387,14 @@ pdmixed() { # script copy -> what diff-init of an unchanged example leaves, then
   if [ -d "$R/mixed" ] && [ -z "$(ls -A "$R/mixed")" ]; then echo "mixed: empty directory"; else echo "mixed: $([ -e "$R/mixed" ] && echo other || echo absent)"; fi
   rp "$1" --phase diff-init --index 2 --base "$PDBASE" examples/edited > /dev/null
   echo "mixed tree: $([ -f "$R/mixed/main.tf" ] && [ -f "$R/mixed/variables.tf" ] && echo the head module || echo no module)"
-  rp "$1" --phase diff-plan --index 1 examples/same > /dev/null; rp "$1" --phase diff-plan --index 2 examples/edited > /dev/null
-  rp "$1" --phase diff --index 1 examples/same | head -n 1; rp "$1" --phase diff --index 2 examples/edited | head -n 1
+  pdread "$1" 1 examples/same | head -n 1; pdread "$1" 2 examples/edited | head -n 1
 }
 pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'
 check "runner phases: diff-init of an unchanged example leaves an empty mixed directory, and an edited example after it its tree" \
   "$([ "$(pdmixed "$TMP/pp-runner.sh")" = "$(printf 'mixed: empty directory\nmixed tree: the head module\nplan-diff: equal\nplan-diff: equal')" ]; echo $?)"
-nocont "$PP" | perl -0pe 's/  mkdir -p "\$RUN\/mixed"\n//' > "$TMP/pp-runner-m.sh"
+nocont "$PP" | perl -0pe 's/  mkdir -p "\$RUN\/mixed" \|\| exit 1\n//' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation without the mixed directory is caught" \
-  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdmixed "$TMP/pp-runner-m.sh" | head -n 1)" = 'mixed: absent' ]; echo $?)"
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && [ "$(pdmixed "$TMP/pp-runner-m.sh" | sed -n 1p)" = 'mixed: absent' ]; echo $?)"
 nocont "$PP" | perl -0pe 's/  rmdir "\$RUN\/mixed" 2> \/dev\/null[^\n]*\n//' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that takes the empty directory for the mixed tree is caught" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdmixed "$TMP/pp-runner-m.sh" | sed -n 2p)" = 'mixed tree: no module' ]; echo $?)"
@@ -2398,13 +2412,13 @@ check "runner phases: a copy that reads no versions of the merge base side gives
 pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; : > "$TMP/pd/planfail-base"
 check "runner phases: a merge base plan that fails after saving is not compared" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: not-run base-plan' ]; echo $?)"
-nocont "$PP" | perl -0pe 's/\$PLAN\/saved\/\$key-base\.planned/\$PLAN\/saved\/\$key-base.tfplan/' > "$TMP/pp-runner-m.sh"
+nocont "$PP" | perl -0pe 's/case "\$CLASS" in planned\|planned-no-changes\) echo planned/case "\$CLASS" in *) echo planned/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that compares any saved merge base plan is caught" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
 rm -f "$TMP/pd"/planfail-*; : > "$TMP/pd/planfail-mixed"
 check "runner phases: a mixed tree plan that fails after saving is not compared" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = 'plan-diff: not-run head-module-plan' ]; echo $?)"
-nocont "$PP" | perl -0pe 's/ \|\| \[ -f "\$PLAN\/saved\/\$hk\.planned" \]; \}/ || [ -f "\$PLAN\/saved\/\$hk.tfplan" ]; }/' > "$TMP/pp-runner-m.sh"
+nocont "$PP" | perl -0pe 's/case "\$CLASS" in planned\|planned-no-changes\) echo planned/case "\$CLASS" in *) echo planned/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that compares any saved mixed tree plan is caught" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/edited | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
 rm -f "$TMP/pd"/planfail-*
@@ -2437,30 +2451,70 @@ pdmark() { # script copy, marker to remove -> the diff phase's output
   rp "$1" --phase init examples/same examples/edited > /dev/null
   rp "$1" --phase plan --index 1 --base "$PDBASE" examples/same > /dev/null
   rp "$1" --phase diff-init --index 1 --base "$PDBASE" examples/same > /dev/null
-  rp "$1" --phase diff-init --index 2 --base HEAD examples/edited > /dev/null
-  echo "badsha $([ -f "$R/plan/state/e2-diff.nobase" ] && echo nobase)"
+  echo "badsha $(rp "$1" --phase diff-init --index 2 --base HEAD examples/edited)"
+  pdread "$1" 1 examples/same > /dev/null || return 1
   rm -f "$R/plan/state/$2"
-  rp "$1" --phase diff-plan --index 1 examples/same > /dev/null
   rp "$1" --phase diff --index 1 examples/same
 }
 pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'
 check "runner phases: a merge base that is not a full SHA is no base, and a missing decision is not-run" \
-  "$([ "$(pdmark "$TMP/pp-runner.sh" e1-diff.unchanged)" = "$(printf 'badsha nobase\nplan-diff: not-run head-module-plan')" ]; echo $?)"
+  "$([ "$(pdmark "$TMP/pp-runner.sh" e1-diff.unchanged)" = "$(printf 'badsha no-base\nplan-diff: not-run head-module-plan')" ]; echo $?)"
 o="$(pdmark "$TMP/pp-runner.sh" none)"
 check "runner phases: with its decision the same example is equal" "$(printf '%s\n' "$o" | grep -qx 'plan-diff: equal'; echo $?)"
 # shown only when the case fails, so a failure under load says what the diff phase printed
 printf '%s\n' "$o" | grep -qx 'plan-diff: equal' || printf 'diff phase printed:\n%s\n' "$o" | sed 's/^/  | /'
 nocont "$PP" | perl -0pe 's/  else echo "plan-diff: not-run head-module-plan"; exit 0; fi/  else hk=\$key hd=\$HROOT\/\$rel_ex; fi/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that reads a missing decision as unchanged is caught" \
-  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && ! pdmark "$TMP/pp-runner-m.sh" e1-diff.unchanged | grep -qx 'plan-diff: not-run head-module-plan'; echo $?)"
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && pdmark "$TMP/pp-runner-m.sh" e1-diff.unchanged | grep -x 'plan-diff: equal' > /dev/null; echo $?)"
 nocont "$PP" | perl -0pe 's/  \{ printf .%s\\n. "\$BASESHA" \| grep -Eqx .\[0-9a-f\]\{40\}. && base_ready; \}/  base_ready/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation without the SHA check is caught" \
-  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && ! pdmark "$TMP/pp-runner-m.sh" none | head -n 1 | grep -qx 'badsha nobase'; echo $?)"
-nocont "$PP" | perl -0pe 's/  pd_show "\$key-base" \|\| \{/  pd_show "\$hk" || {/' > "$TMP/pp-runner-m.sh"
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && pdmark "$TMP/pp-runner-m.sh" none | grep -x 'badsha unchanged' > /dev/null; echo $?)"
+nocont "$PP" | perl -0pe 's/pd_compare "\$b-show.json"/pd_compare "\$h-show.json"/' > "$TMP/pp-runner-m.sh"
 pdset '{"bucket":"x"}' '{"bucket":"y"}' '{"bucket":"y"}'
 check "runner phases: the mutation that compares the head module plan with itself is caught" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = 'plan-diff: differs module.b.aws_s3_bucket.this' ] \
      && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/edited | head -n 1)" != 'plan-diff: differs module.b.aws_s3_bucket.this' ]; echo $?)"
+
+# A link in the head output could point into the base volume once both are
+# mounted. Even a link to a byte-identical file is not a comparison input.
+pdinputs() { # script, mutation of otherwise equal inputs
+  local R b h
+  R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; b="$R/plan/saved/e1-base"; h="$R/plan/out/e1"
+  mkdir -p "$R/clone" "$R/plan/"{out,saved,state}
+  : > "$R/plan/state/e1-diff.unchanged"
+  cp "$TMP/pd/base.json" "$b-show.json"; cp "$TMP/pd/base.json" "$h-show.json"
+  cp "$TMP/pd/schema.json" "$h-schema.json"
+  echo end > "$b-versions.txt"; echo end > "$h-versions.txt"
+  case "$2" in
+    raw)
+      mkdir -p "$R/base/examples/same"
+      ln -s "$b-show.json" "$b.tfplan"
+      if PATH="$TMP/pdbin:/usr/bin:/bin" bash "$1" plan "$R" demo --mode runner --phase base-show --index 1 examples/same; then
+        echo 'linked plan read'
+      else echo 'plan-diff: not-run show'; fi
+      return ;;
+    link) ln -sf "$b-show.json" "$h-show.json" ;;
+    versions) ln -sf "$h-versions.txt" "$b-versions.txt" ;;
+    big) head -c 16777216 /dev/zero | LC_ALL=C tr '\0' ' ' >> "$b-show.json" ;;
+    missing) rm "$h-schema.json" ;;
+  esac
+  PATH="$TMP/pdbin:/usr/bin:/bin" bash "$1" plan "$R" demo --mode runner --phase diff --index 1 examples/same | sed -n 1p
+}
+check "runner comparison: two plain show files compare" "$([ "$(pdinputs "$TMP/pp-runner.sh" ok)" = 'plan-diff: equal' ]; echo $?)"
+for kind in raw link versions big missing; do
+  expect='plan-diff: not-run show'
+  case "$kind" in
+    raw) weaken='s@\[ ! -L "\$PLAN/saved/\$1.tfplan" \]@true@' ;;
+    link|versions) weaken='s/\[ ! -L "\$1" \] && \[ -f "\$1" \]/[ -f "$1" ]/' ;;
+    big) weaken='s/\[ "\$(fsize "\$1")" -le "\$2" \]/true/' ;;
+    missing) weaken='s/artifact "\$h-schema.json" 268435456/true/' ;;
+  esac
+  [ "$kind" != versions ] || expect='plan-diff: unknown versions'
+  sed "$weaken" "$TMP/pp-runner.sh" > "$TMP/pp-runner-m.sh"
+  check "runner comparison: $kind is refused and its mutation is caught" \
+    "$(bash -n "$TMP/pp-runner-m.sh" && [ "$(pdinputs "$TMP/pp-runner.sh" "$kind")" = "$expect" ] &&
+      [ "$(pdinputs "$TMP/pp-runner-m.sh" "$kind")" != "$expect" ]; echo $?)"
+done
 
 # Negative self-check of the relaxations: each weakened copy of the script must let its case
 # through, and the real script must refuse it.
@@ -2862,6 +2916,7 @@ in_runner() { # output file, docker arguments; the last is the example
   rm -f "$W/running"
 }
 EOF
+    echo 'runner_status=0; new_saved() { :; }; drop_saved() { :; }'
     swpl "$1"; echo 'stall_grace=1 stall_poll=0.2 stall_tries=3'
     sed -n '/^plan_container() {/,/^}/p' "$1"
     sed -n '/^host_only=/,/^untrusted() /p' "$1"
@@ -3026,6 +3081,7 @@ in_runner() { # output file, docker arguments; the last is the example
   rm -f "$W/live/$t" "$W/running.$runner"
 }
 EOF
+    echo 'runner_status=0; new_saved() { :; }; drop_saved() { :; }'
     swpl "$1"; echo 'stall_grace=1 stall_poll=0.2 stall_tries=3'
     sed -n '/^plan_container() {/,/^}/p' "$1"
     sed -n '/^host_only=/,/^untrusted() /p' "$1"
@@ -3083,6 +3139,8 @@ docker() { echo "docker $*" >> "$W/calls"; case $1 in logs) echo 0 ;; container)
 in_runner() { sleep 30 & echo $! >> "$W/pids"; echo "$BASHPID" >> "$W/pids"; wait; }
 EOF
     sed -n '/^save_proxy_log() {/,/^trap .exit 130. INT TERM$/p' "$1"
+    echo 'hardening=(--read-only)'
+    sed -n '/^new_saved() {/,/^}/p' "$1"
     swpl "$1"; sed -n '/^plan_container() {/,/^}/p' "$1"; sed -n '/^host_only=/,/^untrusted() /p' "$1"
     echo 'set -- ex/a ex/b ex/c ex/d'; ploop "$1"; } > "$d/run.sh"
   bash "$d/run.sh" > /dev/null 2>&1 & local p=$!
@@ -3091,9 +3149,13 @@ EOF
   local left=0 q
   for q in $(cat "$d/pids" 2> /dev/null); do kill -0 "$q" 2> /dev/null && { left=1; kill "$q" 2> /dev/null; }; done
   [ "$(wc -l < "$d/pids")" -ge 6 ] && [ "$left" = 0 ] && grep -qx 'docker rm -f r-2' "$d/calls" && grep -qx 'docker rm -f r-3' "$d/calls" \
-    && grep -qx 'docker network rm n-3' "$d/calls" && echo 0 || echo 1
+    && grep -qx 'docker network rm n-3' "$d/calls" &&
+    [ "$(grep -c '^docker volume rm -f s-[123]-plan$' "$d/calls")" = 3 ] && echo 0 || echo 1
 }
-check "parallel plans: an interrupt leaves no plan job process and removes each slot's container and network" "$(pjint "$RP")"
+check "parallel plans: an interrupt removes every slot's jobs, containers, networks and volumes" "$(pjint "$RP")"
+sed '/^  : > "\$TMPRUN\/volume.\$name"/d' "$RP" > "$PJ/unregistered.sh"
+check "parallel plans: the mutation without volume registration is caught" \
+  "$(bash -n "$PJ/unregistered.sh" && [ "$(pjint "$PJ/unregistered.sh")" = 1 ]; echo $?)"
 # The negative self-check: a weakened copy of each rule is caught.
 pjmut() { # name, perl program, scenario, slots, check (a shell test on $PJ/<scenario>-<slots>)
   perl -0pe "$2" "$RP" > "$PJ/$1.sh"
@@ -3295,7 +3357,8 @@ denwire() { # script -> the head block, the deferred list, the base file
   { echo 'set -uo pipefail'; echo "TMPRUN='$DW' base=0000000000000000000000000000000000000000 RUN=/run"
     cat <<'EOF'
 left() { echo 100; }; start_proxy() { :; }; save_proxy_log() { :; }; network_check() { :; }
-stalled="$TMPRUN/stalled"
+stalled="$TMPRUN/stalled" runner_status=0
+new_saved() { :; }; drop_saved() { :; }
 plan_container() { # output file, phase, index, example
   if [ "$2" = base-plan ]; then printf 'base: environment (access-denied)
 base-denied: data.aws_ssm_parameter.p
@@ -3341,6 +3404,7 @@ diffdirs=(. examples/inside/helper)
 EOF
     cat <<'EOF'
 check_record_size() { :; }
+drop_saved() { :; }; diff_side() { :; }
 left() { if [ -e "$W/left0" ]; then echo 0; else echo 100; fi; }
 in_runner() { # output file, docker arguments; the last is the example
   local outf=$1 ex="${!#}"
@@ -3365,7 +3429,7 @@ EOF
     echo 'assemble_record "$@"'; } > "$d/run.sh"
   local i=0 e
   for e in eq differs grammar nojson nocall inside unplanned noaddr unk bare ver; do
-    i=$((i + 1)); printf 'example: examples/%s\nplan: planned\n' "$e" > "$d/block.$i"
+    i=$((i + 1)); echo unchanged > "$d/decision.$i"; printf 'example: examples/%s\nplan: planned\n' "$e" > "$d/block.$i"
     case "$e" in
       nocall) echo '{"addresses":["aws_x.y"],"module_calls":{}}' > "$d/rec/addresses-$i.json" ;;
       inside) echo '{"addresses":["aws_x.y"],"module_calls":{"h":"./helper"}}' > "$d/rec/addresses-$i.json" ;;
