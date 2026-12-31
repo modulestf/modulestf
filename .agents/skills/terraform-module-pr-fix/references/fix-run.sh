@@ -1181,13 +1181,22 @@ fix_facts() { # tree
     J -c --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; touched($b[0])' "$RUN/facts/head-new.c" > "$RUN/facts/touched.json" &&
     fix_calls && FIXCODE="$(J 'include "fix-run"; code_changed' "$RUN/facts/head-new.b")" || { FACTS_NO="the fix's changed declarations cannot be read"; return 1; }
 }
+# Which kind of declaration the fix may have added with what a caller can break on, as "<var or output>\x1f<directory>". The engine
+# does not say what an added block holds, so this reads the lines each directory has more often than before: one that holds the word
+# anywhere, in a comment too, is enough. A line that only moved within the directory is none.
+STRICT_PL='my ($old, $new) = @ARGV; my %c; while (my $p = <STDIN>) { chomp $p; my $d = $p =~ m{\A(.*)/}s ? $1 : "";
+  for ([$new, 1], [$old, -1]) { my $f = "$_->[0]/$p"; next unless -e $f; open(my $h, "<", $f) or exit 1; while (my $l = <$h>) { $l =~ s/\A\s+|\s+\z//g; $l =~ s/\s+/ /g; $c{$d}{$l} += $_->[1] } close($h) or exit 1 } }
+  for my $d (sort keys %c) { my @l = grep { $c{$d}{$_} > 0 } keys %{$c{$d}};
+    print "output\x1f$d\n" if grep { /\b(?:sensitive|ephemeral)\b/ } @l; print "var\x1f$d\n" if grep { /\bvalidation\b/ } @l }
+  close(STDOUT) or exit 1'
 # Who calls a directory whose variables or outputs the fix changed, into $RUN/facts/calls.json: {<directory>: <reason>}. For an
 # example the engine says so, through other modules of the repository too; for any other directory it says whether the directory
 # has a module block at all, and one that has none calls nothing. The engine lists every example, so one it leaves out is not told.
 fix_calls() {
   local f="$RUN/facts" d what of rel ex
   echo '{}' > "$f/calls.json"
-  J -r --slurpfile b "$f/head-new.b" 'include "fix-run"; faces($b[0])[] | [.d, .what] | join("\u001f")' "$f/head-new.c" > "$f/faces" || return 1
+  perl -e "$STRICT_PL" "$f/head" "$f/new" < "$RUN/fix-tf" | jq -R -s -c '[split("\n")[] | select(. != "") | split("\u001f") | {k: .[0], d: .[1]}]' > "$f/strict.json" || return 1
+  J -r --slurpfile b "$f/head-new.b" --slurpfile t "$f/strict.json" 'include "fix-run"; faces($b[0]; $t[0])[] | [.d, .what] | join("\u001f")' "$f/head-new.c" > "$f/faces" || return 1
   while IFS=$'\037' read -r d what; do
     rel="${d#"$PREFIX"}"; rel="${rel#/}"; of="the fix changed $what${rel:+ of $rel}"
     J -R -s --arg d "$d" --arg p "${PREFIX:+$PREFIX/}" 'include "fix-run"; [split("\n")[] | select(. != "" and dir_of == $d) | {filename: .[($p | length):], status: "modified"}]' "$RUN/fix-tf" > "$f/faces.list" || return 1
@@ -1730,9 +1739,9 @@ cause() {
   ! cmp -s "$j" "$h" || same_file=true
   [ "$l" != - ] && [ "$l" -ge 1 ] && [ "$l" -le "$(awk 'END { print NR }' "$j")" ] || l=-
   # An earlier finding of its rule, file and block, rated as high or higher, and what it says of this one: same with the same
-  # words, lower when only this one's rating fell, else other or rated and its words.
-  e="$(J -r --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(fp("")[0:3] == $k[0:3] and rank >= ($f | rank))] as $old
-    | [$old[] | select(.summary == $f.summary)] as $eq | if $old == [] then "none" elif any($eq[]; fp("") == $k) then "same" elif $eq != [] then "lower" else (if any($old[]; fp("") == $k) then "other " else "rated " end) + $old[0].summary[:200] end' "$6")" ||
+  # words, those of its fix too in a caller, lower when only this one's rating fell, else other or rated and its words.
+  e="$(J -r --argjson i "$5" --arg x "$PREFIX" --arg c "$7" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(fp("")[0:3] == $k[0:3] and rank >= ($f | rank))] as $old
+    | [$old[] | select(.summary == $f.summary and ($c == "" or .suggested_fix == $f.suggested_fix))] as $eq | if $old == [] then "none" elif any($eq[]; fp("") == $k) then "same" elif $eq != [] then "lower" else (if any($old[]; fp("") == $k) then "other " else "rated " end) + ($old[0] | if .summary == $f.summary then "Fix: " + .suggested_fix else .summary end)[:200] end' "$6")" ||
     { ask false "the earlier findings cannot be read"; return; }
   [ "$e" != lower ] || { echo '{"r": "same", "said": true}'; return; }
   case "$e" in "other "* | "rated "*) w="${e#* }" ;; esac
@@ -1742,11 +1751,11 @@ cause() {
     { ask false "what the fix changed cannot be compared with its text"; return; }
   # Its text names what the fix changed: the fix's own finding, unless an earlier one may be the same and no line of the fix says otherwise.
   if [ "$s" = stop ] && { [ -z "$w" ] || [ "$added" = true ]; }; then jq -n -c --arg w "$w" '{r: "stop", another: ($w != "")}'; return; fi
-  # The two are the same on a line the fix left alone, or with no line in a file it left alone. In a caller of what the fix changed
+  # The two are the same on a line the fix left alone, or with no line in a file it left alone and no name of what it changed in the text. In a caller of what the fix changed
   # only the words count, since it breaks by what is elsewhere, and so they do for a text that names what the fix changed.
   if [ "$s" = stop ] || [ -n "$7" ] || [ "${e%% *}" = rated ]; then :
   elif [ "$l" != - ]; then [ "$added" = true ] || w=""
-  elif [ "$same_file" = true ] && J -e --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; said_before($e[0]; $i; $x)' "$6" > /dev/null; then said=true; w=""; fi
+  elif [ "$same_file" = true ] && [ -z "$s" ] && J -e --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; said_before($e[0]; $i; $x)' "$6" > /dev/null; then said=true; w=""; fi
   if [ -n "$w" ]; then ask false "an earlier finding of this rule here said something else: $w" | jq -c '.prior = true'; return; fi
   [ "$said" = false ] || { echo '{"r": "same", "said": true}'; return; }
   [ "$l" != - ] || { ask false "it cites no line of its file${s:+; $s}"; return; }
@@ -1801,7 +1810,7 @@ cmd_compare() {
   # The evidence spans: raw blobs from git cat-file, so no attribute, filter or diff driver applies.
   local same='[]' refs='[]' asked='{}' named calls i fl ln kind r JUDGED="$tree"
   fix_facts "$tree" || fail "$FACTS_NO"
-  { cat "$RUN/round0-findings.json"; for k in $(counted_rounds); do [ "$k" -ge "$ROUND" ] || jq '.late // []' "$RUN/rounds/$k/review.json"; done; } | jq -s 'add' > "$RUN/known.json" || fail "the earlier findings cannot be read"
+  { cat "$RUN/round0-findings.json"; for k in $(counted_rounds); do [ "$k" -ge "$ROUND" ] || jq '.late // []' "$RUN/rounds/$k/review.json"; done; } | J -s 'include "fix-run"; earlier' > "$RUN/known.json" || fail "the earlier findings cannot be read"
   while IFS=$'\t' read -r i fl ln kind; do
     G cat-file blob "$tree:${PREFIX:+$PREFIX/}$fl" > "$RD/span-j" 2> /dev/null || continue
     named=false; if names_in "${PREFIX:+$PREFIX/}$fl" "$RD/span-j"; then named=true; refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"; fi
