@@ -4,8 +4,8 @@
 # every rule of verdict.md's ladder and the clamps on the proposed event, the What to do section
 # and the Fix block of grouping rule 7, the leak scan, the at-mention step and refused inputs. A negative self-check mutates temp copies of the script
 # and confirms each weakened copy is caught. No network. Needs bash and jq.
-# Run: tests/render-comment-test.sh (RENDER_TEST_SHARD=i/N runs every ordinary case
-# and only the mutations whose index modulo N is i)
+# Run: tests/render-comment-test.sh (RENDER_TEST_SHARD=i/N runs ordinary cases in shard 0
+# and mutations with their controls in the shard matching their index modulo N)
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -28,6 +28,16 @@ mkdir -p "$TMP/rundir"
 
 check() { # name, status (0 = holds)
   if [ "$1" != "" ] && [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
+}
+
+# Guard ordinary invocations. Every shard still defines the cases for mutation controls.
+ordinary_cases() { [ "$mutation_shard_index" -eq 0 ]; }
+
+ordinary_case() { # name, case function and its arguments
+  ordinary_cases || return 0
+  local case_name="$1"
+  shift
+  "$@"; check "$case_name" $?
 }
 
 # --- Fixtures.
@@ -120,21 +130,27 @@ WL="$(f structure.grouping LOW variables.tf 88 "The new variable sits between tw
 WF="$(printf '%s\n%s\n' "$WM" "$WL" | list worked)"
 fence 6 | sed -n 1,3p > "$TMP/assess-worked.txt"
 
-render "$WF" "" "" "" "$TMP/assess-worked.txt"
-check "worked example 1: the body byte for byte" "$(cmp -s "$O/comment.md" <(fence 6); echo $?)"
-check "worked example 1: block at rule 6, proposes REQUEST_CHANGES" "$([ "$(verdict)" = "block REQUEST_CHANGES" ] && [ "$(rule)" = 6 ]; echo $?)"
+if ordinary_cases; then
+  render "$WF" "" "" "" "$TMP/assess-worked.txt"
+  check "worked example 1: the body byte for byte" "$(cmp -s "$O/comment.md" <(fence 6); echo $?)"
+  check "worked example 1: block at rule 6, proposes REQUEST_CHANGES" "$([ "$(verdict)" = "block REQUEST_CHANGES" ] && [ "$(rule)" = 6 ]; echo $?)"
+fi
 
 H2="$(host threads '.signals.threads = "unknown" | .could_not_run = [{kind: "thread-resolution-unknown"}]')"
-render "$WF" "$H2" "" "" "$TMP/assess-worked.txt"
-check "worked example 2: the body byte for byte" "$(cmp -s "$O/comment.md" <(fence 7); echo $?)"
-# The known MEDIUM outranks the unknown thread resolution, which section 5 still lists.
-check "worked example 2: block at rule 6 over the unknown, proposes REQUEST_CHANGES" "$([ "$(verdict)" = "block REQUEST_CHANGES" ] && [ "$(rule)" = 6 ]; echo $?)"
+if ordinary_cases; then
+  render "$WF" "$H2" "" "" "$TMP/assess-worked.txt"
+  check "worked example 2: the body byte for byte" "$(cmp -s "$O/comment.md" <(fence 7); echo $?)"
+  # The known MEDIUM outranks the unknown thread resolution, which section 5 still lists.
+  check "worked example 2: block at rule 6 over the unknown, proposes REQUEST_CHANGES" "$([ "$(verdict)" = "block REQUEST_CHANGES" ] && [ "$(rule)" = 6 ]; echo $?)"
+fi
 
 fence 8 | sed -n 1,2p > "$TMP/assess-worked3.txt"
-render "$(printf '%s\n' "$WL" | list worked3)" "" "" "" "$TMP/assess-worked3.txt"
-awk '/^### Findings$/ { exit } { print }' "$O/comment.md" | sed '$d' > "$TMP/worked3-head.md"
-check "worked example 3: the body up to its findings byte for byte" "$(cmp -s "$TMP/worked3-head.md" <(fence 8); echo $?)"
-check "worked example 3: approve with nits at rule 7" "$([ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(rule)" = 7 ]; echo $?)"
+if ordinary_cases; then
+  render "$(printf '%s\n' "$WL" | list worked3)" "" "" "" "$TMP/assess-worked3.txt"
+  awk '/^### Findings$/ { exit } { print }' "$O/comment.md" | sed '$d' > "$TMP/worked3-head.md"
+  check "worked example 3: the body up to its findings byte for byte" "$(cmp -s "$TMP/worked3-head.md" <(fence 8); echo $?)"
+  check "worked example 3: approve with nits at rule 7" "$([ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(rule)" = 7 ]; echo $?)"
+fi
 
 # --- Example: Fix lines.
 
@@ -145,9 +161,11 @@ n=0
   f coverage.attribute-not-output MEDIUM outputs.tf null "No output exposes the created role's \`unique_id\`, a stable computed attribute of \`aws_iam_role\`." "Add an \`iam_role_unique_id\` output with a \`try()\` fallback."
   f structure.flag-polarity MEDIUM variables.tf 200 "\`create_air_gapped_vault\` is a \`create_*\` boolean that defaults to \`false\`." "Rename it to \`enable_air_gapped_vault\`, since the air-gapped vault is opt in, or default it to \`true\`."
 } | list fixlines > /dev/null
-render "$TMP/fixlines.json"
-awk '/^### Findings$/ { on = 1; getline; next } on && /^### / { exit } on' "$O/comment.md" > "$TMP/fixlines.md"
-check "fix lines example: the findings byte for byte" "$(cmp -s "$TMP/fixlines.md" <(fence 3); echo $?)"
+if ordinary_cases; then
+  render "$TMP/fixlines.json"
+  awk '/^### Findings$/ { on = 1; getline; next } on && /^### / { exit } on' "$O/comment.md" > "$TMP/fixlines.md"
+  check "fix lines example: the findings byte for byte" "$(cmp -s "$TMP/fixlines.md" <(fence 3); echo $?)"
+fi
 
 # --- Pull request 410. The reviewer's order is the Before block for MEDIUM and LOW, and the
 # HIGH section of the collapsed render. Both examples predate the Fix line, so each finding gets
@@ -164,28 +182,32 @@ parse_flat() { # severity-labelled "- `rule` - `loc` - summary" lines -> finding
   done
 }
 n=0
-{ fence 5 | awk '/^\*\*HIGH\*\*$/ { on = 1 } /^\*\*MEDIUM\*\*$/ { exit } on' |
-    awk '/^- `[^`]*` \([0-9]+\):$/ { r = $2; next } /^  - `/ { sub(/^  - /, "- " r " - "); print; next } { print }' |
-    parse_flat
-  fence 1 | parse_flat
-} | list pr410 > /dev/null
-check "pull request 410: 30 findings, 3 HIGH, 16 MEDIUM, 11 LOW" "$(jq -e 'length == 30 and ([.[] | .severity] | group_by(.) | map(length)) == [3, 11, 16]' "$TMP/pr410.json" > /dev/null; echo $?)"
+if ordinary_cases; then
+  { fence 5 | awk '/^\*\*HIGH\*\*$/ { on = 1 } /^\*\*MEDIUM\*\*$/ { exit } on' |
+      awk '/^- `[^`]*` \([0-9]+\):$/ { r = $2; next } /^  - `/ { sub(/^  - /, "- " r " - "); print; next } { print }' |
+      parse_flat
+    fence 1 | parse_flat
+  } | list pr410 > /dev/null
+  check "pull request 410: 30 findings, 3 HIGH, 16 MEDIUM, 11 LOW" "$(jq -e 'length == 30 and ([.[] | .severity] | group_by(.) | map(length)) == [3, 11, 16]' "$TMP/pr410.json" > /dev/null; echo $?)"
 
-jq -r -L "$REF" 'include "render-comment"; findings_md(2; 1000; "")' "$TMP/pr410.json" |
-  awk '/^\*\*MEDIUM\*\*$/ { on = 1 } on' | run1 > "$TMP/grouped.md"
-check "pull request 410: grouped MEDIUM and LOW byte for byte" "$(cmp -s "$TMP/grouped.md" <(fence 2); echo $?)"
+  jq -r -L "$REF" 'include "render-comment"; findings_md(2; 1000; "")' "$TMP/pr410.json" |
+    awk '/^\*\*MEDIUM\*\*$/ { on = 1 } on' | run1 > "$TMP/grouped.md"
+  check "pull request 410: grouped MEDIUM and LOW byte for byte" "$(cmp -s "$TMP/grouped.md" <(fence 2); echo $?)"
+fi
 
 fence 5 | sed -n 1p > "$TMP/assess-410.txt"
 H410="$(host pr410 '.conversation.considered = 1')"
-render "$TMP/pr410.json" "$H410" "" "" "$TMP/assess-410.txt"
-check "pull request 410: grouped and collapsed body byte for byte" "$(run1 < "$O/comment.md" | cmp -s - <(fence 5); echo $?)"
-check "pull request 410: block at rule 2" "$([ "$(verdict)" = "block REQUEST_CHANGES" ] && [ "$(rule)" = 2 ]; echo $?)"
-check "pull request 410: findings.json in body order with the seven fields" "$(jq -e --slurpfile in "$TMP/pr410.json" '
+if ordinary_cases; then
+  render "$TMP/pr410.json" "$H410" "" "" "$TMP/assess-410.txt"
+  check "pull request 410: grouped and collapsed body byte for byte" "$(run1 < "$O/comment.md" | cmp -s - <(fence 5); echo $?)"
+  check "pull request 410: block at rule 2" "$([ "$(verdict)" = "block REQUEST_CHANGES" ] && [ "$(rule)" = 2 ]; echo $?)"
+  check "pull request 410: findings.json in body order with the seven fields" "$(jq -e --slurpfile in "$TMP/pr410.json" '
   length == 30 and (map(.id) | sort) == ($in[0] | map(.id) | sort)
   and .[0].rule_id == "examples.example-broken" and .[3].rule_id == "review.check-not-run"
   and all(.[]; keys == ["file","id","line","rule_id","severity","suggested_fix","summary"])' "$O/findings.json" > /dev/null; echo $?)"
-check "pull request 410: result.json" "$(jq -e --arg h "$HEAD" --arg b "$BASE" '. == {target: "example/terraform-aws-thing#7",
+  check "pull request 410: result.json" "$(jq -e --arg h "$HEAD" --arg b "$BASE" '. == {target: "example/terraform-aws-thing#7",
   number: 7, head_sha: $h, base_sha: $b, verdict: "block", proposed_event: "REQUEST_CHANGES"}' "$O/result.json" > /dev/null; echo $?)"
+fi
 
 # --- The ladder: one case per rule, and the orderings verdict.md calls out.
 
@@ -220,63 +242,71 @@ ladder() { # name, expected "verdict EVENT", expected rule, render args...
   check "ladder: $name -> $want, rule $r" "$([ "$ST" = 0 ] && [ "$(verdict)" = "$want" ] && [ "$(rule)" = "$r" ]; echo $?)"
   check "ladder: $name, What to do invariant" "$(invariant; echo $?)"
 }
-ladder "a CRITICAL compat break alone" "hold for the next major COMMENT" 0 "$(pair compat.type-narrowed CRITICAL structure.grouping MEDIUM)"
-ladder "a CRITICAL compat break and a HIGH non-compat finding" "block REQUEST_CHANGES" 1 "$(pair compat.type-narrowed CRITICAL structure.docs-contradict-code HIGH)"
-ladder "a HIGH compat break alone" "block REQUEST_CHANGES" 2 "$(one compat.variable-removed HIGH a.tf 1 "S." "F.")"
-# compat.claim-contradicts-analysis sits one band below the compat.* code finding that refutes its
-# claim: HIGH only beside a CRITICAL one, which arms rule 0 itself.
-ladder "a CRITICAL compat break and the HIGH description finding it refutes" "hold for the next major COMMENT" 0 "$(pair compat.type-narrowed CRITICAL compat.claim-contradicts-analysis HIGH)"
-ladder "a HIGH compat break and the MEDIUM description finding it refutes" "block REQUEST_CHANGES" 2 "$(pair compat.variable-removed HIGH compat.claim-contradicts-analysis MEDIUM)"
-ladder "a CRITICAL non-compat finding" "block REQUEST_CHANGES" 1 "$(one structure.docs-contradict-code CRITICAL a.tf 1 "S." "F.")"
-ladder "a HIGH finding and a failing check" "block REQUEST_CHANGES" 2 "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")" "" "$(checks fail fail)"
-ladder "a failing check" "block REQUEST_CHANGES" 3 "$NONE" "" "$(checks fail fail)"
-grep -qxF 'Failing host signal: checks. A failing host signal blocks merge (ladder rule 3).' "$O/comment.md"; check "ladder: rule 3 names the signal" $?
-ladder "a conflict with a queued check" "block COMMENT" 3 "$NONE" "$(host conflict '.signals.mergeability = "fail"')" "$(checks unknown unknown)"
-grep -qxF 'The branch has a merge conflict, and no finding or other host signal blocks merge, so this review is a comment and requests no changes (ladder rule 3). Some checks could not run, so a maintainer must also check them.' "$O/comment.md"; check "ladder: the conflict is named and the queued check is an unknown beside it" $?
-ladder "changes requested by a reviewer" "block REQUEST_CHANGES" 3 "$NONE" "$(host cr '.signals.review_decision = "fail"')"
-ladder "a queued check" "not approved COMMENT" 4 "$NONE" "" "$(checks unknown unknown)"
-ladder "thread resolution unread and no finding" "not approved COMMENT" 4 "$NONE" "$(host tu '.signals.threads = "unknown"')"
-ladder "reviews unread" "not approved COMMENT" 4 "$NONE" "$(host ru '.signals.review_decision = "unknown"')"
-ladder "mergeability null twice" "not approved COMMENT" 4 "$NONE" "$(host mu '.signals.mergeability = "unknown"')"
-ladder "a review.check-not-run finding" "not approved COMMENT" 4 "$(one review.check-not-run MEDIUM . null "Check B did not run." "no code change: none.")"
-ladder "a review.no-change-identified finding" "not approved COMMENT" 4 "$(one review.no-change-identified MEDIUM . null "The workspace is stale." "no code change: none.")"
+if ordinary_cases; then
+  ladder "a CRITICAL compat break alone" "hold for the next major COMMENT" 0 "$(pair compat.type-narrowed CRITICAL structure.grouping MEDIUM)"
+  ladder "a CRITICAL compat break and a HIGH non-compat finding" "block REQUEST_CHANGES" 1 "$(pair compat.type-narrowed CRITICAL structure.docs-contradict-code HIGH)"
+  ladder "a HIGH compat break alone" "block REQUEST_CHANGES" 2 "$(one compat.variable-removed HIGH a.tf 1 "S." "F.")"
+  # compat.claim-contradicts-analysis sits one band below the compat.* code finding that refutes its
+  # claim: HIGH only beside a CRITICAL one, which arms rule 0 itself.
+  ladder "a CRITICAL compat break and the HIGH description finding it refutes" "hold for the next major COMMENT" 0 "$(pair compat.type-narrowed CRITICAL compat.claim-contradicts-analysis HIGH)"
+  ladder "a HIGH compat break and the MEDIUM description finding it refutes" "block REQUEST_CHANGES" 2 "$(pair compat.variable-removed HIGH compat.claim-contradicts-analysis MEDIUM)"
+  ladder "a CRITICAL non-compat finding" "block REQUEST_CHANGES" 1 "$(one structure.docs-contradict-code CRITICAL a.tf 1 "S." "F.")"
+  ladder "a HIGH finding and a failing check" "block REQUEST_CHANGES" 2 "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")" "" "$(checks fail fail)"
+  ladder "a failing check" "block REQUEST_CHANGES" 3 "$NONE" "" "$(checks fail fail)"
+  grep -qxF 'Failing host signal: checks. A failing host signal blocks merge (ladder rule 3).' "$O/comment.md"; check "ladder: rule 3 names the signal" $?
+  ladder "a conflict with a queued check" "block COMMENT" 3 "$NONE" "$(host conflict '.signals.mergeability = "fail"')" "$(checks unknown unknown)"
+  grep -qxF 'The branch has a merge conflict, and no finding or other host signal blocks merge, so this review is a comment and requests no changes (ladder rule 3). Some checks could not run, so a maintainer must also check them.' "$O/comment.md"; check "ladder: the conflict is named and the queued check is an unknown beside it" $?
+  ladder "changes requested by a reviewer" "block REQUEST_CHANGES" 3 "$NONE" "$(host cr '.signals.review_decision = "fail"')"
+  ladder "a queued check" "not approved COMMENT" 4 "$NONE" "" "$(checks unknown unknown)"
+  ladder "thread resolution unread and no finding" "not approved COMMENT" 4 "$NONE" "$(host tu '.signals.threads = "unknown"')"
+  ladder "reviews unread" "not approved COMMENT" 4 "$NONE" "$(host ru '.signals.review_decision = "unknown"')"
+  ladder "mergeability null twice" "not approved COMMENT" 4 "$NONE" "$(host mu '.signals.mergeability = "unknown"')"
+  ladder "a review.check-not-run finding" "not approved COMMENT" 4 "$(one review.check-not-run MEDIUM . null "Check B did not run." "no code change: none.")"
+  ladder "a review.no-change-identified finding" "not approved COMMENT" 4 "$(one review.no-change-identified MEDIUM . null "The workspace is stale." "no code change: none.")"
+fi
 # A rule that is no row of the reviewer's rule-facts.md is an unknown at rule 4 at any severity
 # (verdict.md): kept in section 4 and findings.json, named in section 5, never read at rules 0 to 2, 6 or 7.
 UNREG='- `structure.third-party-promotion` at `a.tf:3`: rule not in the registry, so this MEDIUM finding does not decide the verdict.'
-ladder "an unregistered rule at MEDIUM" "not approved COMMENT" 4 "$(one structure.third-party-promotion MEDIUM a.tf 3 "S." "F.")"
+if ordinary_cases; then
+  ladder "an unregistered rule at MEDIUM" "not approved COMMENT" 4 "$(one structure.third-party-promotion MEDIUM a.tf 3 "S." "F.")"
+fi
 t_unreg_lines() {
   grep -qxF -- "$UNREG" "$O/comment.md" &&
     grep -qxF -- "$(jq -nr -L "$REF" 'include "render-comment"; texts["rationale-4-unregistered"]')" "$O/comment.md" &&
     grep -qxF -- '- `structure.third-party-promotion` - `a.tf:3` - S.' "$O/comment.md" &&
     jq -e 'map(.rule_id) == ["structure.third-party-promotion"]' "$O/findings.json" > /dev/null
 }
-t_unreg_lines; check "unregistered rule: section 5 names it, the rationale says why, section 4 and findings.json keep it" $?
-ladder "an unregistered rule at HIGH" "not approved COMMENT" 4 "$(one structure.third-party-promotion HIGH a.tf 3 "S." "F.")"
-grep -qxF -- "${UNREG/MEDIUM/HIGH}" "$O/comment.md"; check "unregistered rule: the HIGH line names the rule" $?
-ladder "an unregistered compat rule at CRITICAL" "not approved COMMENT" 4 "$(one compat.made-up-break CRITICAL a.tf 3 "S." "F.")"
-ladder "a registry HIGH beside an unregistered MEDIUM" "block REQUEST_CHANGES" 2 "$(pair structure.docs-contradict-code HIGH structure.third-party-promotion MEDIUM)"
-ladder "a registry MEDIUM" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 3 "S." "F.")"
+if ordinary_cases; then
+  t_unreg_lines; check "unregistered rule: section 5 names it, the rationale says why, section 4 and findings.json keep it" $?
+  ladder "an unregistered rule at HIGH" "not approved COMMENT" 4 "$(one structure.third-party-promotion HIGH a.tf 3 "S." "F.")"
+  grep -qxF -- "${UNREG/MEDIUM/HIGH}" "$O/comment.md"; check "unregistered rule: the HIGH line names the rule" $?
+  ladder "an unregistered compat rule at CRITICAL" "not approved COMMENT" 4 "$(one compat.made-up-break CRITICAL a.tf 3 "S." "F.")"
+  ladder "a registry HIGH beside an unregistered MEDIUM" "block REQUEST_CHANGES" 2 "$(pair structure.docs-contradict-code HIGH structure.third-party-promotion MEDIUM)"
+  ladder "a registry MEDIUM" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 3 "S." "F.")"
+fi
 t_no_registry() {
   local d="$TMP/lone" keep="$RCU"; mkdir -p "$d"
   cp "$REF/render-comment.sh" "$REF/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
   RCU="$d/render-comment.sh"; render "$NONE"; RCU="$keep"
   [ "$ST" = 2 ] && empty_out && printf '%s' "$MSG" | grep -qF "the rule registry, the reviewer's rule-facts.md"
 }
-t_no_registry; check "unregistered rule: a render with no rule registry beside it is refused" $?
+ordinary_case "unregistered rule: a render with no rule registry beside it is refused" t_no_registry
 # At LOW an unregistered rule counts as any LOW finding: approve with nits, listed in section 5.
 UNREG_L='- `structure.third-party-promotion` at `a.tf:3`: rule not in the registry; this LOW finding counts as any LOW finding.'
 t_unreg_low() { render "$(one structure.third-party-promotion LOW a.tf 3 "S." "F.")"; [ "$(rule)" = 7 ] && grep -qxF -- "$UNREG_L" "$O/comment.md"; }
-ladder "an unregistered rule at LOW" "approve with nits COMMENT" 7 "$(one structure.third-party-promotion LOW a.tf 3 "S." "F.")"
-grep -qxF -- "$UNREG_L" "$O/comment.md"; check "unregistered rule: the LOW line names the rule and counts it as a LOW" $?
-grep -qF 'Optional: `structure.third-party-promotion`' "$O/comment.md"; check "unregistered rule: a LOW is an optional item of What to do" $?
-ladder "an unregistered LOW beside a registry MEDIUM" "block REQUEST_CHANGES" 6 "$(pair structure.grouping MEDIUM structure.third-party-promotion LOW)"
-# A registry MEDIUM beside an unregistered one: the ladder reads only the registry finding, a known
-# MEDIUM blocker, so rule 6 stands above the rule 4 unknown; the unregistered rule is never a
-# blocking item of What to do.
-ladder "a registry MEDIUM beside an unregistered MEDIUM" "block REQUEST_CHANGES" 6 "$(pair structure.grouping MEDIUM structure.third-party-promotion MEDIUM)"
+if ordinary_cases; then
+  ladder "an unregistered rule at LOW" "approve with nits COMMENT" 7 "$(one structure.third-party-promotion LOW a.tf 3 "S." "F.")"
+  grep -qxF -- "$UNREG_L" "$O/comment.md"; check "unregistered rule: the LOW line names the rule and counts it as a LOW" $?
+  grep -qF 'Optional: `structure.third-party-promotion`' "$O/comment.md"; check "unregistered rule: a LOW is an optional item of What to do" $?
+  ladder "an unregistered LOW beside a registry MEDIUM" "block REQUEST_CHANGES" 6 "$(pair structure.grouping MEDIUM structure.third-party-promotion LOW)"
+  # A registry MEDIUM beside an unregistered one: the ladder reads only the registry finding, a known
+  # MEDIUM blocker, so rule 6 stands above the rule 4 unknown; the unregistered rule is never a
+  # blocking item of What to do.
+  ladder "a registry MEDIUM beside an unregistered MEDIUM" "block REQUEST_CHANGES" 6 "$(pair structure.grouping MEDIUM structure.third-party-promotion MEDIUM)"
+fi
 UNREG_B='- `structure.third-party-promotion` at `b.tf:2`: rule not in the registry, so this MEDIUM finding does not decide the verdict.'
 t_unreg_todo() { ! grep -qF -- '- [ ] `structure.third-party-promotion`' "$O/comment.md" && grep -qxF -- "$UNREG_B" "$O/comment.md"; }
-t_unreg_todo; check "unregistered rule: beside a registry MEDIUM it is no blocking item, and section 5 names it" $?
+ordinary_case "unregistered rule: beside a registry MEDIUM it is no blocking item, and section 5 names it" t_unreg_todo
 t_bad_registry() { # how: link | empty | fenced
   local m="$TMP/badreg-$1-$oc" keep="$RCU"; local d="$m/terraform-module-pr-review/references" rr="$m/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$RCU" "$(dirname "$RCU")/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
@@ -292,9 +322,11 @@ t_bad_registry() { # how: link | empty | fenced
 t_bad_link() { t_bad_registry link; }
 t_bad_empty() { t_bad_registry empty; }
 t_bad_fenced() { t_bad_registry fenced; }
-t_bad_link; check "unregistered rule: a registry that is a symbolic link is refused" $?
-t_bad_empty; check "unregistered rule: an empty registry is refused" $?
-t_bad_fenced; check "unregistered rule: rows outside the registry table register nothing, so the render is refused" $?
+if ordinary_cases; then
+  t_bad_link; check "unregistered rule: a registry that is a symbolic link is refused" $?
+  t_bad_empty; check "unregistered rule: an empty registry is refused" $?
+  t_bad_fenced; check "unregistered rule: rows outside the registry table register nothing, so the render is refused" $?
+fi
 # host-pass.sh accept checks the rendered verdict with host_verdict after any prior: the same
 # registry rule, read from the same rule-facts.md, so an unregistered HIGH or CRITICAL passes.
 PRIOR="$TMP/prior-full"; mkdir -p "$PRIOR"
@@ -310,22 +342,24 @@ t_accept() { # severity [rule] -> the render accepted by host-pass.sh accept
 }
 t_accept_high() { t_accept HIGH; }
 t_accept_crit() { t_accept CRITICAL compat.made-up-break; }
-t_accept_high; check "accept: a render with an unregistered HIGH is accepted after a prior" $?
-t_accept_crit; check "accept: a render with an unregistered compat CRITICAL is accepted after a prior" $?
-t_accept MEDIUM structure.grouping; check "accept: a render with a registry MEDIUM is still accepted" $?
+if ordinary_cases; then
+  t_accept_high; check "accept: a render with an unregistered HIGH is accepted after a prior" $?
+  t_accept_crit; check "accept: a render with an unregistered compat CRITICAL is accepted after a prior" $?
+  t_accept MEDIUM structure.grouping; check "accept: a render with a registry MEDIUM is still accepted" $?
+fi
 t_accept_low() { t_accept LOW && [ "$(jq -r .verdict "$O/result.json")" = "approve with nits" ]; }
-t_accept_low; check "accept: a render with an unregistered LOW, approve with nits, is accepted after a prior" $?
+ordinary_case "accept: a render with an unregistered LOW, approve with nits, is accepted after a prior" t_accept_low
 t_accept_forged() { # an approval beside an unregistered HIGH does not follow from the findings
   render "$(one structure.third-party-promotion HIGH a.tf 3 "S." "F.")"
   jq '.verdict = "approve"' "$O/result.json" > "$TMP/forged.json" &&
     [ "$(accept "$TMP/forged.json")" = "findings rejected: the verdict does not follow from the findings" ]
 }
-t_accept_forged; check "accept: approve beside an unregistered HIGH is rejected" $?
+ordinary_case "accept: approve beside an unregistered HIGH is rejected" t_accept_forged
 t_accept_norules() {
   render "$NONE"; printf 'no table\n' > "$TMP/norules.md"
   [ "$(accept "$O/result.json" "$TMP/norules.md")" = "findings rejected: the rule facts file holds no rule" ]
 }
-t_accept_norules; check "accept: a rules file with no registry row is rejected" $?
+ordinary_case "accept: a rules file with no registry row is rejected" t_accept_norules
 # After an incremental prior accept checks the verdict first (host-pass.md, Incremental Review).
 IPRIOR="$TMP/prior-inc"; mkdir -p "$IPRIOR"
 jq -n --arg h "$HEAD" --arg b "$BASE" '{format: 1, mode: "incremental", reason: "ok", head: $h,
@@ -341,66 +375,72 @@ inc() { # verdict, findings as JSON objects without id -> the accept line
 }
 INSCOPE='{"file": "main.tf", "line": 2, "rule_id": "structure.missing-description", "severity": "LOW", "summary": "T.", "suggested_fix": "G."}'
 t_inc_verdict() { [ "$(inc approve "$CARRIED" "$INSCOPE")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_inc_verdict; check "accept incremental: an approval beside LOW findings is rejected" $?
-ladder "a patch unavailable" "not approved COMMENT" 4 "$NONE" "$(host pu '.could_not_run = [{kind: "patch-unavailable", path: "main.tf"}]')"
-ladder "an example not verified" "not approved COMMENT" 4 "$NONE" "" "" "$(runf gap '.verify_gaps = [{dir: "examples/complete", reason: "not run: environment"}]')"
-grep -qxF -- '- Verification of `examples/complete`: not run: environment.' "$O/comment.md"; check "ladder: the unverified example is listed in section 5" $?
-# Plan coverage (verify-pass.md, Plan coverage): a non-inert change without complete coverage is
-# an unknown, whatever the findings below rule 4; each unplanned example is listed after the
-# verification gaps, and the What to do count takes them.
-ladder "coverage none for want of a profile" "not approved COMMENT" 4 "$NONE" "" "" \
-  "$(runf cov-none '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}, {dir: "examples/b", reason: "no AWS profile named"}]}')"
+if ordinary_cases; then
+  t_inc_verdict; check "accept incremental: an approval beside LOW findings is rejected" $?
+  ladder "a patch unavailable" "not approved COMMENT" 4 "$NONE" "$(host pu '.could_not_run = [{kind: "patch-unavailable", path: "main.tf"}]')"
+  ladder "an example not verified" "not approved COMMENT" 4 "$NONE" "" "" "$(runf gap '.verify_gaps = [{dir: "examples/complete", reason: "not run: environment"}]')"
+  grep -qxF -- '- Verification of `examples/complete`: not run: environment.' "$O/comment.md"; check "ladder: the unverified example is listed in section 5" $?
+  # Plan coverage (verify-pass.md, Plan coverage): a non-inert change without complete coverage is
+  # an unknown, whatever the findings below rule 4; each unplanned example is listed after the
+  # verification gaps, and the What to do count takes them.
+  ladder "coverage none for want of a profile" "not approved COMMENT" 4 "$NONE" "" "" \
+    "$(runf cov-none '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}, {dir: "examples/b", reason: "no AWS profile named"}]}')"
+fi
 t_cov_lines() {
   awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" > "$TMP/cov-s5.txt"
   printf '%s\n' '' '- 2 examples were not planned: no AWS profile named.' '  - `examples/a`' '  - `examples/b`' | cmp -s - "$TMP/cov-s5.txt" &&
     [ -z "$(todo)" ] && sed -n 3,5p "$O/comment.md" | cmp -s - <(printf '%s\n' '**Not approved. A maintainer must check the points below before merge.**' '' 'To get a conclusive review: name an AWS profile.') &&
     grep -qxF -- "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["rationale-4-listed"]')" "$O/comment.md"
 }
-t_cov_lines; check "coverage: the unplanned examples are section 5, one clause per reason with the names under it, golden; the action line in place of What to do" $?
-render "$NONE" "$(host covcnt '.signals.mergeability = "unknown"')" "" "$TMP/run-cov-none.json"
-grep -qxF -- '- 2 checks could not run; see Checks that could not run.' "$O/comment.md" && ! grep -qF 'To get a conclusive review' "$O/comment.md"
-check "coverage: beside another rule 4 item, What to do counts the unplanned examples and no action line renders" $?
-ladder "partial coverage under a LOW finding" "not approved COMMENT" 4 "$(one structure.grouping LOW a.tf 1 "S." "F.")" "" "" \
-  "$(runf cov-part '.verify_gaps = [{dir: "examples/c", reason: "init failed"}] | .coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/d", reason: "plan gate G1"}]}')"
-grep -A4 -xF '### Checks that could not run' "$O/comment.md" | tail -n 3 | cmp -s - <(printf '%s\n' '- Verification of `examples/c`: `init` failed.' '- 1 example was not planned: plan gate G1.' '  - `examples/d`')
-check "coverage: the verification gaps come first, then the unplanned examples" $?
-ladder "an example ended by the environment" "not approved COMMENT" 4 "$NONE" "" "" \
-  "$(runf cov-env '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/d", reason: "environment (access-denied)"}]}')"
-grep -A3 -xF '### Checks that could not run' "$O/comment.md" | tail -n 2 | cmp -s - <(printf '%s\n' '- 1 example was not planned: environment (access-denied).' '  - `examples/d`')
-check "coverage: an environment class renders with its fixed reason token" $?
-ladder "a module with no example directory" "not approved COMMENT" 4 "$NONE" "" "" \
-  "$(runf cov-noex '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples", reason: "no example directory"}]}')"
-awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" |
-  cmp -s - <(printf '%s\n' '' "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["unplanned-no-examples"]')")
-check "coverage: no example directory renders its own fixed line" $?
-ladder "an inert change: unplanned examples are information, not unknowns" "approve APPROVE" 8 "$NONE" "" "" \
-  "$(runf cov-inert '.coverage = {class: "none", inert: true, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}')"
-awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" |
-  cmp -s - <(printf '%s\n' '' "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["unplanned-inert"]')" '- 1 example was not planned: no AWS profile named.' '  - `examples/a`')
-check "coverage: an inert change lists its unplanned examples under the inert line" $?
-! grep -qF 'checks could not run' "$O/comment.md" && ! grep -qF 'check could not run' "$O/comment.md"
-check "coverage: an inert change counts no unplanned example as a gap" $?
-ladder "a triage run with a LOW finding" "not approved COMMENT" 4 "$(one structure.grouping LOW a.tf 1 "S." "F.")" "" "" "$(runf triage '.triage = true')"
-grep -qxF 'Triage only: the full review of this change has not run yet.' "$O/comment.md"; check "ladder: the triage line follows the verdict" $?
-ladder "a triage run with a HIGH finding" "block REQUEST_CHANGES" 2 "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")" "" "" "$TMP/run-triage.json"
-ladder "an unresolved thread" "changes suggested COMMENT" 5 "$(one structure.grouping LOW a.tf 1 "S." "F.")" "$(host ut '.unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')"
-grep -qxF -- '- `a.tf:1`: this review has a finding at the same path and line.' "$O/comment.md" \
-  && grep -qxF -- '- `b.tf`: this review has no finding at the same path and line.' "$O/comment.md"
-check "ladder: existing threads matched by path and line" $?
-ladder "a MEDIUM finding" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")"
-ladder "a LOW finding" "approve with nits COMMENT" 7 "$(one structure.grouping LOW a.tf 1 "S." "F.")"
-ladder "nothing" "approve APPROVE" 8 "$NONE"
-ladder "a LOW tool finding and a note disputing it" "approve with nits COMMENT" 7 "$(pair structure.grouping LOW review.tool-disputed LOW)"
-ladder "a HIGH finding and a note disputing it" "block REQUEST_CHANGES" 2 "$(pair structure.docs-contradict-code HIGH review.tool-disputed LOW)"
-ladder "a disputed note alone" "approve APPROVE" 8 "$(one review.tool-disputed LOW a.tf 1 "S." "F.")"
-grep -qxF '**Disputed tool findings**' "$O/comment.md" && ! grep -q '^\*\*LOW\*\*' "$O/comment.md"
-check "ladder: the disputed note renders under its own label" $?
-ladder "a draft with a MEDIUM finding" "block COMMENT" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$(host draft '.state.draft = true')"
-ladder "a closed pull request with nothing" "approve COMMENT" 8 "$NONE" "$(host closed '.state.state = "closed"')"
-ladder "a merged pull request with nothing" "approve COMMENT" 8 "$NONE" "$(host merged '.state.state = "closed" | .state.merged = true')"
+if ordinary_cases; then
+  t_cov_lines; check "coverage: the unplanned examples are section 5, one clause per reason with the names under it, golden; the action line in place of What to do" $?
+  render "$NONE" "$(host covcnt '.signals.mergeability = "unknown"')" "" "$TMP/run-cov-none.json"
+  grep -qxF -- '- 2 checks could not run; see Checks that could not run.' "$O/comment.md" && ! grep -qF 'To get a conclusive review' "$O/comment.md"
+  check "coverage: beside another rule 4 item, What to do counts the unplanned examples and no action line renders" $?
+  ladder "partial coverage under a LOW finding" "not approved COMMENT" 4 "$(one structure.grouping LOW a.tf 1 "S." "F.")" "" "" \
+    "$(runf cov-part '.verify_gaps = [{dir: "examples/c", reason: "init failed"}] | .coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/d", reason: "plan gate G1"}]}')"
+  grep -A4 -xF '### Checks that could not run' "$O/comment.md" | tail -n 3 | cmp -s - <(printf '%s\n' '- Verification of `examples/c`: `init` failed.' '- 1 example was not planned: plan gate G1.' '  - `examples/d`')
+  check "coverage: the verification gaps come first, then the unplanned examples" $?
+  ladder "an example ended by the environment" "not approved COMMENT" 4 "$NONE" "" "" \
+    "$(runf cov-env '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/d", reason: "environment (access-denied)"}]}')"
+  grep -A3 -xF '### Checks that could not run' "$O/comment.md" | tail -n 2 | cmp -s - <(printf '%s\n' '- 1 example was not planned: environment (access-denied).' '  - `examples/d`')
+  check "coverage: an environment class renders with its fixed reason token" $?
+  ladder "a module with no example directory" "not approved COMMENT" 4 "$NONE" "" "" \
+    "$(runf cov-noex '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples", reason: "no example directory"}]}')"
+  awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" |
+    cmp -s - <(printf '%s\n' '' "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["unplanned-no-examples"]')")
+  check "coverage: no example directory renders its own fixed line" $?
+  ladder "an inert change: unplanned examples are information, not unknowns" "approve APPROVE" 8 "$NONE" "" "" \
+    "$(runf cov-inert '.coverage = {class: "none", inert: true, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}')"
+  awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" |
+    cmp -s - <(printf '%s\n' '' "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["unplanned-inert"]')" '- 1 example was not planned: no AWS profile named.' '  - `examples/a`')
+  check "coverage: an inert change lists its unplanned examples under the inert line" $?
+  ! grep -qF 'checks could not run' "$O/comment.md" && ! grep -qF 'check could not run' "$O/comment.md"
+  check "coverage: an inert change counts no unplanned example as a gap" $?
+  ladder "a triage run with a LOW finding" "not approved COMMENT" 4 "$(one structure.grouping LOW a.tf 1 "S." "F.")" "" "" "$(runf triage '.triage = true')"
+  grep -qxF 'Triage only: the full review of this change has not run yet.' "$O/comment.md"; check "ladder: the triage line follows the verdict" $?
+  ladder "a triage run with a HIGH finding" "block REQUEST_CHANGES" 2 "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")" "" "" "$TMP/run-triage.json"
+  ladder "an unresolved thread" "changes suggested COMMENT" 5 "$(one structure.grouping LOW a.tf 1 "S." "F.")" "$(host ut '.unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')"
+  grep -qxF -- '- `a.tf:1`: this review has a finding at the same path and line.' "$O/comment.md" \
+    && grep -qxF -- '- `b.tf`: this review has no finding at the same path and line.' "$O/comment.md"
+  check "ladder: existing threads matched by path and line" $?
+  ladder "a MEDIUM finding" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")"
+  ladder "a LOW finding" "approve with nits COMMENT" 7 "$(one structure.grouping LOW a.tf 1 "S." "F.")"
+  ladder "nothing" "approve APPROVE" 8 "$NONE"
+  ladder "a LOW tool finding and a note disputing it" "approve with nits COMMENT" 7 "$(pair structure.grouping LOW review.tool-disputed LOW)"
+  ladder "a HIGH finding and a note disputing it" "block REQUEST_CHANGES" 2 "$(pair structure.docs-contradict-code HIGH review.tool-disputed LOW)"
+  ladder "a disputed note alone" "approve APPROVE" 8 "$(one review.tool-disputed LOW a.tf 1 "S." "F.")"
+  grep -qxF '**Disputed tool findings**' "$O/comment.md" && ! grep -q '^\*\*LOW\*\*' "$O/comment.md"
+  check "ladder: the disputed note renders under its own label" $?
+  ladder "a draft with a MEDIUM finding" "block COMMENT" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$(host draft '.state.draft = true')"
+  ladder "a closed pull request with nothing" "approve COMMENT" 8 "$NONE" "$(host closed '.state.state = "closed"')"
+  ladder "a merged pull request with nothing" "approve COMMENT" 8 "$NONE" "$(host merged '.state.state = "closed" | .state.merged = true')"
+fi
 CR="$(checks rejected pass)"; touch "$CR/extra"
-ladder "a rejected checks file" "not approved COMMENT" 4 "$NONE" "" "$CR"
-grep -qxF "Checks: the host's check runs file was rejected." "$O/comment.md"; check "ladder: the rejected checks file is said" $?
+if ordinary_cases; then
+  ladder "a rejected checks file" "not approved COMMENT" 4 "$NONE" "" "$CR"
+  grep -qxF "Checks: the host's check runs file was rejected." "$O/comment.md"; check "ladder: the rejected checks file is said" $?
+fi
 
 # --- Collapsing: the check-not-run rule, and the disputed note outside the count.
 
@@ -409,16 +449,22 @@ n=0
   f review.check-not-run LOW . null "Check B did not run." "no code change: none."
   for i in 1 2 3 4 5 6 7 8 9; do f structure.argument-order LOW "f$i.tf" 1 "L$i." "F."; done
 } | list fold4 > /dev/null
-render "$TMP/fold4.json"
-check "collapse: under rule 4 the check-not-run group stays in full" "$([ "$(rule)" = 4 ] && grep -qF -- '- `review.check-not-run` - `.` - Check B did not run.' "$O/comment.md" && grep -qF '<details><summary><code>structure.argument-order</code> (9)</summary>' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  render "$TMP/fold4.json"
+  check "collapse: under rule 4 the check-not-run group stays in full" "$([ "$(rule)" = 4 ] && grep -qF -- '- `review.check-not-run` - `.` - Check B did not run.' "$O/comment.md" && grep -qF '<details><summary><code>structure.argument-order</code> (9)</summary>' "$O/comment.md"; echo $?)"
+fi
 jq '. + [{id: "F-900", rule_id: "structure.docs-contradict-code", severity: "HIGH", file: "h.tf", line: 1, summary: "H.", suggested_fix: "F.", source: "llm"}]' "$TMP/fold4.json" > "$TMP/fold2.json"
-render "$TMP/fold2.json"
-check "collapse: under rule 2 the check-not-run group folds" "$([ "$(rule)" = 2 ] && grep -qF '<details><summary><code>review.check-not-run</code> (1)</summary>' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  render "$TMP/fold2.json"
+  check "collapse: under rule 2 the check-not-run group folds" "$([ "$(rule)" = 2 ] && grep -qF '<details><summary><code>review.check-not-run</code> (1)</summary>' "$O/comment.md"; echo $?)"
+fi
 n=0
 { for i in 1 2 3 4 5 6 7 8 9 10; do f structure.argument-order LOW "f$i.tf" 1 "L$i." "F."; done
   f review.tool-disputed LOW a.tf 1 "D." "F."; } | list ten > /dev/null
-render "$TMP/ten.json"
-check "collapse: a disputed note does not count toward the threshold" "$([ "$ST" = 0 ] && ! grep -q '<details><summary><code>' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  render "$TMP/ten.json"
+  check "collapse: a disputed note does not count toward the threshold" "$([ "$ST" = 0 ] && ! grep -q '<details><summary><code>' "$O/comment.md"; echo $?)"
+fi
 
 # --- Sections 6 and 8 from host.json.
 
@@ -427,7 +473,9 @@ H68="$(host s68 '.related = {status: "ok", open_unlinked: ["#12"], sidebar_not_r
                      counts: {"minimized-excluded": 3, "over-size": 1, "bot-over-size": 1}, notes: []}')"
 C68="$(checks s68 pass '.own_check = "modulestf review" | .own_check_dropped = 1')"
 R68="$(runf s68 '.counts["instruction-like-text-from-others"] = 1 | .counts["review.quoted-claim-unverifiable"] = 2')"
-render "$NONE" "$H68" "$C68" "$R68"
+if ordinary_cases; then
+  render "$NONE" "$H68" "$C68" "$R68"
+fi
 cat > "$TMP/s68.md" <<'EOF'
 ### Pull request state
 
@@ -445,7 +493,9 @@ Bot comments considered: 3. Not considered: bot-over-size:1.
 
 Claims quoted from the discussion and not confirmed from the code: 2.
 EOF
-check "sections 6 and 8: the fixed lines" "$(awk '/^### Pull request state$/ { on = 1 } on' "$O/comment.md" | cmp -s - "$TMP/s68.md"; echo $?)"
+if ordinary_cases; then
+  check "sections 6 and 8: the fixed lines" "$(awk '/^### Pull request state$/ { on = 1 } on' "$O/comment.md" | cmp -s - "$TMP/s68.md"; echo $?)"
+fi
 # A judgment reply with no counts: the run file carries null, never 0, and no count line is rendered.
 RNULL="$(runf nullcounts '.counts = null')"
 t_null_counts() {
@@ -453,22 +503,24 @@ t_null_counts() {
   [ "$ST" = 0 ] && awk '/^### Conversation comments$/ { on = 1 } on' "$O/comment.md" |
     cmp -s - <(printf '### Conversation comments\n\nConversation comments considered: 2. Not considered: over-size:1, minimized-excluded:3.\n\nBot comments considered: 3. Not considered: bot-over-size:1.\n\nCounts: not reported by the review run.\n')
 }
-t_null_counts; check "section 8: null counts render the one counts line and keep the rest" $?
+ordinary_case "section 8: null counts render the one counts line and keep the rest" t_null_counts
 # Null counts alone are enough for the section: one line, never a 0.
 t_null_alone() {
   render "$NONE" "" "" "$RNULL"
   [ "$ST" = 0 ] && awk '/^### Conversation comments$/ { on = 1 } on' "$O/comment.md" |
     cmp -s - <(printf '### Conversation comments\n\nCounts: not reported by the review run.\n')
 }
-t_null_alone; check "section 8: null counts alone render the one counts line" $?
+ordinary_case "section 8: null counts alone render the one counts line" t_null_alone
 t_zero_counts() { render "$NONE"; [ "$ST" = 0 ] && ! grep -q 'Counts: not reported' "$O/comment.md"; }
-t_zero_counts; check "section 8: zero counts render no counts line" $?
-render "$NONE" "$(host omit '.conversation.omitted = "fetch-failed" | .conversation.considered = 4')"
-grep -qxF 'Conversation and bot comments not considered: fetch-failed.' "$O/comment.md" \
-  && ! grep -q 'considered: 4' "$O/comment.md"
-check "section 8: a whole-class omission is one line" $?
-render "$NONE" "$(host relfail '.related.status = "failed"')"
-check "section 6: related issues that could not be read" "$([ "$ST" = 0 ] && awk '/^### Pull request state$/ { on = 1 } on' "$O/comment.md" | cmp -s - <(printf '### Pull request state\n\nRelated issues could not be read, so closing keywords were not checked.\n'); echo $?)"
+if ordinary_cases; then
+  t_zero_counts; check "section 8: zero counts render no counts line" $?
+  render "$NONE" "$(host omit '.conversation.omitted = "fetch-failed" | .conversation.considered = 4')"
+  grep -qxF 'Conversation and bot comments not considered: fetch-failed.' "$O/comment.md" \
+    && ! grep -q 'considered: 4' "$O/comment.md"
+  check "section 8: a whole-class omission is one line" $?
+  render "$NONE" "$(host relfail '.related.status = "failed"')"
+  check "section 6: related issues that could not be read" "$([ "$ST" = 0 ] && awk '/^### Pull request state$/ { on = 1 } on' "$O/comment.md" | cmp -s - <(printf '### Pull request state\n\nRelated issues could not be read, so closing keywords were not checked.\n'); echo $?)"
+fi
 
 # --- Prefix: Step 8 puts the module root back in front of every path.
 
@@ -479,7 +531,7 @@ grep -qF -- '- `structure.grouping` - `modules/x/main.tf:3` - S.' "$O/comment.md
   && grep -qxF -- '- `modules/x/main.tf:3`: this review has a finding at the same path and line.' "$O/comment.md" \
   && jq -e '.[0].file == "modules/x/main.tf"' "$O/findings.json" > /dev/null
 }
-t_prefix; check "prefix: paths in the body, a thread already repository-relative and findings.json" $?
+ordinary_case "prefix: paths in the body, a thread already repository-relative and findings.json" t_prefix
 
 # --- Collapse rule 3 with Fix lines: over 10 findings, MEDIUM the highest severity, so MEDIUM
 # stays in full and LOW folds with its Fix lines inside the block.
@@ -510,11 +562,13 @@ t_fold_medium() {
 EOF
   [ "$(rule)" = 6 ] && awk '/^### Findings$/ { on = 1; getline; next } on' "$O/comment.md" | cmp -s - "$TMP/foldm.md"
 }
-t_fold_medium; check "collapse: MEDIUM highest stays in full, LOW folds with its Fix lines, byte for byte" $?
+ordinary_case "collapse: MEDIUM highest stays in full, LOW folds with its Fix lines, byte for byte" t_fold_medium
 n=0
 { for i in 1 2 3 4 5 6 7 8 9 10 11; do f structure.argument-order LOW "f$i.tf" 1 "L$i." "F."; done; } | list allow > /dev/null
-render "$TMP/allow.json"
-check "collapse: over 10 findings all LOW stay in full" "$([ "$(rule)" = 7 ] && ! grep -q '<details><summary><code>' "$O/comment.md" && [ "$(grep -c '^- `structure.argument-order` (11):$' "$O/comment.md")" = 1 ]; echo $?)"
+if ordinary_cases; then
+  render "$TMP/allow.json"
+  check "collapse: over 10 findings all LOW stay in full" "$([ "$(rule)" = 7 ] && ! grep -q '<details><summary><code>' "$O/comment.md" && [ "$(grep -c '^- `structure.argument-order` (11):$' "$O/comment.md")" = 1 ]; echo $?)"
+fi
 
 # --- Every fixed line of sections 5 and 6 at once, the whole body compared.
 
@@ -560,7 +614,7 @@ Checks: the host's own jobs could not be read.
 EOF
   cmp -s "$O/comment.md" "$TMP/s56.md"
 }
-t_sections; check "sections 5 and 6: every fixed line, the whole body byte for byte" $?
+ordinary_case "sections 5 and 6: every fixed line, the whole body byte for byte" t_sections
 
 # --- The fixed strings: comment-format.md, Host Render Strings, equals the script's table.
 
@@ -571,7 +625,7 @@ t_table() {
   jq -e -n -L "$(dirname "$RCU")" --slurpfile d "$TMP/doc-texts.json" \
     'include "render-comment"; ($d[0] | length) > 30 and $d[0] == texts' > /dev/null 2>&1
 }
-t_table; check "strings: the Host Render Strings table equals the script's strings" $?
+ordinary_case "strings: the Host Render Strings table equals the script's strings" t_table
 
 # The reviewer writes short by default: the length targets, the COMPACT caps below, are stated
 # word for word in the findings schema and in the caller instruction of the handover.
@@ -581,7 +635,7 @@ t_targets_stated() {
     "$SRC/.agents/skills/terraform-module-reviewer/references/findings-schema.md" | grep -qF -- "$LT" &&
     awk '/^## Handover$/ { on = 1; next } on && /^## / { exit } on' "$REF/github-io.md" | grep -F -- "$LT" > /dev/null
 }
-t_targets_stated; check "strings: the length targets are stated in the findings schema and the handover" $?
+ordinary_case "strings: the length targets are stated in the findings schema and the handover" t_targets_stated
 # Text over a COMPACT cap renders STANDARD, never a refusal: the script prints the fallback line,
 # and SKILL.md Step 10, the handover and Tiers state it.
 FALLBACK='rendered STANDARD, over the COMPACT limits:'
@@ -591,7 +645,7 @@ t_fallback_stated() {
     awk '/^## Handover$/ { on = 1; next } on && /^## / { exit } on' "$REF/github-io.md" | grep -F -- "\`$FALLBACK" > /dev/null &&
     awk '/^## Tiers$/ { on = 1; next } on && /^## / { exit } on' "$CF" | grep -qF -- "\`$FALLBACK"
 }
-t_fallback_stated; check "strings: the COMPACT fallback line is stated in SKILL.md Step 10, the handover and Tiers" $?
+ordinary_case "strings: the COMPACT fallback line is stated in SKILL.md Step 10, the handover and Tiers" t_fallback_stated
 
 # --- Leak scan: a match blocks every file and says what matched and where.
 
@@ -599,23 +653,29 @@ t_leak_path() {
   render "$(one structure.grouping LOW a.tf 1 "See /home/alice/src/x for details." "F.")"
   [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'leak scan: /home/ in finding F-'
 }
-t_leak_path; check "leak scan: an absolute path in a summary blocks the render" $?
-render "$NONE" "" "" "" "$(printf 'Built in %s.\n' "$TMP/rundir/clone" > "$TMP/a-run.txt"; echo "$TMP/a-run.txt")"
-check "leak scan: the run directory in the assessment" "$([ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'the run directory in the assessment'; echo $?)"
-render "$(one structure.grouping LOW a.tf 1 "Token ghp_abc in a comment." "F.")"
-check "leak scan: a token shape" "$([ "$ST" = 1 ] && empty_out; echo $?)"
+if ordinary_cases; then
+  t_leak_path; check "leak scan: an absolute path in a summary blocks the render" $?
+  render "$NONE" "" "" "" "$(printf 'Built in %s.\n' "$TMP/rundir/clone" > "$TMP/a-run.txt"; echo "$TMP/a-run.txt")"
+  check "leak scan: the run directory in the assessment" "$([ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'the run directory in the assessment'; echo $?)"
+  render "$(one structure.grouping LOW a.tf 1 "Token ghp_abc in a comment." "F.")"
+  check "leak scan: a token shape" "$([ "$ST" = 1 ] && empty_out; echo $?)"
+fi
 FAKE_SERVICE_TOKEN=s3cr3tvalue-0123456789
 export FAKE_SERVICE_TOKEN
-render "$(one structure.grouping LOW a.tf 1 "S." "Set it to s3cr3tvalue-0123456789.")"
-check "leak scan: the value of a secret-named variable, by name only" "$([ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'the value of FAKE_SERVICE_TOKEN' && ! printf '%s' "$MSG" | grep -qF 's3cr3tvalue'; echo $?)"
+if ordinary_cases; then
+  render "$(one structure.grouping LOW a.tf 1 "S." "Set it to s3cr3tvalue-0123456789.")"
+  check "leak scan: the value of a secret-named variable, by name only" "$([ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'the value of FAKE_SERVICE_TOKEN' && ! printf '%s' "$MSG" | grep -qF 's3cr3tvalue'; echo $?)"
+fi
 unset FAKE_SERVICE_TOKEN
 AK="$(one structure.grouping LOW a.tf 1 "Key AKIAABCDEFGHIJKLMNOP seen." "F.")"
-render "$AK"
-check "leak scan: a credential shape passes when no plan pass ran" "$([ "$ST" = 0 ]; echo $?)"
-render "$AK" "" "" "$(runf plan '.plan_ran = true')"
-check "leak scan: a credential shape blocks after a plan pass" "$([ "$ST" = 1 ] && empty_out; echo $?)"
-render "$(one structure.grouping LOW a.tf 1 "See /home/runner." "F.")" "$(host tmpref '.related = {status: "ok", open_unlinked: ["a/b#1"], sidebar_not_read: false}')"
-check "leak scan: the source is the finding, not the host records" "$(printf '%s' "$MSG" | grep -qF 'in finding F-'; echo $?)"
+if ordinary_cases; then
+  render "$AK"
+  check "leak scan: a credential shape passes when no plan pass ran" "$([ "$ST" = 0 ]; echo $?)"
+  render "$AK" "" "" "$(runf plan '.plan_ran = true')"
+  check "leak scan: a credential shape blocks after a plan pass" "$([ "$ST" = 1 ] && empty_out; echo $?)"
+  render "$(one structure.grouping LOW a.tf 1 "See /home/runner." "F.")" "$(host tmpref '.related = {status: "ok", open_unlinked: ["a/b#1"], sidebar_not_read: false}')"
+  check "leak scan: the source is the finding, not the host records" "$(printf '%s' "$MSG" | grep -qF 'in finding F-'; echo $?)"
+fi
 
 # --- At-mentions: wrapped outside code spans, left alone inside them.
 
@@ -625,26 +685,30 @@ t_mention() {
   [ "$ST" = 0 ] && grep -qxF 'Thanks to `@alice`.' "$O/comment.md" \
     && grep -qF 'Ask `@octo-org/team`, not `@kept` or ``a @b``.' "$O/comment.md"
 }
-t_mention; check "at-mention: bare mentions wrapped, spans untouched" $?
-render "$(one structure.grouping LOW a.tf 1 'An odd ` backtick and @x.' "F.")"
-check "at-mention: a mention a wrap cannot neutralize blocks the render" "$([ "$ST" = 1 ] && empty_out; echo $?)"
+if ordinary_cases; then
+  t_mention; check "at-mention: bare mentions wrapped, spans untouched" $?
+  render "$(one structure.grouping LOW a.tf 1 'An odd ` backtick and @x.' "F.")"
+  check "at-mention: a mention a wrap cannot neutralize blocks the render" "$([ "$ST" = 1 ] && empty_out; echo $?)"
+fi
 
 # --- Location links (comment-format.md, Location links): --links turns each location into a link to
 # the file at the head; without it the location stays a plain code span.
 
 LINKF="$(one structure.grouping LOW sub/a.tf 12 'Summary.' 'Fix.')"
-render "$LINKF"
-check "links: off by default, the location is a plain code span" "$(grep -qF -- '- `structure.grouping` - `sub/a.tf:12` - Summary.' "$O/comment.md"; echo $?)"
-render "$LINKF" "" "" "" "" --links
-check "links: --links links a location to the file and line at the head" "$([ "$ST" = 0 ] && grep -qF -- "[\`sub/a.tf:12\`](https://github.com/example/terraform-aws-thing/blob/$HEAD/sub/a.tf#L12)" "$O/comment.md"; echo $?)"
-render "$(one structure.grouping LOW sub/a.tf null 'Summary.' 'Fix.')" "" "" "" "" --links
-check "links: a finding with no line links to the file without a fragment" "$(grep -qF -- "[\`sub/a.tf\`](https://github.com/example/terraform-aws-thing/blob/$HEAD/sub/a.tf)" "$O/comment.md"; echo $?)"
-render "$(one structure.grouping LOW 'sub/a b.tf' 3 'Summary.' 'Fix.')" "" "" "" "" --links
-check "links: a path outside the allowed set stays a plain code span" "$(grep -qF -- '`sub/a b.tf:3`' "$O/comment.md" && ! grep -qF -- 'blob/' "$O/comment.md"; echo $?)"
-render "$(one structure.grouping LOW . null 'Summary.' 'Fix.')" "" "" "" "" --links
-check "links: the module root stays a plain code span" "$(grep -qF -- '- `structure.grouping` - `.` - Summary.' "$O/comment.md" && ! grep -qF -- 'blob/' "$O/comment.md"; echo $?)"
-render "$LINKF" "$(host badrepo '.repo = "a b/c"')" "" "" "" --links
-check "links: a repository outside owner/name is refused by the host.json check" "$([ "$ST" = 2 ] && printf "%s" "$MSG" | grep -qF "host.json is not valid"; echo $?)"
+if ordinary_cases; then
+  render "$LINKF"
+  check "links: off by default, the location is a plain code span" "$(grep -qF -- '- `structure.grouping` - `sub/a.tf:12` - Summary.' "$O/comment.md"; echo $?)"
+  render "$LINKF" "" "" "" "" --links
+  check "links: --links links a location to the file and line at the head" "$([ "$ST" = 0 ] && grep -qF -- "[\`sub/a.tf:12\`](https://github.com/example/terraform-aws-thing/blob/$HEAD/sub/a.tf#L12)" "$O/comment.md"; echo $?)"
+  render "$(one structure.grouping LOW sub/a.tf null 'Summary.' 'Fix.')" "" "" "" "" --links
+  check "links: a finding with no line links to the file without a fragment" "$(grep -qF -- "[\`sub/a.tf\`](https://github.com/example/terraform-aws-thing/blob/$HEAD/sub/a.tf)" "$O/comment.md"; echo $?)"
+  render "$(one structure.grouping LOW 'sub/a b.tf' 3 'Summary.' 'Fix.')" "" "" "" "" --links
+  check "links: a path outside the allowed set stays a plain code span" "$(grep -qF -- '`sub/a b.tf:3`' "$O/comment.md" && ! grep -qF -- 'blob/' "$O/comment.md"; echo $?)"
+  render "$(one structure.grouping LOW . null 'Summary.' 'Fix.')" "" "" "" "" --links
+  check "links: the module root stays a plain code span" "$(grep -qF -- '- `structure.grouping` - `.` - Summary.' "$O/comment.md" && ! grep -qF -- 'blob/' "$O/comment.md"; echo $?)"
+  render "$LINKF" "$(host badrepo '.repo = "a b/c"')" "" "" "" --links
+  check "links: a repository outside owner/name is refused by the host.json check" "$([ "$ST" = 2 ] && printf "%s" "$MSG" | grep -qF "host.json is not valid"; echo $?)"
+fi
 
 # --- Refused inputs: exit 2 and nothing written.
 
@@ -655,46 +719,62 @@ refused() { # name, render args...
 }
 GOOD="$(f structure.grouping LOW a.tf 1 "S." "F.")"
 bad() { printf '%s\n' "$GOOD" | jq -c "$1" | jq -s . > "$TMP/bad-$2.json"; echo "$TMP/bad-$2.json"; }
-printf 'not json' > "$TMP/notjson.json"; refused "findings that are not JSON" "$TMP/notjson.json"
-printf '[]\n[]\n' > "$TMP/two.json"; refused "two JSON values" "$TMP/two.json"
-printf '{}' > "$TMP/obj.json"; refused "findings that are not an array" "$TMP/obj.json"
-refused "an unknown key" "$(bad '.extra = 1' key)"
-refused "no source" "$(bad 'del(.source)' nosrc)"
-refused "a source outside the list" "$(bad '.source = "model"' src)"
-refused "a bad id" "$(bad '.id = "X-1"' id)"
-refused "a bad severity" "$(bad '.severity = "INFO"' sev)"
-refused "a bad rule_id" "$(bad '.rule_id = "style.x"' rule)"
-refused "a review rule at CRITICAL" "$(bad '.rule_id = "review.check-not-run" | .severity = "CRITICAL" | .source = "host" | .subject = "compat.x@.:a"' revcrit)"
-refused "a disputed note above LOW" "$(bad '.rule_id = "review.tool-disputed" | .severity = "MEDIUM"' disp)"
-refused "an absolute path" "$(bad '.file = "/etc/passwd"' abs)"
-refused "a .. segment" "$(bad '.file = "a/../../b.tf"' dotdot)"
-refused "a backtick in a path" "$(bad '.file = "a`b.tf"' tick)"
-refused "a line of 0" "$(bad '.line = 0' line)"
-refused "a newline in a summary" "$(bad '.summary = "a\nb"' nl)"
-refused "an empty fix" "$(bad '.suggested_fix = ""' fix)"
-refused "a summary over 500 characters" "$(bad '.summary = ("a" * 501)' sumbig)"
-refused "a fix over 600 characters" "$(bad '.suggested_fix = ("a" * 601)' fixbig)"
-refused "a tool finding with no subject" "$(bad '.source = "tool"' toolsub)"
-refused "a tool finding under a review rule" "$(bad '.source = "tool" | .subject = ".:a" | .rule_id = "review.check-not-run"' toolrev)"
-refused "a candidate_id with no confirmed_by" "$(bad '.candidate_id = "C-001" | .subject = ".:a"' pair)"
-refused "an llm finding confirmed by small" "$(bad '.candidate_id = "C-001" | .confirmed_by = "small" | .subject = ".:a"' llmsmall)"
-refused "a host check-not-run with a plain subject" "$(bad '.source = "host" | .rule_id = "review.check-not-run" | .subject = ".:a"' hostsub)"
-refused "a host fallback with no candidate_id" "$(bad '.source = "host" | .subject = ".:a"' hostcand)"
-printf '%s\n%s\n' "$GOOD" "$GOOD" | jq -s . > "$TMP/dup.json"; refused "a duplicate id" "$TMP/dup.json"
+printf 'not json' > "$TMP/notjson.json"
+if ordinary_cases; then
+  refused "findings that are not JSON" "$TMP/notjson.json"
+fi
+printf '[]\n[]\n' > "$TMP/two.json"
+if ordinary_cases; then
+  refused "two JSON values" "$TMP/two.json"
+fi
+printf '{}' > "$TMP/obj.json"
+if ordinary_cases; then
+  refused "findings that are not an array" "$TMP/obj.json"
+  refused "an unknown key" "$(bad '.extra = 1' key)"
+  refused "no source" "$(bad 'del(.source)' nosrc)"
+  refused "a source outside the list" "$(bad '.source = "model"' src)"
+  refused "a bad id" "$(bad '.id = "X-1"' id)"
+  refused "a bad severity" "$(bad '.severity = "INFO"' sev)"
+  refused "a bad rule_id" "$(bad '.rule_id = "style.x"' rule)"
+  refused "a review rule at CRITICAL" "$(bad '.rule_id = "review.check-not-run" | .severity = "CRITICAL" | .source = "host" | .subject = "compat.x@.:a"' revcrit)"
+  refused "a disputed note above LOW" "$(bad '.rule_id = "review.tool-disputed" | .severity = "MEDIUM"' disp)"
+  refused "an absolute path" "$(bad '.file = "/etc/passwd"' abs)"
+  refused "a .. segment" "$(bad '.file = "a/../../b.tf"' dotdot)"
+  refused "a backtick in a path" "$(bad '.file = "a`b.tf"' tick)"
+  refused "a line of 0" "$(bad '.line = 0' line)"
+  refused "a newline in a summary" "$(bad '.summary = "a\nb"' nl)"
+  refused "an empty fix" "$(bad '.suggested_fix = ""' fix)"
+  refused "a summary over 500 characters" "$(bad '.summary = ("a" * 501)' sumbig)"
+  refused "a fix over 600 characters" "$(bad '.suggested_fix = ("a" * 601)' fixbig)"
+  refused "a tool finding with no subject" "$(bad '.source = "tool"' toolsub)"
+  refused "a tool finding under a review rule" "$(bad '.source = "tool" | .subject = ".:a" | .rule_id = "review.check-not-run"' toolrev)"
+  refused "a candidate_id with no confirmed_by" "$(bad '.candidate_id = "C-001" | .subject = ".:a"' pair)"
+  refused "an llm finding confirmed by small" "$(bad '.candidate_id = "C-001" | .confirmed_by = "small" | .subject = ".:a"' llmsmall)"
+  refused "a host check-not-run with a plain subject" "$(bad '.source = "host" | .rule_id = "review.check-not-run" | .subject = ".:a"' hostsub)"
+  refused "a host fallback with no candidate_id" "$(bad '.source = "host" | .subject = ".:a"' hostcand)"
+fi
+printf '%s\n%s\n' "$GOOD" "$GOOD" | jq -s . > "$TMP/dup.json"
+if ordinary_cases; then
+  refused "a duplicate id" "$TMP/dup.json"
+fi
 G="$(printf '%s\n' "$GOOD" | list good)"
-refused "host.json for another head" "$G" "$(host other '.head_sha = "89abcdef0123456789abcdef0123456789abcdef"')"
-refused "host.json with an extra key" "$G" "$(host extra '.extra = 1')"
-refused "a coverage class that does not match its list" "$G" "" "" "$(runf cov-bad1 '.coverage = {class: "complete", inert: false, unplanned: [{dir: "examples/a", reason: "budget"}]}')"
-refused "an unplanned reason outside the list" "$G" "" "" "$(runf cov-bad2 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "flaky"}]}')"
-refused "a bare environment reason" "$G" "" "" "$(runf cov-bad4 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "environment"}]}')"
-refused "an environment reason with text of its own" "$G" "" "" "$(runf cov-bad5 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "environment (AccessDenied for x)"}]}')"
-refused "a run file without coverage" "$G" "" "" "$(runf cov-bad3 'del(.coverage)')"
-refused "a run file with an unknown reason" "$G" "" "" "$(runf badreason '.verify_gaps = [{dir: "examples/a", reason: "flaky"}]')"
-refused "a run file with an extra key" "$G" "" "" "$(runf extra '.extra = true')"
-refused "a run file with a negative count" "$G" "" "" "$(runf neg '.counts["conversation-claims-unread"] = -1')"
+if ordinary_cases; then
+  refused "host.json for another head" "$G" "$(host other '.head_sha = "89abcdef0123456789abcdef0123456789abcdef"')"
+  refused "host.json with an extra key" "$G" "$(host extra '.extra = 1')"
+  refused "a coverage class that does not match its list" "$G" "" "" "$(runf cov-bad1 '.coverage = {class: "complete", inert: false, unplanned: [{dir: "examples/a", reason: "budget"}]}')"
+  refused "an unplanned reason outside the list" "$G" "" "" "$(runf cov-bad2 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "flaky"}]}')"
+  refused "a bare environment reason" "$G" "" "" "$(runf cov-bad4 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "environment"}]}')"
+  refused "an environment reason with text of its own" "$G" "" "" "$(runf cov-bad5 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "environment (AccessDenied for x)"}]}')"
+  refused "a run file without coverage" "$G" "" "" "$(runf cov-bad3 'del(.coverage)')"
+  refused "a run file with an unknown reason" "$G" "" "" "$(runf badreason '.verify_gaps = [{dir: "examples/a", reason: "flaky"}]')"
+  refused "a run file with an extra key" "$G" "" "" "$(runf extra '.extra = true')"
+  refused "a run file with a negative count" "$G" "" "" "$(runf neg '.counts["conversation-claims-unread"] = -1')"
+fi
 t_partial_counts() { render "$G" "" "" "$(runf partial 'del(.counts["conversation-claims-unread"])')"; [ "$ST" = 2 ] && empty_out; }
-t_partial_counts; check "refused: a run file with a count missing" $?
-refused "a run file with empty counts" "$G" "" "" "$(runf emptycounts '.counts = {}')"
+if ordinary_cases; then
+  t_partial_counts; check "refused: a run file with a count missing" $?
+  refused "a run file with empty counts" "$G" "" "" "$(runf emptycounts '.counts = {}')"
+fi
 
 # --- The review budget (review-run-details.md, Review Budget): the changed files the reviewer was not
 # handed are a rule 4 unknown, never an approval, listed in section 5 as data, the first 100 by name.
@@ -706,22 +786,26 @@ t_skipped() {
     awk '/^### Checks that could not run$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" |
       cmp -s - <(printf '%s\n' '' '- 2 changed files were over the review budget and were not reviewed:' '  - `modules/`: 1 file' '    - `modules/a/main.tf`' '  - `wrappers/`: 1 file' '    - `wrappers/a/main.tf`')
 }
-t_skipped; check "budget: skipped files with a LOW finding are inconclusive at rule 4, section 5 golden" $?
-# Beside an unread thread resolution, the What to do section counts the list as one gap.
-render "$(one structure.grouping LOW a.tf 1 "S." "F.")" "$(host skipped-tu '.signals.threads = "unknown"')" "" "$TMP/run-skipped.json"
-check "budget: the skipped list counts once among the gaps of What to do" "$([ "$ST" = 0 ] && grep -qxF -- '- 1 check could not run; see Checks that could not run.' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  t_skipped; check "budget: skipped files with a LOW finding are inconclusive at rule 4, section 5 golden" $?
+  # Beside an unread thread resolution, the What to do section counts the list as one gap.
+  render "$(one structure.grouping LOW a.tf 1 "S." "F.")" "$(host skipped-tu '.signals.threads = "unknown"')" "" "$TMP/run-skipped.json"
+  check "budget: the skipped list counts once among the gaps of What to do" "$([ "$ST" = 0 ] && grep -qxF -- '- 1 check could not run; see Checks that could not run.' "$O/comment.md"; echo $?)"
+fi
 # Beside a cause of the COMPACT table, no AWS profile named, the skipped files are a cause outside it:
 # the body is STANDARD and section 5 lists them. Without them the same run is COMPACT.
 NOPLAN='.examples = {count: 1, skipped: 0, validated: 1} | .coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}'
 t_skipped_clean() { render "$NONE" "" "" "$(runf skipped-clean "$NOPLAN | .skipped_files = $SKIPPED")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && printf '%s' "$MSG" | grep -q ', tier STANDARD$' && grep -qxF '    - `wrappers/a/main.tf`' "$O/comment.md"; }
-render "$NONE" "" "" "$(runf noplan-compact "$NOPLAN")"
-check "budget: the control run without skipped files is COMPACT" "$([ "$ST" = 0 ] && printf '%s' "$MSG" | grep -q ', tier COMPACT$'; echo $?)"
-t_skipped_clean; check "budget: skipped files beside a COMPACT cause are inconclusive and STANDARD" $?
-render "$NONE" "" "" "$(runf skipped-hostile '.skipped_files = ["a b.tf", "$(touch x).tf", "@user.tf", "c\\d.tf", "ok.tf"]')"
-check "budget: a skipped name outside the allowlist, a backslash included, is withheld, never a bare mention" "$([ "$ST" = 0 ] && [ "$(grep -cxF '    - name withheld' "$O/comment.md")" = 4 ] && grep -qxF '    - `ok.tf`' "$O/comment.md" && grep -qxF '  - the module root: 5 files' "$O/comment.md" && ! grep -qF '@user' "$O/comment.md"; echo $?)"
-render "$NONE" "" "" "$(runf skipped-many '.skipped_files = [range(130) | "f\(.).tf"]')"
-check "budget: 130 skipped files list the first 100 and the count of the rest" "$([ "$ST" = 0 ] && [ "$(grep -c '^    - `f[0-9]*\.tf`$' "$O/comment.md")" = 100 ] && grep -qxF -- '- 130 changed files were over the review budget and were not reviewed:' "$O/comment.md" && grep -qxF -- '    - and 30 more.' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  render "$NONE" "" "" "$(runf noplan-compact "$NOPLAN")"
+  check "budget: the control run without skipped files is COMPACT" "$([ "$ST" = 0 ] && printf '%s' "$MSG" | grep -q ', tier COMPACT$'; echo $?)"
+  t_skipped_clean; check "budget: skipped files beside a COMPACT cause are inconclusive and STANDARD" $?
+  render "$NONE" "" "" "$(runf skipped-hostile '.skipped_files = ["a b.tf", "$(touch x).tf", "@user.tf", "c\\d.tf", "ok.tf"]')"
+  check "budget: a skipped name outside the allowlist, a backslash included, is withheld, never a bare mention" "$([ "$ST" = 0 ] && [ "$(grep -cxF '    - name withheld' "$O/comment.md")" = 4 ] && grep -qxF '    - `ok.tf`' "$O/comment.md" && grep -qxF '  - the module root: 5 files' "$O/comment.md" && ! grep -qF '@user' "$O/comment.md"; echo $?)"
+  render "$NONE" "" "" "$(runf skipped-many '.skipped_files = [range(130) | "f\(.).tf"]')"
+  check "budget: 130 skipped files list the first 100 and the count of the rest" "$([ "$ST" = 0 ] && [ "$(grep -c '^    - `f[0-9]*\.tf`$' "$O/comment.md")" = 100 ] && grep -qxF -- '- 130 changed files were over the review budget and were not reviewed:' "$O/comment.md" && grep -qxF -- '    - and 30 more.' "$O/comment.md"; echo $?)"
+fi
 # By top-level directory: 22 directories of 6 files; 20 shown, the 100 names going round them, so
 # each shows 5 and the count of its last; the files of the other two are counted.
 t_skipped_groups() {
@@ -732,64 +816,87 @@ t_skipped_groups() {
     grep -qxF -- '  - 12 more files in other top-level directories.' "$O/comment.md"
 }
 # At most 100 files: every directory and every file named, past 20 directories too.
-render "$NONE" "" "" "$(runf skipped-dirs '.skipped_files = [range(25) | "d\(. + 10)/f.tf"]')"
-check "budget: 25 skipped files in 25 directories are all named" \
-  "$([ "$ST" = 0 ] && [ "$(grep -c '^  - `d[0-9]*/`: 1 file$' "$O/comment.md")" = 25 ] && [ "$(grep -c '^    - `d[0-9]*/f\.tf`$' "$O/comment.md")" = 25 ] &&
-     ! grep -qF 'other top-level directories' "$O/comment.md"; echo $?)"
-t_skipped_groups; check "budget: the skipped list by top-level directory, 20 shown with a count each, the 100 names going round them" $?
+if ordinary_cases; then
+  render "$NONE" "" "" "$(runf skipped-dirs '.skipped_files = [range(25) | "d\(. + 10)/f.tf"]')"
+  check "budget: 25 skipped files in 25 directories are all named" \
+    "$([ "$ST" = 0 ] && [ "$(grep -c '^  - `d[0-9]*/`: 1 file$' "$O/comment.md")" = 25 ] && [ "$(grep -c '^    - `d[0-9]*/f\.tf`$' "$O/comment.md")" = 25 ] &&
+       ! grep -qF 'other top-level directories' "$O/comment.md"; echo $?)"
+  t_skipped_groups; check "budget: the skipped list by top-level directory, 20 shown with a count each, the 100 names going round them" $?
+fi
 # Past 20 directories the files outside the module root keep their own line, after the count of the rest.
 t_skipped_outside_cap() {
   render "$NONE" "$(host skipped-ocap '.prefix = "m/x"')" "" "$(runf skipped-ocap '.skipped_files = ([range(25) as $d | range(5) as $i | "m/x/d\($d + 10)/f\($i).tf"] + ["m/x/main.tf", ".github/workflows/release.yml", "m/y/main.tf"])')"
   [ "$ST" = 0 ] && awk '/^### Checks that could not run$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" | grep -v '^$' | tail -n 4 |
     cmp -s - <(printf '%s\n' '  - 30 more files in other top-level directories.' '  - outside the module root: 2 files' '    - `.github/workflows/release.yml`' '    - `m/y/main.tf`')
 }
-t_skipped_outside_cap; check "budget: past 20 directories the files outside the module root keep their own line" $?
-render "$NONE" "$(host skipped-prefix '.prefix = "modules/x"')" "" "$(runf skipped-prefix '.skipped_files = ["sub/b.tf", "modules/x/sub/a.tf", "modules/x/main.tf"]')"
+if ordinary_cases; then
+  t_skipped_outside_cap; check "budget: past 20 directories the files outside the module root keep their own line" $?
+  render "$NONE" "$(host skipped-prefix '.prefix = "modules/x"')" "" "$(runf skipped-prefix '.skipped_files = ["sub/b.tf", "modules/x/sub/a.tf", "modules/x/main.tf"]')"
+fi
 t_skipped_prefix() { render "$NONE" "$(host skipped-prefix '.prefix = "modules/x"')" "" "$TMP/run-skipped-prefix.json"
   awk '/^### Checks that could not run$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" |
     cmp -s - <(printf '%s\n' '' '- 3 changed files were over the review budget and were not reviewed:' '  - the module root: 1 file' '    - `modules/x/main.tf`' '  - `sub/`: 1 file' '    - `modules/x/sub/a.tf`' '  - outside the module root: 1 file' '    - `sub/b.tf`'); }
-check "budget: with a module root prefix the directories are under the module root, its own files first, a file outside it in its own group last" \
-  "$([ "$ST" = 0 ] && awk '/^### Checks that could not run$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" |
-     cmp -s - <(printf '%s\n' '' '- 3 changed files were over the review budget and were not reviewed:' '  - the module root: 1 file' '    - `modules/x/main.tf`' '  - `sub/`: 1 file' '    - `modules/x/sub/a.tf`' '  - outside the module root: 1 file' '    - `sub/b.tf`'); echo $?)"
-ladder "a known MEDIUM beside skipped files still blocks" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "" "$TMP/run-skipped.json"
-refused "a run file with an empty skipped list" "$G" "" "" "$(runf skipped-empty '.skipped_files = []')"
-refused "a run file with a skipped path that is not plain" "$G" "" "" "$(runf skipped-ctl '.skipped_files = ["a\nb.tf"]')"
-refused "a run file with a skipped path twice" "$G" "" "" "$(runf skipped-dup '.skipped_files = ["a.tf", "a.tf"]')"
-printf 'Caf\303\251 change.\n' > "$TMP/a-utf8.txt"; refused "a non-ASCII assessment" "$G" "" "" "" "$TMP/a-utf8.txt"
-printf '  \n' > "$TMP/a-blank.txt"; refused "a blank assessment" "$G" "" "" "" "$TMP/a-blank.txt"
-head -c 5000 /dev/zero | tr '\0' a > "$TMP/a-big.txt"; refused "an assessment over the cap" "$G" "" "" "" "$TMP/a-big.txt"
+if ordinary_cases; then
+  check "budget: with a module root prefix the directories are under the module root, its own files first, a file outside it in its own group last" \
+    "$([ "$ST" = 0 ] && awk '/^### Checks that could not run$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" |
+       cmp -s - <(printf '%s\n' '' '- 3 changed files were over the review budget and were not reviewed:' '  - the module root: 1 file' '    - `modules/x/main.tf`' '  - `sub/`: 1 file' '    - `modules/x/sub/a.tf`' '  - outside the module root: 1 file' '    - `sub/b.tf`'); echo $?)"
+  ladder "a known MEDIUM beside skipped files still blocks" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "" "$TMP/run-skipped.json"
+  refused "a run file with an empty skipped list" "$G" "" "" "$(runf skipped-empty '.skipped_files = []')"
+  refused "a run file with a skipped path that is not plain" "$G" "" "" "$(runf skipped-ctl '.skipped_files = ["a\nb.tf"]')"
+  refused "a run file with a skipped path twice" "$G" "" "" "$(runf skipped-dup '.skipped_files = ["a.tf", "a.tf"]')"
+fi
+printf 'Caf\303\251 change.\n' > "$TMP/a-utf8.txt"
+if ordinary_cases; then
+  refused "a non-ASCII assessment" "$G" "" "" "" "$TMP/a-utf8.txt"
+fi
+printf '  \n' > "$TMP/a-blank.txt"
+if ordinary_cases; then
+  refused "a blank assessment" "$G" "" "" "" "$TMP/a-blank.txt"
+  head -c 5000 /dev/zero | tr '\0' a > "$TMP/a-big.txt"; refused "an assessment over the cap" "$G" "" "" "" "$TMP/a-big.txt"
+fi
 assess() { printf "$2" > "$TMP/a-$1.txt"; echo "$TMP/a-$1.txt"; } # name, printf format
-refused "an assessment line that is a heading" "$G" "" "" "" "$(assess head 'Fine.\n### Findings\n')"
-refused "an assessment line that fakes the verdict line" "$G" "" "" "" "$(assess bold '**Good to merge.**\n')"
-refused "an assessment line of HTML" "$G" "" "" "" "$(assess html 'Fine.\n<details>\n')"
-refused "an assessment line that is a list item" "$G" "" "" "" "$(assess list 'Fine.\n- `structure.grouping` - `a.tf` - x\n')"
-refused "an assessment line that underlines a setext heading" "$G" "" "" "" "$(assess setext 'Good to merge\n===\n')"
-refused "an assessment line that is a quote" "$G" "" "" "" "$(assess quote 'Fine.\n> quoted\n')"
-refused "an assessment line that is a table row" "$G" "" "" "" "$(assess table 'Fine.\n| a | b |\n')"
-refused "an assessment of three paragraphs" "$G" "" "" "" "$(assess three 'One.\n\nTwo.\n\nThree.\n')"
-{ head -c 701 /dev/zero | tr '\0' a; echo; } > "$TMP/a-long.txt"; refused "an assessment over 700 characters" "$G" "" "" "" "$TMP/a-long.txt"
-{ head -c 400 /dev/zero | tr '\0' a; printf '\n\n'; head -c 301 /dev/zero | tr '\0' b; echo; } > "$TMP/a-long2.txt"; refused "an assessment of two paragraphs over 700 characters in all" "$G" "" "" "" "$TMP/a-long2.txt"
-{ head -c 400 /dev/zero | tr '\0' a; printf '\n\n'; head -c 300 /dev/zero | tr '\0' b; echo; } > "$TMP/a-edge.txt"; render "$G" "" "" "" "$TMP/a-edge.txt"
-check "assessment: 700 characters in two paragraphs are accepted" "$([ "$ST" = 0 ]; echo $?)"
-render "$G" "" "" "" "$(assess two 'First paragraph.\nSame paragraph.\n\nSecond paragraph.\n')"
-check "assessment: two paragraphs are accepted" "$([ "$ST" = 0 ]; echo $?)"
-ln -s "$G" "$TMP/link.json"; refused "a findings symbolic link" "$TMP/link.json"
+if ordinary_cases; then
+  refused "an assessment line that is a heading" "$G" "" "" "" "$(assess head 'Fine.\n### Findings\n')"
+  refused "an assessment line that fakes the verdict line" "$G" "" "" "" "$(assess bold '**Good to merge.**\n')"
+  refused "an assessment line of HTML" "$G" "" "" "" "$(assess html 'Fine.\n<details>\n')"
+  refused "an assessment line that is a list item" "$G" "" "" "" "$(assess list 'Fine.\n- `structure.grouping` - `a.tf` - x\n')"
+  refused "an assessment line that underlines a setext heading" "$G" "" "" "" "$(assess setext 'Good to merge\n===\n')"
+  refused "an assessment line that is a quote" "$G" "" "" "" "$(assess quote 'Fine.\n> quoted\n')"
+  refused "an assessment line that is a table row" "$G" "" "" "" "$(assess table 'Fine.\n| a | b |\n')"
+  refused "an assessment of three paragraphs" "$G" "" "" "" "$(assess three 'One.\n\nTwo.\n\nThree.\n')"
+  { head -c 701 /dev/zero | tr '\0' a; echo; } > "$TMP/a-long.txt"; refused "an assessment over 700 characters" "$G" "" "" "" "$TMP/a-long.txt"
+  { head -c 400 /dev/zero | tr '\0' a; printf '\n\n'; head -c 301 /dev/zero | tr '\0' b; echo; } > "$TMP/a-long2.txt"; refused "an assessment of two paragraphs over 700 characters in all" "$G" "" "" "" "$TMP/a-long2.txt"
+  { head -c 400 /dev/zero | tr '\0' a; printf '\n\n'; head -c 300 /dev/zero | tr '\0' b; echo; } > "$TMP/a-edge.txt"; render "$G" "" "" "" "$TMP/a-edge.txt"
+  check "assessment: 700 characters in two paragraphs are accepted" "$([ "$ST" = 0 ]; echo $?)"
+  render "$G" "" "" "" "$(assess two 'First paragraph.\nSame paragraph.\n\nSecond paragraph.\n')"
+  check "assessment: two paragraphs are accepted" "$([ "$ST" = 0 ]; echo $?)"
+fi
+ln -s "$G" "$TMP/link.json"
+if ordinary_cases; then
+  refused "a findings symbolic link" "$TMP/link.json"
+fi
 mkdir -p "$TMP/held"; touch "$TMP/held/result.json.tmp"
-MSG="$(bash "$RCU" --head "$HEAD" --findings "$G" --host "$HOST" --checks "$CHK" --run "$RUNF" --assessment "$ASSESS" --run-dir "$TMP/rundir" --out "$TMP/held" 2>&1)"
-check "refused: an output directory that holds a file already" "$([ $? = 2 ] && [ "$(ls -A "$TMP/held")" = result.json.tmp ]; echo $?)"
+if ordinary_cases; then
+  MSG="$(bash "$RCU" --head "$HEAD" --findings "$G" --host "$HOST" --checks "$CHK" --run "$RUNF" --assessment "$ASSESS" --run-dir "$TMP/rundir" --out "$TMP/held" 2>&1)"
+  check "refused: an output directory that holds a file already" "$([ $? = 2 ] && [ "$(ls -A "$TMP/held")" = result.json.tmp ]; echo $?)"
+fi
 mkdir -p "$TMP/rundir/out"
-MSG="$(bash "$RCU" --head "$HEAD" --findings "$G" --host "$HOST" --checks "$CHK" --run "$RUNF" --assessment "$ASSESS" --run-dir "$TMP/rundir" --out "$TMP/rundir/out" 2>&1)"
-check "refused: an output directory in the run directory" "$([ $? = 2 ] && [ -z "$(ls -A "$TMP/rundir/out")" ]; echo $?)"
-MSG="$(bash "$RCU" --head "$HEAD" --findings "$G" --host "$HOST" --checks "$CHK" --run "$RUNF" --assessment "$ASSESS" --run-dir "$TMP/rundir" --out "$TMP/missing" 2>&1)"
-check "refused: a missing output directory" "$([ $? = 2 ] && [ ! -e "$TMP/missing" ]; echo $?)"
-refused "an unknown argument" "$G" "" "" "" "" --extra
-MSG="$(bash "$RCU" --head abc --findings "$G" 2>&1)"; check "refused: a head that is not a SHA" "$([ $? = 2 ]; echo $?)"
+if ordinary_cases; then
+  MSG="$(bash "$RCU" --head "$HEAD" --findings "$G" --host "$HOST" --checks "$CHK" --run "$RUNF" --assessment "$ASSESS" --run-dir "$TMP/rundir" --out "$TMP/rundir/out" 2>&1)"
+  check "refused: an output directory in the run directory" "$([ $? = 2 ] && [ -z "$(ls -A "$TMP/rundir/out")" ]; echo $?)"
+  MSG="$(bash "$RCU" --head "$HEAD" --findings "$G" --host "$HOST" --checks "$CHK" --run "$RUNF" --assessment "$ASSESS" --run-dir "$TMP/rundir" --out "$TMP/missing" 2>&1)"
+  check "refused: a missing output directory" "$([ $? = 2 ] && [ ! -e "$TMP/missing" ]; echo $?)"
+  refused "an unknown argument" "$G" "" "" "" "" --extra
+  MSG="$(bash "$RCU" --head abc --findings "$G" 2>&1)"; check "refused: a head that is not a SHA" "$([ $? = 2 ]; echo $?)"
+fi
 
 RUN150C="$(runf manycov '.coverage = {class: "none", inert: false, unplanned: [range(150) | {dir: "examples/e\(.)", reason: "budget"}]}')"
-render "$G" "" "" "$RUN150C"
-[ "$ST" = 0 ] && grep -qxF -- '- 150 examples were not planned: budget.' "$O/comment.md" && [ "$(grep -c -e '^  - `examples/e[0-9]*`$' "$O/comment.md")" = 100 ] &&
-  grep -qxF -- '- 50 more examples that were not planned are not listed.' "$O/comment.md"
-check "coverage: more than 100 unplanned examples render the first 100 and a count of the rest" $?
+if ordinary_cases; then
+  render "$G" "" "" "$RUN150C"
+  [ "$ST" = 0 ] && grep -qxF -- '- 150 examples were not planned: budget.' "$O/comment.md" && [ "$(grep -c -e '^  - `examples/e[0-9]*`$' "$O/comment.md")" = 100 ] &&
+    grep -qxF -- '- 50 more examples that were not planned are not listed.' "$O/comment.md"
+  check "coverage: more than 100 unplanned examples render the first 100 and a count of the rest" $?
+fi
 
 # --- More than 100 verification gaps: all count for the verdict, section 5 lists the first 100
 # and one line with the count of the rest.
@@ -800,7 +907,9 @@ t_many_gaps() {
     grep -qxF -- '- Verification of `examples/e99`: `init` failed.' "$O/comment.md" && ! grep -qF 'examples/e100`' "$O/comment.md" &&
     grep -qxF -- '- 50 more example directories with a check that could not run are not listed.' "$O/comment.md"
 }
-t_many_gaps; check "more than 100 verification gaps render the first 100 and a count of the rest" "$?"
+if ordinary_cases; then
+  t_many_gaps; check "more than 100 verification gaps render the first 100 and a count of the rest" "$?"
+fi
 
 # --- What to do (comment-format.md, What to Do) and the Fix block of grouping rule 7.
 
@@ -868,18 +977,20 @@ To make this mergeable, resolve each checklist item below and push.
 EOF
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && cmp -s "$O/comment.md" "$TMP/pr88.md"
 }
-t_pr88; check "what to do: pull request 88, the whole body byte for byte" $?
+ordinary_case "what to do: pull request 88, the whole body byte for byte" t_pr88
 
 HI="$(f structure.docs-contradict-code HIGH a.tf 1 "S." "F." | list wt-hi)"
-render "$HI" "" "$(checks wt-fail fail)"
-todo_is "rule 2 and a failing check" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
-  '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.'
-render "$HI" "$(host wt-conflict '.signals.mergeability = "fail" | .unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')"
-todo_is "rule 2, a merge conflict and two open threads" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Resolve the merge conflict.' \
-  '- [ ] Resolve the 2 open review threads.' '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.'
-render "$NONE" "$(host wt-r3 '.signals.mergeability = "fail" | .signals.review_decision = "fail"')" "$(checks wt-r3 fail)"
-todo_is "rule 3 alone, every failing signal in order" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
-  '- [ ] Resolve the merge conflict.' '- [ ] Address the requested changes.'
+if ordinary_cases; then
+  render "$HI" "" "$(checks wt-fail fail)"
+  todo_is "rule 2 and a failing check" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
+    '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.'
+  render "$HI" "$(host wt-conflict '.signals.mergeability = "fail" | .unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')"
+  todo_is "rule 2, a merge conflict and two open threads" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Resolve the merge conflict.' \
+    '- [ ] Resolve the 2 open review threads.' '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.'
+  render "$NONE" "$(host wt-r3 '.signals.mergeability = "fail" | .signals.review_decision = "fail"')" "$(checks wt-r3 fail)"
+  todo_is "rule 3 alone, every failing signal in order" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
+    '- [ ] Resolve the merge conflict.' '- [ ] Address the requested changes.'
+fi
 t_r4() {
   { f review.check-not-run MEDIUM . null "Check B did not run." "no code change: none."
     f structure.grouping LOW a.tf 1 "S." "F. Generated content made stale: the terraform-docs region of README.md."
@@ -889,17 +1000,19 @@ t_r4() {
     "$(runf wt-r4 '.triage = true | .verify_gaps = [{dir: "examples/a", reason: "init failed"}]')"
   [ "$(rule)" = 4 ]
 }
-t_r4; check "what to do: rule 4 setup" $?
-# The review.* finding is no item of its own: the gaps line counts it, with the could_not_run
-# entry and the example that did not verify.
-todo_is "rule 4 with every unknown, triage and a check-not-run finding" '### What to do' '' "$LEAD_4" '' \
-  '- Optional: `structure.grouping` at `a.tf:1`.' "- $GEN" \
-  '- This was a triage run. The full review has not run.' '- Check results could not be read or are still running.' \
-  '- Review thread resolution could not be read.' '- The reviews could not be read.' '- Mergeability could not be read.' \
-  '- 3 checks could not run; see Checks that could not run.'
-render "$(f review.check-not-run LOW . null "Check B did not run." "no code change: none." | list wt-r4c)" "" "$(checks wt-r4c unknown)"
-todo_is "rule 4 with a LOW review finding, counted once and no Optional item" '### What to do' '' "$LEAD_4" '' \
-  '- Check results could not be read or are still running.' '- 1 check could not run; see Checks that could not run.'
+if ordinary_cases; then
+  t_r4; check "what to do: rule 4 setup" $?
+  # The review.* finding is no item of its own: the gaps line counts it, with the could_not_run
+  # entry and the example that did not verify.
+  todo_is "rule 4 with every unknown, triage and a check-not-run finding" '### What to do' '' "$LEAD_4" '' \
+    '- Optional: `structure.grouping` at `a.tf:1`.' "- $GEN" \
+    '- This was a triage run. The full review has not run.' '- Check results could not be read or are still running.' \
+    '- Review thread resolution could not be read.' '- The reviews could not be read.' '- Mergeability could not be read.' \
+    '- 3 checks could not run; see Checks that could not run.'
+  render "$(f review.check-not-run LOW . null "Check B did not run." "no code change: none." | list wt-r4c)" "" "$(checks wt-r4c unknown)"
+  todo_is "rule 4 with a LOW review finding, counted once and no Optional item" '### What to do' '' "$LEAD_4" '' \
+    '- Check results could not be read or are still running.' '- 1 check could not run; see Checks that could not run.'
+fi
 # Quiet items alone, Optional ones and the gaps line, give way to the action line; a cause
 # outside the cause table, here a review.* finding, has no action clause, so no line renders.
 t_quiet_other() {
@@ -907,7 +1020,7 @@ t_quiet_other() {
     "$(runf wt-r4q '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}')"
   [ "$(rule)" = 4 ] && [ -z "$(todo)" ] && ! grep -qF 'To get a conclusive review' "$O/comment.md" && grep -qxF '### Findings' "$O/comment.md"
 }
-t_quiet_other; check "what to do: rule 4 with Optional items and the gaps line alone renders none, and a cause outside the table no action line" $?
+ordinary_case "what to do: rule 4 with Optional items and the gaps line alone renders none, and a cause outside the table no action line" t_quiet_other
 t_quiet_action() {
   render "$(f structure.grouping LOW a.tf 1 "S." "F." | list wt-r4qa)" "" "" \
     "$(runf wt-r4qa '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}')"
@@ -915,79 +1028,89 @@ t_quiet_action() {
     sed -n 3,7p "$O/comment.md" | cmp -s - <(printf '%s\n' '**Not approved. A maintainer must check the points below before merge.**' '' 'To get a conclusive review: name an AWS profile.' '' \
       'A check this review needs could not run, as listed below. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).')
 }
-t_quiet_action; check "what to do: rule 4 with quiet items and table causes alone: the action line right under the verdict" $?
+ordinary_case "what to do: rule 4 with quiet items and table causes alone: the action line right under the verdict" t_quiet_action
 t_r4_threads() { render "$NONE" "$H2"; [ "$(rule)" = 4 ]; }
-t_r4_threads
-todo_is "rule 4, thread resolution unknown is not also counted as a gap" '### What to do' '' "$LEAD_4" '' \
-  '- Review thread resolution could not be read.'
-render "$({ f review.path-missing MEDIUM a.tf null "P." "no code change: none."; f structure.grouping MEDIUM b.tf 2 "S." "F."; } | list wt-rev6)"
-todo_is "a blocking review group is no item" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] `structure.grouping`: apply the Fix at `b.tf:2`.'
-# A review.* finding alone at a blocking severity leaves no item: the lead stands alone. The
-# ladder invariant does not hold here; comment-format.md, What to Do, names the exception.
-render "$(f review.untrusted-instruction HIGH . null "U." "no code change: none." | list wt-rev2)"
-todo_is "a HIGH review finding alone leaves the lead with no item" '### What to do' '' "$LEAD_BLOCK"
-render "$(f structure.grouping LOW a.tf 1 "S." "F. Generated content made stale: README.md." | list wt-r4b)" "" "" "$(runf wt-r4b '.triage = true')"
-todo_is "rule 4 with no checkbox above it leaves item e a bullet" '### What to do' '' "$LEAD_4" '' \
-  '- Optional: `structure.grouping` at `a.tf:1`.' "- $GEN" '- This was a triage run. The full review has not run.'
-render "$(f structure.grouping MEDIUM a.tf 1 "S." "F." | list wt-r5)" "$(host wt-r5 '.unresolved_threads = [{path: "z.tf", line: 2}]')"
-todo_is "rule 5 with one thread and a MEDIUM finding" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Resolve the open review thread.' \
-  '- [ ] `structure.grouping`: apply the Fix at `a.tf:1`.'
-render "$({ f structure.grouping LOW a.tf 1 "S." "F."; f structure.argument-order LOW b.tf null "T." "G."
-  f structure.argument-order LOW c.tf 3 "U." "H."; } | list wt-r7)"
-todo_is "rule 7, LOW only, a null line and one and two findings" '### What to do' '' "$LEAD_7" '' \
-  '- Optional: `structure.grouping` at `a.tf:1`.' '- Optional: `structure.argument-order` (2) at `b.tf`, `c.tf:3`.'
-render "$({ f structure.grouping LOW a.tf 4 "S." "F."; f structure.grouping LOW a.tf 4 "T." "G."; } | list wt-r7d)"
-todo_is "rule 7, two findings at one location name it once" '### What to do' '' "$LEAD_7" '' \
-  '- Optional: `structure.grouping` (2) at `a.tf:4`.'
+if ordinary_cases; then
+  t_r4_threads
+  todo_is "rule 4, thread resolution unknown is not also counted as a gap" '### What to do' '' "$LEAD_4" '' \
+    '- Review thread resolution could not be read.'
+  render "$({ f review.path-missing MEDIUM a.tf null "P." "no code change: none."; f structure.grouping MEDIUM b.tf 2 "S." "F."; } | list wt-rev6)"
+  todo_is "a blocking review group is no item" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] `structure.grouping`: apply the Fix at `b.tf:2`.'
+  # A review.* finding alone at a blocking severity leaves no item: the lead stands alone. The
+  # ladder invariant does not hold here; comment-format.md, What to Do, names the exception.
+  render "$(f review.untrusted-instruction HIGH . null "U." "no code change: none." | list wt-rev2)"
+  todo_is "a HIGH review finding alone leaves the lead with no item" '### What to do' '' "$LEAD_BLOCK"
+  render "$(f structure.grouping LOW a.tf 1 "S." "F. Generated content made stale: README.md." | list wt-r4b)" "" "" "$(runf wt-r4b '.triage = true')"
+  todo_is "rule 4 with no checkbox above it leaves item e a bullet" '### What to do' '' "$LEAD_4" '' \
+    '- Optional: `structure.grouping` at `a.tf:1`.' "- $GEN" '- This was a triage run. The full review has not run.'
+  render "$(f structure.grouping MEDIUM a.tf 1 "S." "F." | list wt-r5)" "$(host wt-r5 '.unresolved_threads = [{path: "z.tf", line: 2}]')"
+  todo_is "rule 5 with one thread and a MEDIUM finding" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] Resolve the open review thread.' \
+    '- [ ] `structure.grouping`: apply the Fix at `a.tf:1`.'
+  render "$({ f structure.grouping LOW a.tf 1 "S." "F."; f structure.argument-order LOW b.tf null "T." "G."
+    f structure.argument-order LOW c.tf 3 "U." "H."; } | list wt-r7)"
+  todo_is "rule 7, LOW only, a null line and one and two findings" '### What to do' '' "$LEAD_7" '' \
+    '- Optional: `structure.grouping` at `a.tf:1`.' '- Optional: `structure.argument-order` (2) at `b.tf`, `c.tf:3`.'
+  render "$({ f structure.grouping LOW a.tf 4 "S." "F."; f structure.grouping LOW a.tf 4 "T." "G."; } | list wt-r7d)"
+  todo_is "rule 7, two findings at one location name it once" '### What to do' '' "$LEAD_7" '' \
+    '- Optional: `structure.grouping` (2) at `a.tf:4`.'
+fi
 R0="$({ f compat.type-narrowed CRITICAL a.tf 1 "S." "F. Generated content made stale: the terraform-docs region of README.md."
   f compat.type-narrowed CRITICAL b.tf 2 "T." "G."; f compat.variable-removed HIGH c.tf null "U." "H."
   f structure.grouping LOW d.tf 4 "V." "I."; } | list wt-r0)"
-render "$R0"
-todo_is "rule 0, the groups as plain bullets and item e a bullet" '### What to do' '' "$LEAD_0" '' \
-  '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
-  '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- Optional: `structure.grouping` at `d.tf:4`.' "- $GEN"
-render "$R0" "" "$(checks wt-r0 fail)"
-todo_is "rule 0 with a failing check, which makes item e a checkbox" '### What to do' '' "$LEAD_0" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
-  '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
-  '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- Optional: `structure.grouping` at `d.tf:4`.' "- [ ] $GEN"
+if ordinary_cases; then
+  render "$R0"
+  todo_is "rule 0, the groups as plain bullets and item e a bullet" '### What to do' '' "$LEAD_0" '' \
+    '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
+    '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- Optional: `structure.grouping` at `d.tf:4`.' "- $GEN"
+  render "$R0" "" "$(checks wt-r0 fail)"
+  todo_is "rule 0 with a failing check, which makes item e a checkbox" '### What to do' '' "$LEAD_0" '' '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' \
+    '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
+    '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- Optional: `structure.grouping` at `d.tf:4`.' "- [ ] $GEN"
+fi
 R0M="$(jq '. + [{id: "F-900", rule_id: "structure.flag-polarity", severity: "MEDIUM", file: "e.tf", line: 5, summary: "W.", suggested_fix: "J.", source: "llm"}]' "$TMP/wt-r0.json" > "$TMP/wt-r0m.json"; echo "$TMP/wt-r0m.json")"
-render "$R0M"
-todo_is "rule 0, a MEDIUM non-compat group is a checkbox and makes item e one" '### What to do' '' "$LEAD_0" '' \
-  '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
-  '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- [ ] `structure.flag-polarity`: apply the Fix at `e.tf:5`.' \
-  '- Optional: `structure.grouping` at `d.tf:4`.' "- [ ] $GEN"
-render "$NONE"
-check "what to do: rule 8 renders no section" "$([ "$(rule)" = 8 ] && ! grep -q 'What to do' "$O/comment.md"; echo $?)"
-render "$(f review.tool-disputed LOW a.tf 1 "D." "F. Generated content made stale: README.md." | list wt-r8d)"
-check "what to do: rule 8 with a disputed note renders no section" "$([ "$(rule)" = 8 ] && ! grep -q 'What to do' "$O/comment.md"; echo $?)"
-render "$({ f structure.docs-contradict-code HIGH a.tf 1 "S." "F."; f structure.grouping MEDIUM b.tf 2 "T." "G."
-  f structure.grouping MEDIUM c.tf 3 "U." "H."; f structure.argument-order LOW d.tf 4 "V." "I."; } | list wt-mixed)"
-todo_is "mixed blocking and LOW groups under block" '### What to do' '' "$LEAD_BLOCK" '' \
-  '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.' '- [ ] `structure.grouping` (2): apply the Fix at `b.tf:2`, `c.tf:3`.' \
-  '- Optional: `structure.argument-order` at `d.tf:4`.'
+if ordinary_cases; then
+  render "$R0M"
+  todo_is "rule 0, a MEDIUM non-compat group is a checkbox and makes item e one" '### What to do' '' "$LEAD_0" '' \
+    '- `compat.type-narrowed` (2): the Fixes at `a.tf:1`, `b.tf:2` are one way to restore compatibility; see Findings.' \
+    '- `compat.variable-removed`: the Fix at `c.tf` is one way to restore compatibility; see Findings.' '- [ ] `structure.flag-polarity`: apply the Fix at `e.tf:5`.' \
+    '- Optional: `structure.grouping` at `d.tf:4`.' "- [ ] $GEN"
+  render "$NONE"
+  check "what to do: rule 8 renders no section" "$([ "$(rule)" = 8 ] && ! grep -q 'What to do' "$O/comment.md"; echo $?)"
+  render "$(f review.tool-disputed LOW a.tf 1 "D." "F. Generated content made stale: README.md." | list wt-r8d)"
+  check "what to do: rule 8 with a disputed note renders no section" "$([ "$(rule)" = 8 ] && ! grep -q 'What to do' "$O/comment.md"; echo $?)"
+  render "$({ f structure.docs-contradict-code HIGH a.tf 1 "S." "F."; f structure.grouping MEDIUM b.tf 2 "T." "G."
+    f structure.grouping MEDIUM c.tf 3 "U." "H."; f structure.argument-order LOW d.tf 4 "V." "I."; } | list wt-mixed)"
+  todo_is "mixed blocking and LOW groups under block" '### What to do' '' "$LEAD_BLOCK" '' \
+    '- [ ] `structure.docs-contradict-code`: apply the Fix at `a.tf:1`.' '- [ ] `structure.grouping` (2): apply the Fix at `b.tf:2`, `c.tf:3`.' \
+    '- Optional: `structure.argument-order` at `d.tf:4`.'
+fi
 # A group whose every finding is at the module root, `.`, has no place to apply a Fix at: it
 # takes the fixed todo-fix-root item. A group with a real location keeps its locations.
 t_root_one() {
   render "$({ f scope.boundary MEDIUM . null "S." "F."; f structure.grouping MEDIUM b.tf 2 "T." "G."; } | list wt-root1)"
 }
-t_root_one
-todo_is "a blocking finding at the module root takes the fixed item" '### What to do' '' "$LEAD_BLOCK" '' \
-  '- [ ] Resolve `scope.boundary`: see its Fix under Findings.' '- [ ] `structure.grouping`: apply the Fix at `b.tf:2`.'
-render "$({ f scope.boundary HIGH . null "S." "F."; f scope.boundary HIGH . null "T." "G."; } | list wt-root2)"
-todo_is "two blocking findings at the module root take the fixed item with the count" '### What to do' '' "$LEAD_BLOCK" '' \
-  '- [ ] Resolve `scope.boundary` (2): see its Fixes under Findings.'
-render "$(f scope.boundary MEDIUM . null "S." "F." | list wt-root3)" "$(host wt-root3 '.prefix = "modules/x"')"
-todo_is "a module root finding under a module root prefix takes the fixed item" '### What to do' '' "$LEAD_BLOCK" '' \
-  '- [ ] Resolve `scope.boundary`: see its Fix under Findings.'
+if ordinary_cases; then
+  t_root_one
+  todo_is "a blocking finding at the module root takes the fixed item" '### What to do' '' "$LEAD_BLOCK" '' \
+    '- [ ] Resolve `scope.boundary`: see its Fix under Findings.' '- [ ] `structure.grouping`: apply the Fix at `b.tf:2`.'
+  render "$({ f scope.boundary HIGH . null "S." "F."; f scope.boundary HIGH . null "T." "G."; } | list wt-root2)"
+  todo_is "two blocking findings at the module root take the fixed item with the count" '### What to do' '' "$LEAD_BLOCK" '' \
+    '- [ ] Resolve `scope.boundary` (2): see its Fixes under Findings.'
+  render "$(f scope.boundary MEDIUM . null "S." "F." | list wt-root3)" "$(host wt-root3 '.prefix = "modules/x"')"
+  todo_is "a module root finding under a module root prefix takes the fixed item" '### What to do' '' "$LEAD_BLOCK" '' \
+    '- [ ] Resolve `scope.boundary`: see its Fix under Findings.'
+fi
 t_root_rule0() {
   render "$({ f compat.type-narrowed CRITICAL a.tf 1 "S." "F."; f compat.claim-contradicts-analysis HIGH . null "T." "no code change: G."; } | list wt-root0)"
 }
-t_root_rule0
-todo_is "rule 0, a description finding at the module root takes the fixed item" '### What to do' '' "$LEAD_0" '' \
-  '- `compat.type-narrowed`: the Fix at `a.tf:1` is one way to restore compatibility; see Findings.' '- [ ] Resolve `compat.claim-contradicts-analysis`: see its Fix under Findings.'
-render "$({ f scope.boundary MEDIUM . null "S." "F."; f scope.boundary MEDIUM a.tf 1 "T." "G."; } | list wt-root4)"
-todo_is "a group with a real location keeps its locations" '### What to do' '' "$LEAD_BLOCK" '' \
-  '- [ ] `scope.boundary` (2): apply the Fix at `.`, `a.tf:1`.'
+if ordinary_cases; then
+  t_root_rule0
+  todo_is "rule 0, a description finding at the module root takes the fixed item" '### What to do' '' "$LEAD_0" '' \
+    '- `compat.type-narrowed`: the Fix at `a.tf:1` is one way to restore compatibility; see Findings.' '- [ ] Resolve `compat.claim-contradicts-analysis`: see its Fix under Findings.'
+  render "$({ f scope.boundary MEDIUM . null "S." "F."; f scope.boundary MEDIUM a.tf 1 "T." "G."; } | list wt-root4)"
+  todo_is "a group with a real location keeps its locations" '### What to do' '' "$LEAD_BLOCK" '' \
+    '- [ ] `scope.boundary` (2): apply the Fix at `.`, `a.tf:1`.'
+fi
 
 # Commit and repository targets: the host render takes a pull request only, so the rule that
 # they carry no What to do section is held in comment-format.md, under each target's heading.
@@ -995,7 +1118,7 @@ t_targets() {
   awk '/^## A Commit Target$/ { on = 1; next } on && /^## / { exit } on' "$CF" | grep -qF 'No What to do section renders, heading included: it is for a pull request only.' &&
     awk '/^## A Repository Target$/ { on = 1; next } on && /^## / { exit } on' "$CF" | grep -qF 'No What to do section renders either, as for a commit.'
 }
-t_targets; check "what to do: commit and repository targets render no section" $?
+ordinary_case "what to do: commit and repository targets render no section" t_targets
 
 # Locations: eight are listed in full, past eight the count of the rest.
 locs_case() { # count of findings -> renders one LOW group of that many locations
@@ -1003,9 +1126,11 @@ locs_case() { # count of findings -> renders one LOW group of that many location
   render "$TMP/wt-loc$1.json"
 }
 L8='`f1.tf:1`, `f2.tf:1`, `f3.tf:1`, `f4.tf:1`, `f5.tf:1`, `f6.tf:1`, `f7.tf:1`, `f8.tf:1`'
-locs_case 8; todo_is "eight locations, all listed" '### What to do' '' "$LEAD_7" '' "- Optional: \`structure.argument-order\` (8) at $L8."
-locs_case 9; todo_is "nine locations, the ninth counted" '### What to do' '' "$LEAD_7" '' "- Optional: \`structure.argument-order\` (9) at $L8, and 1 more."
-locs_case 10; todo_is "ten locations, two counted" '### What to do' '' "$LEAD_7" '' "- Optional: \`structure.argument-order\` (10) at $L8, and 2 more."
+if ordinary_cases; then
+  locs_case 8; todo_is "eight locations, all listed" '### What to do' '' "$LEAD_7" '' "- Optional: \`structure.argument-order\` (8) at $L8."
+  locs_case 9; todo_is "nine locations, the ninth counted" '### What to do' '' "$LEAD_7" '' "- Optional: \`structure.argument-order\` (9) at $L8, and 1 more."
+  locs_case 10; todo_is "ten locations, two counted" '### What to do' '' "$LEAD_7" '' "- Optional: \`structure.argument-order\` (10) at $L8, and 2 more."
+fi
 
 # Item e: which phrases add it.
 stale_case() { # name, expected 0 (item) or 1 (none), fixes...
@@ -1014,17 +1139,19 @@ stale_case() { # name, expected 0 (item) or 1 (none), fixes...
   render "$TMP/wt-stale.json"
   check "what to do: item e, $name" "$([ "$(rule)" = 7 ] && { todo | grep -qxF -- "- $GEN"; [ $? = "$want" ]; }; echo $?)"
 }
-stale_case "absent" 1 "Do it."
-stale_case "none at the end" 1 "Do it. Generated content made stale: none"
-stale_case "none." 1 "Do it. Generated content made stale: none."
-stale_case "none, no README" 1 "Do it. Generated content made stale: none, no README.md."
-stale_case "nonempty" 0 "Do it. Generated content made stale: nonempty."
-stale_case "None" 0 "Do it. Generated content made stale: None."
-stale_case "none of" 0 "Do it. Generated content made stale: none of the README.md regions."
-stale_case "two findings, one with a qualifying marker" 0 "Do it. Generated content made stale: none." "Do it. Generated content made stale: the terraform-docs region of README.md."
-stale_case "two findings, neither qualifying" 1 "Do it. Generated content made stale: none." "Do it."
-render "$(f structure.grouping MEDIUM a.tf 1 "S." "F. Generated content made stale: README.md." | list wt-ebox)"
-todo_is "item e as a checkbox under a blocking group" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] `structure.grouping`: apply the Fix at `a.tf:1`.' "- [ ] $GEN"
+if ordinary_cases; then
+  stale_case "absent" 1 "Do it."
+  stale_case "none at the end" 1 "Do it. Generated content made stale: none"
+  stale_case "none." 1 "Do it. Generated content made stale: none."
+  stale_case "none, no README" 1 "Do it. Generated content made stale: none, no README.md."
+  stale_case "nonempty" 0 "Do it. Generated content made stale: nonempty."
+  stale_case "None" 0 "Do it. Generated content made stale: None."
+  stale_case "none of" 0 "Do it. Generated content made stale: none of the README.md regions."
+  stale_case "two findings, one with a qualifying marker" 0 "Do it. Generated content made stale: none." "Do it. Generated content made stale: the terraform-docs region of README.md."
+  stale_case "two findings, neither qualifying" 1 "Do it. Generated content made stale: none." "Do it."
+  render "$(f structure.grouping MEDIUM a.tf 1 "S." "F. Generated content made stale: README.md." | list wt-ebox)"
+  todo_is "item e as a checkbox under a blocking group" '### What to do' '' "$LEAD_BLOCK" '' '- [ ] `structure.grouping`: apply the Fix at `a.tf:1`.' "- [ ] $GEN"
+fi
 
 # The Fix block: two entries keep their Fix lines nested, three move them under the group.
 t_fold2() {
@@ -1032,7 +1159,7 @@ t_fold2() {
   awk '/^### Findings$/ { on = 1; getline; next } on' "$O/comment.md" | cmp -s - <(printf '%s\n' '**MEDIUM**' '' \
     '- `structure.grouping` (2):' '  - `a.tf:1` - A.' '    - Fix: Fix A.' '  - `b.tf` - B.' '    - Fix: Fix B.')
 }
-t_fold2; check "fix block: a group of two entries keeps its Fix lines nested" $?
+ordinary_case "fix block: a group of two entries keeps its Fix lines nested" t_fold2
 t_fold3() {
   render "$({ f structure.argument-order MEDIUM z.tf 9 "Z." "Fix Z."
     f structure.grouping MEDIUM a.tf 1 "A." "Fix A."; f structure.grouping MEDIUM b.tf null "B." "Fix B."
@@ -1071,16 +1198,18 @@ To make this mergeable, resolve each checklist item below and push.
 EOF
   awk '/^### What to do$/ { on = 1 } on' "$O/comment.md" | cmp -s - "$TMP/wt-f3.md"
 }
-t_fold3; check "fix block: a group of three entries moves its Fix lines into one block, byte for byte" $?
+ordinary_case "fix block: a group of three entries moves its Fix lines into one block, byte for byte" t_fold3
 unfolded() { # name, the third finding's file, summary, fix
   render "$({ f structure.grouping LOW a.tf 1 "A." "Fix A."; f structure.grouping LOW b.tf 2 "B." "Fix B."
     f structure.grouping LOW "$2" 3 "$3" "$4"; } | list wt-unf)"
   check "fix block: $1 renders unfolded" "$([ "$ST" = 0 ] && ! grep -q 'Fix for each location' "$O/comment.md" \
     && [ "$(grep -c '^    - Fix: ' "$O/comment.md")" = 3 ]; echo $?)"
 }
-unfolded "a fix holding </details>" c.tf "C." 'Close the </details> tag.'
-unfolded "a summary holding <DETAILS" c.tf 'An open <DETAILS block.' "Fix C."
-unfolded "a location holding </details" 'x/</details>.tf' "C." "Fix C."
+if ordinary_cases; then
+  unfolded "a fix holding </details>" c.tf "C." 'Close the </details> tag.'
+  unfolded "a summary holding <DETAILS" c.tf 'An open <DETAILS block.' "Fix C."
+  unfolded "a location holding </details" 'x/</details>.tf' "C." "Fix C."
+fi
 t_newline() { # a newline cannot pass the input grammar, so the grouping is checked directly
   jq -e -n -L "$REF" --arg s "$(printf 'Two\nlines.')" 'include "render-comment";
     [{id: "F-001", rule_id: "structure.grouping", severity: "LOW", file: "a.tf", line: 1, summary: "A.", suggested_fix: "F1."},
@@ -1088,7 +1217,7 @@ t_newline() { # a newline cannot pass the input grammar, so the grouping is chec
      {id: "F-003", rule_id: "structure.grouping", severity: "LOW", file: "c.tf", line: 1, summary: $s, suggested_fix: "F3."}]
     | findings_md(7; 10; "") | (contains("Fix for each location") | not) and contains("    - Fix: F3.")' > /dev/null
 }
-t_newline; check "fix block: a newline in a summary renders unfolded" $?
+ordinary_case "fix block: a newline in a summary renders unfolded" t_newline
 
 # The leak scan and the at-mention step reach the new section.
 t_leak_todo() {
@@ -1101,14 +1230,14 @@ t_leak_todo() {
             checks: {accepted: true, signal: "pass", own_check: null, own_check_dropped: 0, own_jobs_dropped: 0, own_jobs_unreadable: false}})
     | .parts[-1] | .src == "the host records" and (.text | contains("### What to do\n\n" + texts["todo-lead-block"]))' > /dev/null
 }
-t_leak_todo; check "what to do: the leak scan covers the section" $?
+ordinary_case "what to do: the leak scan covers the section" t_leak_todo
 t_mention_todo() {
   render "$({ f structure.grouping MEDIUM a/@team.tf 1 "A." "Ask @alice."; f structure.grouping MEDIUM b.tf 2 "B." "Fix B."
     f structure.grouping MEDIUM c.tf 3 "C." "Fix C."; } | list wt-at)"
   [ "$ST" = 0 ] && todo | grep -qxF -- '- [ ] `structure.grouping` (3): apply the Fix at `a/@team.tf:1`, `b.tf:2`, `c.tf:3`.' &&
     grep -qxF -- '- `a/@team.tf:1` - Fix: Ask `@alice`.' "$O/comment.md"
 }
-t_mention_todo; check "what to do: at-mentions in the section and the Fix block" $?
+ordinary_case "what to do: at-mentions in the section and the Fix block" t_mention_todo
 
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
 
@@ -1240,18 +1369,22 @@ brun() { # name, triggers json, claims json [, capped] -> run file
 }
 LOWF="$(f structure.argument-order LOW main.tf 43 "S." "F." | list lowf)" # its own file: one() reuses a name
 BOK="$(brun ok "[$(bt T-001 wrapper-change verified), $(bt T-002 unknown-propagation-candidate covered), $(bt T-003 literal-argument-change inert)]" '[{claim_id: "C-1", state: "verified"}]')"
-ladder "behaviour verified, covered and inert with a LOW finding" "approve with nits COMMENT" 7 "$LOWF" "" "" "$BOK"
-! grep -q 'Behaviour evidence' "$O/comment.md"; check "behaviour: every trigger and claim passed renders no evidence line" $?
+if ordinary_cases; then
+  ladder "behaviour verified, covered and inert with a LOW finding" "approve with nits COMMENT" 7 "$LOWF" "" "" "$BOK"
+  ! grep -q 'Behaviour evidence' "$O/comment.md"; check "behaviour: every trigger and claim passed renders no evidence line" $?
+fi
 BUV="$(brun uv "[$(bt T-001 wrapper-change unverifiable), $(bt T-002 unknown-propagation-candidate unverifiable)]" '[{claim_id: "C-1", state: "unverifiable"}]')"
-render "$LOWF" "" "" "$BUV"
-grep -qxF 'Behaviour evidence: 2 changes classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 2 not verified; 1 claim: 0 verified, 0 refuted, 1 not verified.' "$O/comment.md"
-check "behaviour: the evidence line follows the rationale" $?
-awk 'p == "A check this review needs could not run, as listed below. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4)." && /^$/ { getline; print; exit } { p = $0 }' "$O/comment.md" | grep -q '^Behaviour evidence: '
-check "behaviour: the evidence line is the paragraph after the rationale" $?
-render "$LOWF" "" "" "$(brun one-uv "[$(bt T-001 wrapper-change verified)]" '[{claim_id: "C-1", state: "verified"}, {claim_id: "C-2", state: "unverifiable"}]')"
+if ordinary_cases; then
+  render "$LOWF" "" "" "$BUV"
+  grep -qxF 'Behaviour evidence: 2 changes classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 2 not verified; 1 claim: 0 verified, 0 refuted, 1 not verified.' "$O/comment.md"
+  check "behaviour: the evidence line follows the rationale" $?
+  awk 'p == "A check this review needs could not run, as listed below. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4)." && /^$/ { getline; print; exit } { p = $0 }' "$O/comment.md" | grep -q '^Behaviour evidence: '
+  check "behaviour: the evidence line is the paragraph after the rationale" $?
+  render "$LOWF" "" "" "$(brun one-uv "[$(bt T-001 wrapper-change verified)]" '[{claim_id: "C-1", state: "verified"}, {claim_id: "C-2", state: "unverifiable"}]')"
+fi
 t_one_change() { render "$LOWF" "" "" "$(brun one-uv "[$(bt T-001 wrapper-change verified)]" '[{claim_id: "C-1", state: "verified"}, {claim_id: "C-2", state: "unverifiable"}]')"
   grep -qxF 'Behaviour evidence: 1 change classified: 1 verified, 0 covered by a plan, 0 inert, 0 refuted, 0 not verified; 2 claims: 1 verified, 0 refuted, 1 not verified.' "$O/comment.md"; }
-t_one_change; check "behaviour: one unverified claim beside passing triggers keeps the evidence line, 1 change in the one form" $?
+ordinary_case "behaviour: one unverified claim beside passing triggers keeps the evidence line, 1 change in the one form" t_one_change
 # The classifier cap: one cause, so one gap and one clause of the evidence line, however many changes.
 t_capped() {
   render "$NONE" "$(host capped-tu '.signals.threads = "unknown"')" "" "$(brun capped "[$(bt T-001 wrapper-change covered)]" '[]' 10019)"
@@ -1260,19 +1393,21 @@ t_capped() {
     grep -qxF -- '- 10019 more behaviour changes over the classifier cap: not verified.' "$O/comment.md" &&
     grep -qxF -- '- 1 check could not run; see Checks that could not run.' "$O/comment.md"
 }
-t_capped; check "behaviour: the changes over the classifier cap reported once and counted as one gap" $?
+ordinary_case "behaviour: the changes over the classifier cap reported once and counted as one gap" t_capped
 # The cap alone holds rule 4, and every trigger capped reads with no "more" and the one forms.
 t_capped_alone() { render "$NONE" "" "" "$(brun cap-alone "[$(bt T-001 wrapper-change covered)]" '[]' 3)"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ]; }
-t_capped_alone; check "behaviour: the classifier cap alone keeps the review inconclusive (rule 4)" $?
+ordinary_case "behaviour: the classifier cap alone keeps the review inconclusive (rule 4)" t_capped_alone
 mutate "the classifier cap not counted" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ 0 end;/' t_capped_alone
 mutate "the classifier cap counted per change" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ .capped end;/' t_capped
 mutate "the classifier cap counted among the changes not verified" 's/unverifiable: n\(\$b\.triggers; "unverifiable"\),/unverifiable: (n(\$b.triggers; "unverifiable") + \$b.capped),/' t_capped
-render "$NONE" "" "" "$(brun cap-one '[]' '[]' 1)"
-check "behaviour: one change over the cap and nothing classified, in the one forms" \
-  "$([ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF 'Behaviour evidence: 0 changes classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 0 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified. 1 change is over the classifier cap and was not classified, one unknown listed below.' "$O/comment.md" &&
-     grep -qxF -- '- 1 more behaviour change over the classifier cap: not verified.' "$O/comment.md"; echo $?)"
-ladder "an inert change" "approve APPROVE" 8 "$NONE" "" "" "$(brun inert '[]' '[]')"
-! grep -q 'Behaviour evidence' "$O/comment.md"; check "behaviour: nothing classified renders no evidence line" $?
+if ordinary_cases; then
+  render "$NONE" "" "" "$(brun cap-one '[]' '[]' 1)"
+  check "behaviour: one change over the cap and nothing classified, in the one forms" \
+    "$([ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF 'Behaviour evidence: 0 changes classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 0 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified. 1 change is over the classifier cap and was not classified, one unknown listed below.' "$O/comment.md" &&
+       grep -qxF -- '- 1 more behaviour change over the classifier cap: not verified.' "$O/comment.md"; echo $?)"
+  ladder "an inert change" "approve APPROVE" 8 "$NONE" "" "" "$(brun inert '[]' '[]')"
+  ! grep -q 'Behaviour evidence' "$O/comment.md"; check "behaviour: nothing classified renders no evidence line" $?
+fi
 # Triggers that all ended inert (a derived wrapper's among them) make the change inert for plan
 # coverage (verdict.md, rule 4); any trigger or claim that is not, a cap, or a step that did not run
 # keeps the coverage unknown. The one example here was not planned.
@@ -1288,7 +1423,7 @@ t_ti_ok() {
     awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" |
     cmp -s - <(printf '%s\n' '' "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["unplanned-triggers-inert"]')" "$CI_LINE" '  - `examples/complete`')
 }
-t_ti_ok; check "inert triggers: every trigger inert leaves the unplanned example information, approve at rule 8" $?
+ordinary_case "inert triggers: every trigger inert leaves the unplanned example information, approve at rule 8" t_ti_ok
 t_ti_stays() { # name, triggers, claims, capped, expected rule
   render "$NONE" "" "" "$(ci_run "$1" "$2" "$3" "$4")"
   [ "$ST" = 0 ] && [ "$(rule)" = "$5" ] && grep -qxF -- "$CI_LINE" "$O/comment.md" && ! grep -qF 'Every behaviour change is inert' "$O/comment.md"
@@ -1348,39 +1483,41 @@ t_ti_noexdir() { # no example directory: no line saying the examples below leave
   [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && ! grep -qF 'Every behaviour change is inert' "$O/comment.md" &&
     ! grep -qF 'no example directory' "$O/comment.md" && ! grep -qF 'Checks that could not run' "$O/comment.md"
 }
-t_ti_mixed; check "inert triggers: one verified trigger beside an inert one keeps the coverage unknown" $?
-t_ti_unver; check "inert triggers: one unverifiable trigger keeps the coverage unknown" $?
-t_ti_capped; check "inert triggers: a trigger over the cap keeps the coverage unknown" $?
-t_ti_claim; check "inert triggers: an unverifiable claim keeps the coverage unknown" $?
-t_ti_none; check "inert triggers: no trigger keeps the coverage unknown" $?
-t_ti_notrun; check "inert triggers: a behaviour step that did not run keeps the coverage unknown" $?
-t_ti_nobeh; check "inert triggers: no behaviour object keeps the coverage unknown" $?
-t_ti_refuted; check "inert triggers: a refuted trigger still blocks at rule 2" $?
-t_ti_gap; check "inert triggers: another unknown (a patch unavailable) keeps the coverage required, no inert line" $?
-t_ti_vgap; check "inert triggers: a verification gap keeps the coverage required, no inert line" $?
-t_ti_signal; check "inert triggers: an unknown host signal keeps the coverage required, no inert line" $?
-t_ti_precedence; check "inert triggers: a classifier-inert change keeps its own line" $?
-t_ti_noexdir; check "inert triggers: no example directory renders no inert line" $?
-t_ti_compact; check "inert triggers: COMPACT names the example, its reason and the inert reading, byte for byte" $?
-t_ti_covered; check "inert triggers: a covered safety-gate skip beside inert triggers reaches rule 8 with no covered line" $?
-ladder "an unverified trigger with a LOW finding" "not approved COMMENT" 4 "$LOWF" "" "" "$BUV"
-grep -qxF 'A check this review needs could not run, as listed below. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).' "$O/comment.md"
-check "behaviour: rule 4 names the listed checks" $?
-render "$LOWF" "" "$(checks bcount unknown)" "$BUV"
-grep -qxF -- '- 3 checks could not run; see Checks that could not run.' "$O/comment.md"; check "behaviour: What to do counts each unverified trigger and claim" $?
-ladder "an unverified claim alone" "not approved COMMENT" 4 "$NONE" "" "" "$(brun uc "[$(bt T-001 wrapper-change verified)]" '[{claim_id: "C-2", state: "unverifiable"}]')"
-grep -qxF -- '- Claim C-2 from the description: not verified.' "$O/comment.md"; check "behaviour: the unverified claim is listed" $?
-ladder "triggers over the cap" "not approved COMMENT" 4 "$NONE" "" "" "$(brun cap '[]' '[]' 2)"
-grep -qxF -- '- 2 more behaviour changes over the classifier cap: not verified.' "$O/comment.md"; check "behaviour: the capped line" $?
-ladder "the behaviour step not run" "not approved COMMENT" 4 "$NONE" "" "" \
-  "$(runf bnr '.behaviour = {status: "not-run", reason: "mtf-facts not installed", triggers: [], claims: [], capped: 0}')"
-grep -qxF -- '- Behaviour check: mtf-facts not installed, so no change was classified or verified.' "$O/comment.md"; check "behaviour: the not-run line" $?
-ladder "a review.verification-incomplete finding" "not approved COMMENT" 4 "$(one review.verification-incomplete MEDIUM . null "S." "no code change: none.")"
-grep -qxF 'The behaviour evidence handed to the review was incomplete, so a behaviour change may be unchecked. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).' "$O/comment.md"
-check "behaviour: the verification-incomplete rationale" $?
-ladder "a refuted claim" "block REQUEST_CHANGES" 2 "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$(brun ref "[$(bt T-001 wrapper-change refuted)]" '[{claim_id: "C-1", state: "refuted"}]')"
-ladder "a fix that does not take effect" "block REQUEST_CHANGES" 2 "$(one claim.fix-not-effective HIGH main.tf 2 "S." "F.")" "" "" "$(brun fne "[$(bt T-001 wrapper-change refuted), $(bt T-002 unknown-propagation-candidate unverifiable)]" '[{claim_id: "C-2", state: "refuted"}]')"
-ladder "a CRITICAL behaviour break alone" "hold for the next major COMMENT" 0 "$(one compat.expression-behaviour-changed CRITICAL main.tf 2 "S." "F.")"
+if ordinary_cases; then
+  t_ti_mixed; check "inert triggers: one verified trigger beside an inert one keeps the coverage unknown" $?
+  t_ti_unver; check "inert triggers: one unverifiable trigger keeps the coverage unknown" $?
+  t_ti_capped; check "inert triggers: a trigger over the cap keeps the coverage unknown" $?
+  t_ti_claim; check "inert triggers: an unverifiable claim keeps the coverage unknown" $?
+  t_ti_none; check "inert triggers: no trigger keeps the coverage unknown" $?
+  t_ti_notrun; check "inert triggers: a behaviour step that did not run keeps the coverage unknown" $?
+  t_ti_nobeh; check "inert triggers: no behaviour object keeps the coverage unknown" $?
+  t_ti_refuted; check "inert triggers: a refuted trigger still blocks at rule 2" $?
+  t_ti_gap; check "inert triggers: another unknown (a patch unavailable) keeps the coverage required, no inert line" $?
+  t_ti_vgap; check "inert triggers: a verification gap keeps the coverage required, no inert line" $?
+  t_ti_signal; check "inert triggers: an unknown host signal keeps the coverage required, no inert line" $?
+  t_ti_precedence; check "inert triggers: a classifier-inert change keeps its own line" $?
+  t_ti_noexdir; check "inert triggers: no example directory renders no inert line" $?
+  t_ti_compact; check "inert triggers: COMPACT names the example, its reason and the inert reading, byte for byte" $?
+  t_ti_covered; check "inert triggers: a covered safety-gate skip beside inert triggers reaches rule 8 with no covered line" $?
+  ladder "an unverified trigger with a LOW finding" "not approved COMMENT" 4 "$LOWF" "" "" "$BUV"
+  grep -qxF 'A check this review needs could not run, as listed below. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).' "$O/comment.md"
+  check "behaviour: rule 4 names the listed checks" $?
+  render "$LOWF" "" "$(checks bcount unknown)" "$BUV"
+  grep -qxF -- '- 3 checks could not run; see Checks that could not run.' "$O/comment.md"; check "behaviour: What to do counts each unverified trigger and claim" $?
+  ladder "an unverified claim alone" "not approved COMMENT" 4 "$NONE" "" "" "$(brun uc "[$(bt T-001 wrapper-change verified)]" '[{claim_id: "C-2", state: "unverifiable"}]')"
+  grep -qxF -- '- Claim C-2 from the description: not verified.' "$O/comment.md"; check "behaviour: the unverified claim is listed" $?
+  ladder "triggers over the cap" "not approved COMMENT" 4 "$NONE" "" "" "$(brun cap '[]' '[]' 2)"
+  grep -qxF -- '- 2 more behaviour changes over the classifier cap: not verified.' "$O/comment.md"; check "behaviour: the capped line" $?
+  ladder "the behaviour step not run" "not approved COMMENT" 4 "$NONE" "" "" \
+    "$(runf bnr '.behaviour = {status: "not-run", reason: "mtf-facts not installed", triggers: [], claims: [], capped: 0}')"
+  grep -qxF -- '- Behaviour check: mtf-facts not installed, so no change was classified or verified.' "$O/comment.md"; check "behaviour: the not-run line" $?
+  ladder "a review.verification-incomplete finding" "not approved COMMENT" 4 "$(one review.verification-incomplete MEDIUM . null "S." "no code change: none.")"
+  grep -qxF 'The behaviour evidence handed to the review was incomplete, so a behaviour change may be unchecked. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).' "$O/comment.md"
+  check "behaviour: the verification-incomplete rationale" $?
+  ladder "a refuted claim" "block REQUEST_CHANGES" 2 "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$(brun ref "[$(bt T-001 wrapper-change refuted)]" '[{claim_id: "C-1", state: "refuted"}]')"
+  ladder "a fix that does not take effect" "block REQUEST_CHANGES" 2 "$(one claim.fix-not-effective HIGH main.tf 2 "S." "F.")" "" "" "$(brun fne "[$(bt T-001 wrapper-change refuted), $(bt T-002 unknown-propagation-candidate unverifiable)]" '[{claim_id: "C-2", state: "refuted"}]')"
+  ladder "a CRITICAL behaviour break alone" "hold for the next major COMMENT" 0 "$(one compat.expression-behaviour-changed CRITICAL main.tf 2 "S." "F.")"
+fi
 # Section 5 byte for byte, with a module root prefix on the trigger paths.
 t_bgold() {
   render "$NONE" "$(host bpre '.prefix = "mod"')" "" "$BUV"
@@ -1394,7 +1531,7 @@ EOF
   awk '/^### Checks that could not run$/ { on = 1 } on && /^### / && !/could not run/ { exit } on' "$O/comment.md" \
     | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | cmp -s "$TMP/want-b5" -
 }
-t_bgold; check "behaviour: section 5 byte for byte, paths repository-relative" $?
+ordinary_case "behaviour: section 5 byte for byte, paths repository-relative" t_bgold
 # More than five unverified triggers: one line counting them per category, most first, no locations.
 t_bgroups() {
   render "$NONE" "" "" "$(brun grp "[$(bt T-001 lifecycle-change unverifiable), $(bt T-002 wrapper-change unverifiable), \
@@ -1404,7 +1541,7 @@ $(bt T-005 lifecycle-change unverifiable), $(bt T-006 literal-argument-change un
     && grep -qxF -- '- 3 more behaviour changes over the classifier cap: not verified.' "$O/comment.md" \
     && ! grep -q '^- Behaviour change at ' "$O/comment.md"
 }
-t_bgroups; check "behaviour: over five unverified triggers render one line per category count" $?
+ordinary_case "behaviour: over five unverified triggers render one line per category count" t_bgroups
 # A file outside HCL that no level verifies is left to the repository's tests: no section 5 row,
 # no rule 4 gap, one note line after the evidence paragraph.
 RUN1='.check_runs = [{app_slug: "ci", check_suite_id: 2, conclusion: "success", id: 1, status: "completed"}]'
@@ -1413,14 +1550,14 @@ t_cigated() {
   grep -qxF "Changes outside Terraform the Checks signal gates, with no test run of them read: 2." "$O/comment.md" \
     && ! grep -q '^- Behaviour change at ' "$O/comment.md" && ! grep -q 'ladder rule 4' "$O/comment.md"
 }
-t_cigated; check "behaviour: non-hcl-dependency triggers are left to the repository's tests" $?
+ordinary_case "behaviour: non-hcl-dependency triggers are left to the repository's tests" t_cigated
 # With no check run and no status on the head there is no test evidence: the trigger stays a gap.
 t_cinone() {
   render "$NONE" "" "$(checks cin pass)" "$(brun cin "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
   grep -q '^- Behaviour change at ' "$O/comment.md" && grep -q 'ladder rule 4' "$O/comment.md" \
     && ! grep -q "the Checks signal gates" "$O/comment.md"
 }
-t_cinone; check "behaviour: with no check on the head, non-hcl-dependency triggers stay gaps" $?
+ordinary_case "behaviour: with no check on the head, non-hcl-dependency triggers stay gaps" t_cinone
 # The test pass (test-pass.md): its result marks the Python non-hcl-dependency triggers of the tested
 # directory; a trigger elsewhere keeps its state.
 pyt() { jq -nc --arg i "$1" --arg f "$2" '{id: $i, file: $f, line: 1, category: "non-hcl-dependency", state: "unverifiable"}'; }
@@ -1434,38 +1571,42 @@ t_tests_pass() {
   grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; changes outside Terraform they cover: 2.' "$O/comment.md" \
     && grep -qF 'other/x.py' "$O/comment.md" && ! grep -qF 'functions/app.py' "$O/comment.md" && [ "$(rule)" = 4 ]
 }
-t_tests_pass; check "tests: passed marks the tested directory's triggers, no gap; another directory stays a gap" $?
-grep -qF ', 2 tested by the unit tests, 0 reported in a finding, ' "$O/comment.md"
-check "tests: the evidence line counts the tested triggers" $?
+if ordinary_cases; then
+  t_tests_pass; check "tests: passed marks the tested directory's triggers, no gap; another directory stays a gap" $?
+  grep -qF ', 2 tested by the unit tests, 0 reported in a finding, ' "$O/comment.md"
+  check "tests: the evidence line counts the tested triggers" $?
+fi
 t_tests_all() {
   render "$NONE" "" "$(checks ta pass)" "$(runf t-all '.behaviour = {status: "ran", reason: null, claims: [], capped: 0,
     triggers: ['"$(pyt T-001 app.py)"']} | .tests = {dir: ".", result: "passed 3"}')"
   [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; changes outside Terraform they cover: 1.' "$O/comment.md"
 }
-t_tests_all; check "tests: passed at the module root with no other gap is approve with nits, the cap of a change outside Terraform" $?
+ordinary_case "tests: passed at the module root with no other gap is approve with nits, the cap of a change outside Terraform" t_tests_all
 t_tests_fail() {
   render "$NONE" "" "$(checks tf pass)" "$(trun fail '{dir: "functions", result: "failed 2"}')"
   [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] \
     && grep -qxF 'Unit tests of `functions` in the isolated runner: failed 2; changes outside Terraform they refute: 2.' "$O/comment.md" \
     && grep -qF -- '- [ ] Behaviour change at `functions/app.py:1` (non-hcl-dependency): the evidence refutes it.' "$O/comment.md"
 }
-t_tests_fail; check "tests: failed refutes the tested directory's triggers, a block at rule 2" $?
+ordinary_case "tests: failed refutes the tested directory's triggers, a block at rule 2" t_tests_fail
 t_tests_error() {
   render "$NONE" "" "$(checks te pass)" "$(trun err '{dir: "functions", result: "error install"}')"
   cp "$O/comment.md" "$TMP/te.md"
   render "$NONE" "" "$(checks te pass)" "$(trun none null)"
   [ "$(rule)" = 4 ] && cmp -s "$TMP/te.md" "$O/comment.md" && ! grep -q 'Unit tests of' "$O/comment.md"
 }
-t_tests_error; check "tests: an error result renders as no test pass at all" $?
+ordinary_case "tests: an error result renders as no test pass at all" t_tests_error
 t_tests_ci() {
   render "$NONE" "" "$(checks tc pass "$RUN1")" "$(trun ci '{dir: "functions", result: "passed 4"}')"
   grep -qxF "Changes outside Terraform the Checks signal gates, with no test run of them read: 1." "$O/comment.md" \
     && grep -qF 'they cover: 2.' "$O/comment.md"
 }
-t_tests_ci; check "tests: beside a check run, the untested trigger is left to the Checks signal" $?
-refused "a tests result outside the grammar" "$NONE" "" "" "$(trun bad '{dir: "functions", result: "passed: all"}')"
-refused "a tests key with another field" "$NONE" "" "" "$(trun badk '{dir: "functions", result: "passed 1", log: "x"}')"
-refused "a tests directory that is not a plain path" "$NONE" "" "" "$(trun badd '{dir: "a b\nc", result: "passed 1"}')"
+if ordinary_cases; then
+  t_tests_ci; check "tests: beside a check run, the untested trigger is left to the Checks signal" $?
+  refused "a tests result outside the grammar" "$NONE" "" "" "$(trun bad '{dir: "functions", result: "passed: all"}')"
+  refused "a tests key with another field" "$NONE" "" "" "$(trun badk '{dir: "functions", result: "passed 1", log: "x"}')"
+  refused "a tests directory that is not a plain path" "$NONE" "" "" "$(trun badd '{dir: "a b\nc", result: "passed 1"}')"
+fi
 # Changes outside Terraform (verdict.md): a change with any behaviour trigger outside HCL is capped
 # at approve with nits, every example planned or not; an example not planned leaves rule 4
 # only when the module profile proves it runs none of the changed files, whatever its reason, and
@@ -1486,57 +1627,59 @@ t_nh_reach() {
     && grep -qxF '### Examples not planned' "$O/comment.md" && ! grep -q '^### What to do' "$O/comment.md" \
     && grep -qxF -- '- By the module profile, 2 examples above run no changed file outside Terraform, so they leave nothing unknown.' "$O/comment.md"
 }
-t_nh_reach; check "outside Terraform: the profile clears every example not planned, approve with nits" $?
+ordinary_case "outside Terraform: the profile clears every example not planned, approve with nits" t_nh_reach
 t_nh_partial() {
   render "$NONE" "" "$NHC" "$(nhrun partial '["examples/container-image"]')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF '### Checks that could not run' "$O/comment.md" \
     && grep -qxF -- '- By the module profile, 1 example above runs no changed file outside Terraform, so it leaves nothing unknown.' "$O/comment.md"
 }
-t_nh_partial; check "outside Terraform: an example the profile does not prove stays an unknown beside a cleared one" $?
+ordinary_case "outside Terraform: an example the profile does not prove stays an unknown beside a cleared one" t_nh_partial
 t_nh_reason() {
   render "$NONE" "" "$NHC" "$(nhrun reason '["examples/build-package", "examples/container-image"]' \
     '.coverage.unplanned = [{dir: "examples/container-image", reason: "plan gate G1"}, {dir: "examples/build-package", reason: "code-error, merge base not planned"}]')"
   [ "$(rule)" = 7 ]
 }
-t_nh_reason; check "outside Terraform: an example the profile proves is cleared whatever its reason" $?
+ordinary_case "outside Terraform: an example the profile proves is cleared whatever its reason" t_nh_reason
 t_nh_all() {
   render "$NONE" "" "$NHC" "$(nhrun all '[]' '.coverage = {class: "complete", inert: false, unplanned: []} | del(.nonhcl)')"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$NHR7" "$O/comment.md"
 }
-t_nh_all; check "outside Terraform: every example planned is still approve with nits, never approve" $?
+ordinary_case "outside Terraform: every example planned is still approve with nits, never approve" t_nh_all
 t_nh_low() {
   render "$LOWF" "" "$NHC" "$(nhrun low '["examples/build-package", "examples/container-image"]')"
   [ "$(rule)" = 7 ] && grep -qxF "$(jq -nr -L "$REF" 'include "render-comment"; texts["rationale-7"]')" "$O/comment.md"
 }
-t_nh_low; check "outside Terraform: beside a LOW finding the rationale is the LOW one" $?
+ordinary_case "outside Terraform: beside a LOW finding the rationale is the LOW one" t_nh_low
 nh_rule4() { # name, unreached [, jq update [, checks]] -> holds when the render stays at rule 4 and clears nothing
   render "$NONE" "" "${4:-$NHC}" "$(nhrun "$1" "$2" "${3-.}")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && ! grep -qF 'By the module profile' "$O/comment.md"
 }
 NHB='["examples/build-package", "examples/container-image"]'
 t_nh_bind() { nh_rule4 bind "$NHB" ".nonhcl.base_sha = \"$HEAD\""; }
-t_nh_bind; check "outside Terraform: evidence bound to another merge base clears nothing" $?
+ordinary_case "outside Terraform: evidence bound to another merge base clears nothing" t_nh_bind
 t_nh_hcl() { nh_rule4 hcl "$NHB" ".behaviour.triggers += [$(bt T-002 literal-argument-change verified)]"; }
-t_nh_hcl; check "outside Terraform: a behaviour change in Terraform beside it keeps the coverage required" $?
+ordinary_case "outside Terraform: a behaviour change in Terraform beside it keeps the coverage required" t_nh_hcl
 t_nh_merged() { nh_rule4 merged "$NHB" '.behaviour.triggers[0].also_categories = ["literal-argument-change"]'; }
-t_nh_merged; check "outside Terraform: a trigger that merges a Terraform category keeps the coverage required" $?
+ordinary_case "outside Terraform: a trigger that merges a Terraform category keeps the coverage required" t_nh_merged
 t_nh_nofile() { nh_rule4 nofile "$NHB" '.nonhcl.files[0].file = "other.py"'; }
-t_nh_nofile; check "outside Terraform: a changed file with no evidence entry clears nothing" $?
+ordinary_case "outside Terraform: a changed file with no evidence entry clears nothing" t_nh_nofile
 t_nh_twofiles() {
   nh_rule4 twofiles "$NHB" '.behaviour.triggers += [{id: "T-002", file: "tests/test_x.py", line: 1, category: "non-hcl-dependency", state: "unverifiable"}]
     | .nonhcl.files += [{file: "tests/test_x.py", unreached: []}]'
 }
-t_nh_twofiles; check "outside Terraform: an example cleared for one changed file but not the other stays an unknown" $?
+ordinary_case "outside Terraform: an example cleared for one changed file but not the other stays an unknown" t_nh_twofiles
 t_nh_hclcap() {
   render "$NONE" "" "$NHC" "$(nhrun hclcap '[]' '.coverage = {class: "complete", inert: false, unplanned: []} | del(.nonhcl)
     | .behaviour.triggers += [{id: "T-002", file: "main.tf", line: 2, category: "literal-argument-change", state: "verified"}]')"
   [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$NHR7" "$O/comment.md"
 }
-t_nh_hclcap; check "outside Terraform: a verified Terraform trigger beside it keeps the cap" $?
-refused "a nonhcl key with another field" "$NONE" "" "" "$(nhrun badk '[]' '.nonhcl.note = "x"')"
-refused "a nonhcl entry with test evidence" "$NONE" "" "" "$(nhrun badt '[]' '.nonhcl.files[0].tested_by = ["tests/test_x.py"]')"
-refused "a nonhcl example that climbs out" "$NONE" "" "" "$(nhrun badp '["../x"]')"
-refused "a nonhcl head that is not a SHA" "$NONE" "" "" "$(nhrun bads '[]' '.nonhcl.head_sha = "HEAD"')"
+if ordinary_cases; then
+  t_nh_hclcap; check "outside Terraform: a verified Terraform trigger beside it keeps the cap" $?
+  refused "a nonhcl key with another field" "$NONE" "" "" "$(nhrun badk '[]' '.nonhcl.note = "x"')"
+  refused "a nonhcl entry with test evidence" "$NONE" "" "" "$(nhrun badt '[]' '.nonhcl.files[0].tested_by = ["tests/test_x.py"]')"
+  refused "a nonhcl example that climbs out" "$NONE" "" "" "$(nhrun badp '["../x"]')"
+  refused "a nonhcl head that is not a SHA" "$NONE" "" "" "$(nhrun bads '[]' '.nonhcl.head_sha = "HEAD"')"
+fi
 mutate "the outside-Terraform cap dropped" 's/ or \.nonhcl_cap then \{rule: 7/ then {rule: 7/' t_nh_all
 mutate "an example the profile does not prove cleared" 's/\| select\(all\(\$e\[\]; any\(\.unreached\[\]; \. == \$d\)\)\) //' t_nh_partial
 mutate "the outside-Terraform evidence not bound to the merge base" 's/ and \$n\.base_sha == \$in\.host\.merge_base//' t_nh_bind
@@ -1560,12 +1703,12 @@ t_jobless() {
     && grep -qxF -- '- [ ] Maintainer: approve or re-run the workflows that never started a job: `unit-test.yml`, (unnamed).' "$O/comment.md" \
     && ! grep -qF 'Fix the failing checks' "$O/comment.md" && ! grep -qF 'Check results could not be read' "$O/comment.md"
 }
-t_jobless; check "checks: job-less runs alone are approve with nits at best, with a maintainer item" $?
+ordinary_case "checks: job-less runs alone are approve with nits at best, with a maintainer item" t_jobless
 t_jobless_one() {
   render "$NONE" "" "$(checks jl1 unknown '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = []')"
   [ "$(rule)" = 7 ] && grep -qxF -- '- [ ] Maintainer: approve or re-run the workflow that never started a job: `pre-commit.yml`.' "$O/comment.md"
 }
-t_jobless_one; check "checks: one job-less run names one workflow" $?
+ordinary_case "checks: one job-less run names one workflow" t_jobless_one
 JL1='.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = []'
 t_jobless_low() {
   render "$LOWF" "" "$(checks jllow unknown "$JL1")"
@@ -1574,12 +1717,12 @@ t_jobless_low() {
     && grep -qxF "$(jq -nr -L "$(dirname "$RCU")" 'include "render-comment"; texts["todo-lead-7-jobless"]')" "$O/comment.md" \
     && grep -qxF -- '- [ ] Maintainer: approve or re-run the workflow that never started a job: `pre-commit.yml`.' "$O/comment.md"
 }
-t_jobless_low; check "checks: job-less with a LOW finding stays approve with nits, the maintainer item kept" $?
+ordinary_case "checks: job-less with a LOW finding stays approve with nits, the maintainer item kept" t_jobless_low
 t_jobless_medium() {
   render "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "$(checks jlmed unknown "$JL1")"
   [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]
 }
-t_jobless_medium; check "checks: job-less with a MEDIUM finding blocks at rule 6" $?
+ordinary_case "checks: job-less with a MEDIUM finding blocks at rule 6" t_jobless_medium
 # Ambiguous reads stay unknown: another conclusion, a queued check, a pending status, a failed read.
 t_jobless_amb() { # name, checks update -> rule 4 with the job-less rationale
   render "$NONE" "" "$(checks "jla-$1" unknown "$2")"
@@ -1588,11 +1731,13 @@ t_jobless_amb() { # name, checks update -> rule 4 with the job-less rationale
     && grep -qF 'Checks: unknown, as a workflow ended without starting a job.' "$O/comment.md" \
     && grep -qF -- '- [ ] Maintainer: approve or re-run the workflow' "$O/comment.md"
 }
-t_jobless_amb cancelled '.jobless = [{workflow: "pre-commit.yml", conclusion: "cancelled"}] | .check_runs = []'; check "checks: a job-less run that ended cancelled stays unknown at rule 4" $?
-t_jobless_amb queued '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}]'; check "checks: a job-less run beside a queued check stays unknown at rule 4" $?
-t_jobless_amb pending '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .statuses = {state: "pending", total_count: 1}'; check "checks: a job-less run beside a pending status stays unknown at rule 4" $?
-t_jobless_amb reads '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .reads = "failed"'; check "checks: a job-less run with a failed read stays unknown at rule 4" $?
-t_jobless_amb ownjobs '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .own_jobs_unreadable = true'; check "checks: a job-less run with unreadable own jobs stays unknown at rule 4" $?
+if ordinary_cases; then
+  t_jobless_amb cancelled '.jobless = [{workflow: "pre-commit.yml", conclusion: "cancelled"}] | .check_runs = []'; check "checks: a job-less run that ended cancelled stays unknown at rule 4" $?
+  t_jobless_amb queued '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}]'; check "checks: a job-less run beside a queued check stays unknown at rule 4" $?
+  t_jobless_amb pending '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .statuses = {state: "pending", total_count: 1}'; check "checks: a job-less run beside a pending status stays unknown at rule 4" $?
+  t_jobless_amb reads '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .reads = "failed"'; check "checks: a job-less run with a failed read stays unknown at rule 4" $?
+  t_jobless_amb ownjobs '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .own_jobs_unreadable = true'; check "checks: a job-less run with unreadable own jobs stays unknown at rule 4" $?
+fi
 # The missing jobs are no test evidence: a non-hcl-dependency trigger stays a gap beside a job-less run.
 t_jobless_ci() {
   render "$NONE" "" "$(checks jlci unknown "$JL1"' | .check_runs = [{app_slug: "ci", check_suite_id: 2, conclusion: "success", id: 1, status: "completed"}]')" \
@@ -1600,40 +1745,46 @@ t_jobless_ci() {
   [ "$(rule)" = 4 ] && ! grep -qF "the Checks signal gates" "$O/comment.md" \
     && grep -qF -- '- Behaviour change at `functions/app.py` (non-hcl-dependency): not verified.' "$O/comment.md"
 }
-t_jobless_ci; check "checks: a job-less run is no test evidence for a change outside Terraform" $?
+ordinary_case "checks: a job-less run is no test evidence for a change outside Terraform" t_jobless_ci
 t_jobless_fail() {
   render "$NONE" "" "$(checks jlf fail "$JL")"
   [ "$(rule)" = 3 ] && grep -qxF -- '- [ ] Fix the failing checks, or re-run them if your change did not cause the failure.' "$O/comment.md" \
     && grep -qF 'Maintainer: approve or re-run the workflows' "$O/comment.md"
 }
-t_jobless_fail; check "checks: a real failing check run still blocks at rule 3, beside the maintainer item" $?
-render "$NONE" "" "$(checks jlbad fail "$JL"' | .check_runs = []')"
-check "checks: a checks file calling job-less runs a failure is rejected, not a block" "$([ "$(rule)" = 4 ] && grep -qxF "Checks: the host's check runs file was rejected." "$O/comment.md"; echo $?)"
-refused "a behaviour trigger state outside the five" "$G" "" "" "$(brun bs "[$(bt T-001 wrapper-change maybe)]" '[]')"
-refused "a behaviour category outside the list" "$G" "" "" "$(brun bc "[$(bt T-001 cosmetic verified)]" '[]')"
-refused "a claim state inert" "$G" "" "" "$(brun bk '[]' '[{claim_id: "C-1", state: "inert"}]')"
-refused "41 behaviour triggers" "$G" "" "" "$(brun b41 "[$(for i in $(seq 1 41); do bt "$(printf 'T-%03d' "$i")" wrapper-change verified; done | paste -sd, -)]" '[]')"
+if ordinary_cases; then
+  t_jobless_fail; check "checks: a real failing check run still blocks at rule 3, beside the maintainer item" $?
+  render "$NONE" "" "$(checks jlbad fail "$JL"' | .check_runs = []')"
+  check "checks: a checks file calling job-less runs a failure is rejected, not a block" "$([ "$(rule)" = 4 ] && grep -qxF "Checks: the host's check runs file was rejected." "$O/comment.md"; echo $?)"
+  refused "a behaviour trigger state outside the five" "$G" "" "" "$(brun bs "[$(bt T-001 wrapper-change maybe)]" '[]')"
+  refused "a behaviour category outside the list" "$G" "" "" "$(brun bc "[$(bt T-001 cosmetic verified)]" '[]')"
+  refused "a claim state inert" "$G" "" "" "$(brun bk '[]' '[{claim_id: "C-1", state: "inert"}]')"
+  refused "41 behaviour triggers" "$G" "" "" "$(brun b41 "[$(for i in $(seq 1 41); do bt "$(printf 'T-%03d' "$i")" wrapper-change verified; done | paste -sd, -)]" '[]')"
+fi
 # The split cap: 40 triggers that may need evidence and 40 version floors or moved addresses beside them.
 bts() { # count, category, first index -> that many triggers, comma separated
   for i in $(seq "$3" $(($3 + $1 - 1))); do bt "$(printf 'T-%03d' "$i")" "$2" verified; done | paste -sd, -
 }
 t_b80() { render "$G" "" "" "$(brun b80 "[$(bts 40 wrapper-change 1), $(bts 30 provider-version-floor-change 41), $(bts 10 moved-or-renamed-address 71)]" '[]')"; [ "$ST" = 0 ]; }
-t_b80; check "behaviour: 40 triggers that need evidence beside 40 version floors and moved addresses render" $?
-refused "81 behaviour triggers" "$G" "" "" "$(brun b81 "[$(bts 40 wrapper-change 1), $(bts 41 provider-version-floor-change 41)]" '[]')"
-refused "41 behaviour triggers that need evidence beside version floors" "$G" "" "" "$(brun b41f "[$(bts 41 wrapper-change 1), $(bts 10 provider-version-floor-change 42)]" '[]')"
+if ordinary_cases; then
+  t_b80; check "behaviour: 40 triggers that need evidence beside 40 version floors and moved addresses render" $?
+  refused "81 behaviour triggers" "$G" "" "" "$(brun b81 "[$(bts 40 wrapper-change 1), $(bts 41 provider-version-floor-change 41)]" '[]')"
+  refused "41 behaviour triggers that need evidence beside version floors" "$G" "" "" "$(brun b41f "[$(bts 41 wrapper-change 1), $(bts 10 provider-version-floor-change 42)]" '[]')"
+fi
 t_b41m() { render "$G" "" "" "$(brun b41m "[$(bts 40 wrapper-change 1), $(bt T-041 provider-version-floor-change verified | jq -c '.also_categories = ["literal-argument-change"]')]" '[]')"; [ "$ST" = 2 ] && empty_out; }
-t_b41m; check "refused: a merged version floor counts toward the evidence cap" $?
+ordinary_case "refused: a merged version floor counts toward the evidence cap" t_b41m
 t_b41f() { render "$G" "" "" "$(brun b41f2 "[$(bts 41 wrapper-change 1), $(bts 10 provider-version-floor-change 42)]" '[]')"; [ "$ST" = 2 ]; }
 t_b81() { render "$G" "" "" "$(brun b81m "[$(bts 40 wrapper-change 1), $(bts 41 provider-version-floor-change 41)]" '[]')"; [ "$ST" = 2 ]; }
 mutate "the old total cap of 40 kept" 's/length <= 80\n/length <= 40\n/' t_b80
 mutate "the total cap of 80 dropped" 's/type == "array" and length <= 80\n/type == "array"\n/' t_b81
 mutate "the evidence cap dropped" 's/\n        and \(\[\.\[\] \| select\(type == "object" and \(\(\(\.category \| IN\("provider-version-floor-change", "moved-or-renamed-address"\)\)\n               and \(has\("also_categories"\) \| not\)\) \| not\)\)\] \| length\) <= 40//' t_b41f
 mutate "a merged version floor read as off-ladder" 's/\n               and \(has\("also_categories"\) \| not\)\) \| not/) | not/' t_b41m
-refused "a ran behaviour with a reason" "$G" "" "" "$(runf br '.behaviour = {status: "ran", reason: "mtf-facts failed", triggers: [], claims: [], capped: 0}')"
-refused "a not-run behaviour with triggers" "$G" "" "" "$(runf bt '.behaviour = {status: "not-run", reason: "mtf-facts failed", triggers: [{id: "T-001", file: "main.tf", line: 2, category: "wrapper-change", state: "unverifiable"}], claims: [], capped: 0}')"
-refused "a not-run reason outside the list" "$G" "" "" "$(runf bx '.behaviour = {status: "not-run", reason: "tired", triggers: [], claims: [], capped: 0}')"
-refused "a behaviour object with an extra key" "$G" "" "" "$(runf be '.behaviour = {status: "ran", reason: null, triggers: [], claims: [], capped: 0, levels: []}')"
-refused "a trigger path out of the module" "$G" "" "" "$(brun bp '[{id: "T-001", file: "../main.tf", line: 2, category: "wrapper-change", state: "verified"}]' '[]')"
+if ordinary_cases; then
+  refused "a ran behaviour with a reason" "$G" "" "" "$(runf br '.behaviour = {status: "ran", reason: "mtf-facts failed", triggers: [], claims: [], capped: 0}')"
+  refused "a not-run behaviour with triggers" "$G" "" "" "$(runf bt '.behaviour = {status: "not-run", reason: "mtf-facts failed", triggers: [{id: "T-001", file: "main.tf", line: 2, category: "wrapper-change", state: "unverifiable"}], claims: [], capped: 0}')"
+  refused "a not-run reason outside the list" "$G" "" "" "$(runf bx '.behaviour = {status: "not-run", reason: "tired", triggers: [], claims: [], capped: 0}')"
+  refused "a behaviour object with an extra key" "$G" "" "" "$(runf be '.behaviour = {status: "ran", reason: null, triggers: [], claims: [], capped: 0, levels: []}')"
+  refused "a trigger path out of the module" "$G" "" "" "$(brun bp '[{id: "T-001", file: "../main.tf", line: 2, category: "wrapper-change", state: "verified"}]' '[]')"
+fi
 t_bgaps() { render "$LOWF" "" "" "$BUV"; [ "$(rule)" = 4 ]; }
 t_bvi() { render "$(one review.verification-incomplete MEDIUM . null "S." "no code change: none.")"; [ "$(rule)" = 4 ]; }
 t_bev() { render "$LOWF" "" "" "$BUV"; grep -q '^Behaviour evidence: 2 changes' "$O/comment.md"; }
@@ -1647,38 +1798,44 @@ mutate "the evidence line kept when every trigger and claim passed" 's/or \(\$b\
 mutate "any trigger state accepted" 's/\(\.state \| IN\("inert", "verified", "covered", "refuted", "unverifiable"\)\)/true/' t_bstate
 # A run file without the behaviour key: outside a triage run the host did not run the step, an
 # unknown with its line; in a triage run nothing more.
-ladder "a run file with no behaviour key" "not approved COMMENT" 4 "$LOWF" "" "" "$(runf nob 'del(.behaviour)')"
-grep -qxF -- '- Behaviour check: not run by the host, so no change was classified or verified.' "$O/comment.md"
-check "behaviour: an absent key is the host's step not run" $?
-ladder "a triage run file with no behaviour key" "not approved COMMENT" 4 "$NONE" "" "" "$(runf nobt 'del(.behaviour) | .triage = true')"
-! grep -q 'Behaviour check' "$O/comment.md"; check "behaviour: an absent key in triage adds no line" $?
+if ordinary_cases; then
+  ladder "a run file with no behaviour key" "not approved COMMENT" 4 "$LOWF" "" "" "$(runf nob 'del(.behaviour)')"
+  grep -qxF -- '- Behaviour check: not run by the host, so no change was classified or verified.' "$O/comment.md"
+  check "behaviour: an absent key is the host's step not run" $?
+  ladder "a triage run file with no behaviour key" "not approved COMMENT" 4 "$NONE" "" "" "$(runf nobt 'del(.behaviour) | .triage = true')"
+  ! grep -q 'Behaviour check' "$O/comment.md"; check "behaviour: an absent key in triage adds no line" $?
+fi
 BREF="$(brun refu "[$(bt T-001 wrapper-change refuted)]" '[{claim_id: "C-1", state: "refuted"}]')"
 # A refuted state blocks by itself at rule 2, whatever the review reported; a claim.* finding
 # only words it, and one with no refuted state in the behaviour object is refused.
-ladder "a refuted state with no claim finding" "block REQUEST_CHANGES" 2 "$LOWF" "" "" "$BREF"
-grep -qxF 'The behaviour evidence refutes a change or a claim of the description. Refuted behaviour blocks merge (ladder rule 2).' "$O/comment.md"
-check "behaviour: the rationale names the refuted evidence" $?
-todo | grep -qxF -- '- [ ] Behaviour change at `main.tf:2` (wrapper-change): the evidence refutes it. Fix the change or correct the description.'
-check "behaviour: an unreported refuted trigger is a checklist item" $?
+if ordinary_cases; then
+  ladder "a refuted state with no claim finding" "block REQUEST_CHANGES" 2 "$LOWF" "" "" "$BREF"
+  grep -qxF 'The behaviour evidence refutes a change or a claim of the description. Refuted behaviour blocks merge (ladder rule 2).' "$O/comment.md"
+  check "behaviour: the rationale names the refuted evidence" $?
+  todo | grep -qxF -- '- [ ] Behaviour change at `main.tf:2` (wrapper-change): the evidence refutes it. Fix the change or correct the description.'
+  check "behaviour: an unreported refuted trigger is a checklist item" $?
+fi
 # --links also links the behaviour change, refuted and thread locations, which are not findings.
 LB="https://github.com/example/terraform-aws-thing/blob/$HEAD"
-render "$LOWF" "" "" "$BUV" "" --links
-grep -qxF -- "- Behaviour change at [\`main.tf:2\`]($LB/main.tf#L2) (wrapper-change): not verified." "$O/comment.md"
-check "links: a behaviour change location links to the file and line at the head" $?
-render "$LOWF" "" "" "$BREF" "" --links
-todo | grep -qxF -- "- [ ] Behaviour change at [\`main.tf:2\`]($LB/main.tf#L2) (wrapper-change): the evidence refutes it. Fix the change or correct the description."
-check "links: a refuted behaviour change in What to do links to the file and line" $?
-render "$(one structure.grouping LOW a.tf 1 "S." "F.")" "$(host utl '.unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')" "" "" "" --links
-grep -qxF -- "- [\`a.tf:1\`]($LB/a.tf#L1): this review has a finding at the same path and line." "$O/comment.md" \
-  && grep -qxF -- "- [\`b.tf\`]($LB/b.tf): this review has no finding at the same path and line." "$O/comment.md"
-check "links: an unresolved thread location links to the file, with a fragment only for a line" $?
+if ordinary_cases; then
+  render "$LOWF" "" "" "$BUV" "" --links
+  grep -qxF -- "- Behaviour change at [\`main.tf:2\`]($LB/main.tf#L2) (wrapper-change): not verified." "$O/comment.md"
+  check "links: a behaviour change location links to the file and line at the head" $?
+  render "$LOWF" "" "" "$BREF" "" --links
+  todo | grep -qxF -- "- [ ] Behaviour change at [\`main.tf:2\`]($LB/main.tf#L2) (wrapper-change): the evidence refutes it. Fix the change or correct the description."
+  check "links: a refuted behaviour change in What to do links to the file and line" $?
+  render "$(one structure.grouping LOW a.tf 1 "S." "F.")" "$(host utl '.unresolved_threads = [{path: "a.tf", line: 1}, {path: "b.tf", line: null}]')" "" "" "" --links
+  grep -qxF -- "- [\`a.tf:1\`]($LB/a.tf#L1): this review has a finding at the same path and line." "$O/comment.md" \
+    && grep -qxF -- "- [\`b.tf\`]($LB/b.tf): this review has no finding at the same path and line." "$O/comment.md"
+  check "links: an unresolved thread location links to the file, with a fragment only for a line" $?
 
-ladder "a refuted state with only a LOW claim finding" "block REQUEST_CHANGES" 2 "$(one claim.refuted LOW main.tf 2 "S." "F.")" "" "" "$BREF"
-ladder "a refuted state with its claim finding" "block REQUEST_CHANGES" 2 "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$BREF"
-! todo | grep -qF 'the evidence refutes it'; check "behaviour: a reported refutation is worded by its finding alone" $?
-ladder "a refuted state beside a CRITICAL compat break" "block REQUEST_CHANGES" 1 "$(one compat.expression-behaviour-changed CRITICAL main.tf 2 "S." "F.")" "" "" "$BREF"
-# A CRITICAL finding keeps rule 1 and its rationale; the refuted state only adds its item.
-ladder "a refuted state beside a CRITICAL non-compat finding" "block REQUEST_CHANGES" 1 "$(f structure.insecure-default CRITICAL main.tf 9 "S." "F." | list crit-ref)" "" "" "$BREF"
+  ladder "a refuted state with only a LOW claim finding" "block REQUEST_CHANGES" 2 "$(one claim.refuted LOW main.tf 2 "S." "F.")" "" "" "$BREF"
+  ladder "a refuted state with its claim finding" "block REQUEST_CHANGES" 2 "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$BREF"
+  ! todo | grep -qF 'the evidence refutes it'; check "behaviour: a reported refutation is worded by its finding alone" $?
+  ladder "a refuted state beside a CRITICAL compat break" "block REQUEST_CHANGES" 1 "$(one compat.expression-behaviour-changed CRITICAL main.tf 2 "S." "F.")" "" "" "$BREF"
+  # A CRITICAL finding keeps rule 1 and its rationale; the refuted state only adds its item.
+  ladder "a refuted state beside a CRITICAL non-compat finding" "block REQUEST_CHANGES" 1 "$(f structure.insecure-default CRITICAL main.tf 9 "S." "F." | list crit-ref)" "" "" "$BREF"
+fi
 cat > "$TMP/want-crit-ref" <<'EOT'
 A CRITICAL finding is open. Any CRITICAL finding blocks merge (ladder rule 1).
 
@@ -1691,10 +1848,12 @@ To make this mergeable, resolve each checklist item below and push.
 - [ ] `structure.insecure-default`: apply the Fix at `main.tf:9`.
 - [ ] Behaviour change at `main.tf:2` (wrapper-change): the evidence refutes it. Fix the change or correct the description.
 EOT
-awk '/^A CRITICAL finding is open/ { on = 1 } on && /^### Findings$/ { exit } on' "$O/comment.md" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | cmp -s "$TMP/want-crit-ref" -
-check "behaviour: CRITICAL plus refuted, rationale and What to do byte for byte" $?
-refused "a claim finding with no refuted state" "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$BUV"
-refused "a claim finding with no behaviour object" "$(one claim.fix-not-effective HIGH main.tf 2 "S." "F.")" "" "" "$TMP/run-nob.json"
+if ordinary_cases; then
+  awk '/^A CRITICAL finding is open/ { on = 1 } on && /^### Findings$/ { exit } on' "$O/comment.md" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | cmp -s "$TMP/want-crit-ref" -
+  check "behaviour: CRITICAL plus refuted, rationale and What to do byte for byte" $?
+  refused "a claim finding with no refuted state" "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$BUV"
+  refused "a claim finding with no behaviour object" "$(one claim.fix-not-effective HIGH main.tf 2 "S." "F.")" "" "" "$TMP/run-nob.json"
+fi
 t_babsent() { render "$LOWF" "" "" "$TMP/run-nob.json"; [ "$(rule)" = 4 ]; }
 t_bref() { render "$LOWF" "" "" "$BREF"; [ "$(rule)" = 2 ]; }
 t_bclaim() { render "$(one claim.refuted HIGH main.tf 2 "S." "F.")" "" "" "$BUV"; [ "$ST" = 2 ] && empty_out; }
@@ -1766,10 +1925,12 @@ rc() { local fi="$1" ru="$2" ho="${3:-$H556}"; shift 3 2> /dev/null || shift $#;
 reported_in() { grep -qF 'reported: judged in' "$O/comment.md"; }
 
 t_556() { rc "$(F556)" "$(R556 gold)"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && [ "$(rule)" = 4 ] && cmp -s "$O/comment.md" "$TMP/want-556.md"; }
-t_556; check "tiers: pull request 556 renders COMPACT, the literal byte for byte" $?
-check "tiers: pull request 556 is inconclusive at rule 4, proposes COMMENT" "$([ "$(verdict)" = "not approved COMMENT" ]; echo $?)"
-check "tiers: COMPACT findings.json lists the routed finding last" "$(jq -e 'map(.id) == ["F-001", "F-002"] and all(.[]; keys == ["file","id","line","rule_id","severity","suggested_fix","summary"])' "$O/findings.json" > /dev/null; echo $?)"
-check "tiers: the COMPACT body of pull request 556 is at most 1400 bytes" "$([ "$(wc -c < "$O/comment.md")" -le 1400 ]; echo $?)"
+if ordinary_cases; then
+  t_556; check "tiers: pull request 556 renders COMPACT, the literal byte for byte" $?
+  check "tiers: pull request 556 is inconclusive at rule 4, proposes COMMENT" "$([ "$(verdict)" = "not approved COMMENT" ]; echo $?)"
+  check "tiers: COMPACT findings.json lists the routed finding last" "$(jq -e 'map(.id) == ["F-001", "F-002"] and all(.[]; keys == ["file","id","line","rule_id","severity","suggested_fix","summary"])' "$O/findings.json" > /dev/null; echo $?)"
+  check "tiers: the COMPACT body of pull request 556 is at most 1400 bytes" "$([ "$(wc -c < "$O/comment.md")" -le 1400 ]; echo $?)"
+fi
 # Pull request 556 with the description finding: the body states only the empty strings, the
 # LOW compat.expression-behaviour-changed refutes it, so compat.claim-contradicts-analysis is LOW
 # too (one band below, never above). No rule 2 block: the verdict stays at rule 4.
@@ -1785,9 +1946,11 @@ F556C() {
     '  - Fix: no code change: add to the description: "Dropping `compact()` also keeps null elements, and a null element now fails the plan."'
   sed -n '9,$p' "$TMP/want-556.md"; } > "$TMP/want-556c.md"
 t_556c() { rc "$(F556C)" "$(R556 claimdesc)"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && [ "$(rule)" = 4 ] && cmp -s "$O/comment.md" "$TMP/want-556c.md"; }
-t_556c; check "tiers: pull request 556 with its LOW description finding renders COMPACT, byte for byte" $?
-check "tiers: the LOW description finding blocks nothing, inconclusive at rule 4" "$([ "$(verdict)" = "not approved COMMENT" ]; echo $?)"
-rc "$(F556)" "$(R556 gold-std)" "" --standard
+if ordinary_cases; then
+  t_556c; check "tiers: pull request 556 with its LOW description finding renders COMPACT, byte for byte" $?
+  check "tiers: the LOW description finding blocks nothing, inconclusive at rule 4" "$([ "$(verdict)" = "not approved COMMENT" ]; echo $?)"
+  rc "$(F556)" "$(R556 gold-std)" "" --standard
+fi
 # STANDARD at rule 4 with only Optional items and the gaps line: no What to do, the COMPACT
 # action line under the verdict, and no evidence line, since every trigger and claim passed or
 # was reported.
@@ -1802,38 +1965,45 @@ rc "$(F556)" "$(R556 gold-std)" "" --standard
     '  - `examples/serverless`' '  - `examples/s3-import`' '- 1 example was not planned: plan gate G3.' '  - `examples/mysql`'
 } > "$TMP/want-556s.md"
 sed -i.bak '3s/ `validate` passed.*$//' "$TMP/want-556s.md"
-check "tiers: --standard forces STANDARD on the same inputs, byte for byte" "$([ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && cmp -s "$O/comment.md" "$TMP/want-556s.md"; echo $?)"
-awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" | cmp -s - <(printf '%s\n' '' \
-  '- Quoted prose was truncated, so part of the discussion was not read.' '- 2 examples were not planned: plan gate G1.' \
-  '  - `examples/serverless`' '  - `examples/s3-import`' '- 1 example was not planned: plan gate G3.' '  - `examples/mysql`')
-check "tiers: STANDARD section 5 groups the not-planned examples by reason, golden, and lists no reported trigger" $?
-rc "$(F556)" "$(R556 gold-std-uv '.behaviour.claims[0].state = "unverifiable"')" "" --standard
-grep -qxF 'Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 1 reported in a finding, 0 refuted, 0 not verified; 20 claims: 19 verified, 0 refuted, 1 not verified.' "$O/comment.md"
-check "tiers: the STANDARD evidence line counts the reported trigger" $?
+if ordinary_cases; then
+  check "tiers: --standard forces STANDARD on the same inputs, byte for byte" "$([ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && cmp -s "$O/comment.md" "$TMP/want-556s.md"; echo $?)"
+  awk '/^### Checks that could not run$/ { on = 1; next } on' "$O/comment.md" | cmp -s - <(printf '%s\n' '' \
+    '- Quoted prose was truncated, so part of the discussion was not read.' '- 2 examples were not planned: plan gate G1.' \
+    '  - `examples/serverless`' '  - `examples/s3-import`' '- 1 example was not planned: plan gate G3.' '  - `examples/mysql`')
+  check "tiers: STANDARD section 5 groups the not-planned examples by reason, golden, and lists no reported trigger" $?
+  rc "$(F556)" "$(R556 gold-std-uv '.behaviour.claims[0].state = "unverifiable"')" "" --standard
+  grep -qxF 'Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 1 reported in a finding, 0 refuted, 0 not verified; 20 claims: 19 verified, 0 refuted, 1 not verified.' "$O/comment.md"
+  check "tiers: the STANDARD evidence line counts the reported trigger" $?
+fi
 t_cut() { rc "$(F556)" "$(R556 cut)" "$(host cut1 '.could_not_run = [{kind: "prose-truncated", item: "body", omitted: 31}]')"; [ "$(tier)" = COMPACT ] &&
   grep -qF 'Not checked: the description past 8000 bytes (31 cut), 3 of 9 examples not planned (example code is not run with credentials outside an isolated runner; a limit of the review, not a finding).' "$O/comment.md"; }
-t_cut; check "tiers: the description cause takes the bytes omitted from host.json" $?
-rc "$(F556)" "$(R556 cutt)" "$(host cutt '.could_not_run = [{kind: "prose-truncated", item: "thread", omitted: 40}]')"; std0() { [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ]; }
-check "tiers: a thread item cut forces STANDARD" "$(std0; echo $?)"
-grep -qxF -- '- Quoted prose was truncated, so part of the discussion was not read.' "$O/comment.md"; check "tiers: STANDARD keeps its truncated prose line" $?
-rc "$(F556)" "$(R556 cuti)" "$(host cuti '.could_not_run = [{kind: "prose-truncated", item: "issue", omitted: 50}]')"
-check "tiers: a closing issue item cut forces STANDARD" "$(std0; echo $?)"
-grep -qxF -- '- Quoted prose was truncated, so part of the discussion was not read.' "$O/comment.md"; check "tiers: an issue cut renders the truncated prose line" $?
-rc "$(F556)" "$(R556 cuto)" "$(host cuto '.could_not_run = [{kind: "prose-truncated"}]')"
-check "tiers: a prose-truncated entry that names no item forces STANDARD" "$(std0; echo $?)"
+if ordinary_cases; then
+  t_cut; check "tiers: the description cause takes the bytes omitted from host.json" $?
+  rc "$(F556)" "$(R556 cutt)" "$(host cutt '.could_not_run = [{kind: "prose-truncated", item: "thread", omitted: 40}]')"
+fi
+std0() { [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ]; }
+if ordinary_cases; then
+  check "tiers: a thread item cut forces STANDARD" "$(std0; echo $?)"
+  grep -qxF -- '- Quoted prose was truncated, so part of the discussion was not read.' "$O/comment.md"; check "tiers: STANDARD keeps its truncated prose line" $?
+  rc "$(F556)" "$(R556 cuti)" "$(host cuti '.could_not_run = [{kind: "prose-truncated", item: "issue", omitted: 50}]')"
+  check "tiers: a closing issue item cut forces STANDARD" "$(std0; echo $?)"
+  grep -qxF -- '- Quoted prose was truncated, so part of the discussion was not read.' "$O/comment.md"; check "tiers: an issue cut renders the truncated prose line" $?
+  rc "$(F556)" "$(R556 cuto)" "$(host cuto '.could_not_run = [{kind: "prose-truncated"}]')"
+  check "tiers: a prose-truncated entry that names no item forces STANDARD" "$(std0; echo $?)"
+fi
 t_prose_once() {
   rc "$NONE" "$(runf prose1)" "$(host prose3 '.signals.mergeability = "unknown" | .could_not_run = [{kind: "prose-truncated", item: "body", omitted: 9}, {kind: "prose-truncated", item: "thread", omitted: 4}, {kind: "prose-truncated", item: "title", omitted: 2}, {kind: "patch-unavailable", path: "a.tf"}]')"
   std0 && [ "$(grep -c -xF -- '- Quoted prose was truncated, so part of the discussion was not read.' "$O/comment.md")" = 1 ] &&
     grep -qxF -- '- 2 checks could not run; see Checks that could not run.' "$O/comment.md"
 }
-t_prose_once; check "tiers: STANDARD renders one truncated prose line for three cut item classes and counts it once" $?
+ordinary_case "tiers: STANDARD renders one truncated prose line for three cut item classes and counts it once" t_prose_once
 
 # The reported computation. std_uv: the render is STANDARD at rule 4 with the trigger listed.
 std_uv() { [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `main.tf:156` (wrapper-change): not verified.' "$O/comment.md"; }
 t_stale() { rc "$(F556 "{evidence_digest: \"$DIG2\"}")" "$(R556 stale)"; std_uv; }
-t_stale; check "reported: a stale digest leaves the trigger unverifiable, STANDARD" $?
+ordinary_case "reported: a stale digest leaves the trigger unverifiable, STANDARD" t_stale
 t_partial() { rc "$(F556 "{explains: $(jq -c '.[1:]' <<< "$IDS")}")" "$(R556 part)"; std_uv; }
-t_partial; check "reported: a partial union leaves the trigger unverifiable" $?
+ordinary_case "reported: a partial union leaves the trigger unverifiable" t_partial
 t_joint() {
   n=0
   { f compat.expression-behaviour-changed LOW main.tf 156 'First half.' 'Fix one.' "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i[:6], evidence_digest: $d}')"
@@ -1842,7 +2012,7 @@ t_joint() {
   rc "$TMP/joint.json" "$(R556 joint '.behaviour.claims[0].state = "refuted"')"
   [ "$(rule)" = 2 ] && [ "$(tier)" = STANDARD ] && grep -qF ' 1 reported in a finding, ' "$O/comment.md"
 }
-t_joint; check "reported: two findings jointly cover the set, and a refuted claim still fires rule 2" $?
+ordinary_case "reported: two findings jointly cover the set, and a refuted claim still fires rule 2" t_joint
 t_joint2() {
   n=0
   { f compat.expression-behaviour-changed LOW main.tf 156 'First half.' 'Fix one.' "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i[:6], evidence_digest: $d}')"
@@ -1851,9 +2021,9 @@ t_joint2() {
   rc "$TMP/joint2.json" "$(R556 joint2)"
   [ "$(tier)" = COMPACT ] && grep -qxF -- '- Behaviour change at `main.tf:156` reported: judged in F-001 and F-002 (12 differences). 20 claims verified.' "$O/comment.md"
 }
-t_joint2; check "reported: two findings jointly, both named" $?
+ordinary_case "reported: two findings jointly, both named" t_joint2
 t_super() { rc "$(F556 "{explains: ($(jq -c '. + ["T-001|L2|extra|value"]' <<< "$IDS"))}")" "$(R556 super)"; [ "$(tier)" = COMPACT ] && reported_in; }
-t_super; check "reported: a superset of ids covers, the extra id ignored" $?
+ordinary_case "reported: a superset of ids covers, the extra id ignored" t_super
 t_outset() {
   n=0
   { f compat.expression-behaviour-changed LOW main.tf 156 'All.' 'Fix.' "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i, evidence_digest: $d}')"
@@ -1862,44 +2032,50 @@ t_outset() {
   rc "$TMP/outset.json" "$(R556 outset)"
   [ "$(tier)" = COMPACT ] && grep -qF 'reported: judged in F-001 (12 differences).' "$O/comment.md"
 }
-t_outset; check "reported: a finding with only out-of-set ids is ignored" $?
+ordinary_case "reported: a finding with only out-of-set ids is ignored" t_outset
 t_mixed() { rc "$(F556 "{explains: ($(jq -c '. + ["T-002|L1|empty|value"]' <<< "$IDS"))}")" "$(R556 mixed)"; std_uv; }
-t_mixed; check "reported: a finding mixing two triggers is ignored" $?
+ordinary_case "reported: a finding mixing two triggers is ignored" t_mixed
 t_where() { rc "$(F556)" "$(R556 where ".behaviour.triggers[0].line = 157")"; [ "$(tier)" = STANDARD ] && ! reported_in && ! grep -qF ' reported in a finding' "$O/comment.md"; }
-t_where; check "reported: a finding at another line is ignored" $?
+ordinary_case "reported: a finding at another line is ignored" t_where
 t_rule() { rc "$(printf '%s\n' "$(f structure.argument-order LOW main.tf 156 'S.' 'F.')" | jq -c --argjson i "$IDS" --arg d "$DIG" '. + {explains: $i, evidence_digest: $d}' | list rulebad)" "$(R556 rulebad)"; [ "$ST" = 2 ] && empty_out; }
-t_rule; check "refused: explains on a rule that cannot explain" $?
+ordinary_case "refused: explains on a rule that cannot explain" t_rule
 t_incomplete() { rc "$(F556)" "$(R556 inc '.behaviour.triggers[0].complete = false')"; std_uv; }
-t_incomplete; check "reported: complete false with a covered set stays unverifiable" $?
+ordinary_case "reported: complete false with a covered set stays unverifiable" t_incomplete
 t_verified() { rc "$(F556)" "$(R556 ver '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"; [ "$(tier)" = COMPACT ] && ! reported_in; }
-t_verified; check "reported: complete with an empty outstanding set is verified" $?
+ordinary_case "reported: complete with an empty outstanding set is verified" t_verified
 t_floor() { rc "$(F556 '{severity: "INFO"}')" "$(R556 floor)"; [ "$ST" = 2 ] && empty_out && printf '%s' "$MSG" | grep -qF 'below LOW, the floor'; }
-t_floor; check "refused: a covering finding rated below LOW" $?
-refused "a digest with no outstanding difference" "$(F556)" "$H556" "" "$(R556 nodiff '.behaviour.triggers[0].outstanding = []')"
-refused "an outstanding id of another trigger" "$(F556)" "$H556" "" "$(R556 othid '.behaviour.triggers[0].outstanding += ["T-002|L1|a|value"]')"
-refused "outstanding ids out of order" "$(F556)" "$H556" "" "$(R556 order '.behaviour.triggers[0].outstanding |= reverse')"
-refused "an outstanding id outside the grammar" "$(F556)" "$H556" "" "$(R556 badid '.behaviour.triggers[0].outstanding = ["T-001|L5|a|value"]')"
-refused "a digest that is not 64 hex" "$(F556 '{evidence_digest: "abc"}')" "$H556" "" "$(R556 baddig)"
-refused "predates_change on a model finding" "$(F556 '{predates_change: true}')" "$H556" "" "$(R556 llmpre)"
-refused "a host.json item with no omitted count" "$(F556)" "$(host noom '.could_not_run = [{kind: "prose-truncated", item: "body"}]')" "" "$(R556 noom)"
-refused "a host.json omitted count of 0" "$(F556)" "$(host om0 '.could_not_run = [{kind: "prose-truncated", item: "body", omitted: 0}]')" "" "$(R556 om0)"
-refused "a host.json item outside the three" "$(F556)" "$(host omx '.could_not_run = [{kind: "prose-truncated", item: "readme", omitted: 3}]')" "" "$(R556 omx)"
-refused "a host.json item on another kind" "$(F556)" "$(host omk '.could_not_run = [{kind: "patch-unavailable", path: "a.tf", item: "body", omitted: 3}]')" "" "$(R556 omk)"
+if ordinary_cases; then
+  t_floor; check "refused: a covering finding rated below LOW" $?
+  refused "a digest with no outstanding difference" "$(F556)" "$H556" "" "$(R556 nodiff '.behaviour.triggers[0].outstanding = []')"
+  refused "an outstanding id of another trigger" "$(F556)" "$H556" "" "$(R556 othid '.behaviour.triggers[0].outstanding += ["T-002|L1|a|value"]')"
+  refused "outstanding ids out of order" "$(F556)" "$H556" "" "$(R556 order '.behaviour.triggers[0].outstanding |= reverse')"
+  refused "an outstanding id outside the grammar" "$(F556)" "$H556" "" "$(R556 badid '.behaviour.triggers[0].outstanding = ["T-001|L5|a|value"]')"
+  refused "a digest that is not 64 hex" "$(F556 '{evidence_digest: "abc"}')" "$H556" "" "$(R556 baddig)"
+  refused "predates_change on a model finding" "$(F556 '{predates_change: true}')" "$H556" "" "$(R556 llmpre)"
+  refused "a host.json item with no omitted count" "$(F556)" "$(host noom '.could_not_run = [{kind: "prose-truncated", item: "body"}]')" "" "$(R556 noom)"
+  refused "a host.json omitted count of 0" "$(F556)" "$(host om0 '.could_not_run = [{kind: "prose-truncated", item: "body", omitted: 0}]')" "" "$(R556 om0)"
+  refused "a host.json item outside the three" "$(F556)" "$(host omx '.could_not_run = [{kind: "prose-truncated", item: "readme", omitted: 3}]')" "" "$(R556 omx)"
+  refused "a host.json item on another kind" "$(F556)" "$(host omk '.could_not_run = [{kind: "patch-unavailable", path: "a.tf", item: "body", omitted: 3}]')" "" "$(R556 omk)"
+fi
 
 # Every condition of the selector, one case each; the 556 fixture with one thing changed.
 std() { check "tiers: $1 forces STANDARD" "$([ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && grep -qF '### ' "$O/comment.md"; echo $?)"; }
-rc "$(F556 '{severity: "MEDIUM"}')" "$(R556 med)"; std "a MEDIUM finding with rule 4 outstanding"
-check "tiers: the MEDIUM case blocks at rule 6 over its unknowns" "$([ "$(rule)" = 6 ]; echo $?)"
-rc "$(F556)" "$(R556 uv '.behaviour.triggers += [{id: "T-002", file: "main.tf", line: 9, category: "default-change", state: "unverifiable"}]')"; std "an unverifiable trigger"
-rc "$(F556)" "$(R556 nocls '.behaviour = {status: "not-run", reason: "mtf-facts failed", triggers: [], claims: [], capped: 0}')"; std "a classifier that did not run"
-rc "$(F556)" "$(R556 floorcat '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 5, category: "provider-version-floor-change", state: "verified"}]')"; std "a provider version floor change"
+if ordinary_cases; then
+  rc "$(F556 '{severity: "MEDIUM"}')" "$(R556 med)"; std "a MEDIUM finding with rule 4 outstanding"
+  check "tiers: the MEDIUM case blocks at rule 6 over its unknowns" "$([ "$(rule)" = 6 ]; echo $?)"
+  rc "$(F556)" "$(R556 uv '.behaviour.triggers += [{id: "T-002", file: "main.tf", line: 9, category: "default-change", state: "unverifiable"}]')"; std "an unverifiable trigger"
+  rc "$(F556)" "$(R556 nocls '.behaviour = {status: "not-run", reason: "mtf-facts failed", triggers: [], claims: [], capped: 0}')"; std "a classifier that did not run"
+  rc "$(F556)" "$(R556 floorcat '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 5, category: "provider-version-floor-change", state: "verified"}]')"; std "a provider version floor change"
+fi
 four() { n=0; { f compat.expression-behaviour-changed LOW main.tf 156 'S.' 'F.' "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i, evidence_digest: $d}')"
   for i in 1 2 3; do f "$(rid $i)" LOW "x$i.tf" "$i" "S$i." "F$i."; done; } | list "four-$1"; }
-rc "$(four a)" "$(R556 four)"; std "four counted findings"
-rc "$({ n=0; f compat.expression-behaviour-changed LOW main.tf 156 'S.' 'F.' "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i, evidence_digest: $d}')"
-  for i in 1 2; do f structure.wrong-file LOW "x$i.tf" "$i" "S$i." "F$i."; done; f structure.wrong-file LOW x3.tf 3 S1. F1.; } | list g3a)" "$(R556 g3)"
-check "tiers: four findings with a group of three force STANDARD" "$([ "$(tier)" = STANDARD ]; echo $?)"
-rc "$({ n=0; for i in 1 2 3; do f structure.wrong-file LOW "x$i.tf" "$i" "Same." "Same."; done; } | list g3b)" "$(R556 g3b '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"; std "a group of three"
+if ordinary_cases; then
+  rc "$(four a)" "$(R556 four)"; std "four counted findings"
+  rc "$({ n=0; f compat.expression-behaviour-changed LOW main.tf 156 'S.' 'F.' "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i, evidence_digest: $d}')"
+    for i in 1 2; do f structure.wrong-file LOW "x$i.tf" "$i" "S$i." "F$i."; done; f structure.wrong-file LOW x3.tf 3 S1. F1.; } | list g3a)" "$(R556 g3)"
+  check "tiers: four findings with a group of three force STANDARD" "$([ "$(tier)" = STANDARD ]; echo $?)"
+  rc "$({ n=0; for i in 1 2 3; do f structure.wrong-file LOW "x$i.tf" "$i" "Same." "Same."; done; } | list g3b)" "$(R556 g3b '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"; std "a group of three"
+fi
 t_routed() {
   n=0
   { for i in 1 2 3; do f "$(rid $i)" LOW "x$i.tf" "$i" "S$i." "F$i."; done
@@ -1908,24 +2084,26 @@ t_routed() {
   [ "$(tier)" = COMPACT ] && [ "$(grep -c '^- LOW ' "$O/comment.md")" = 3 ] &&
     grep -qxF -- '- Predates this change: `structure.argument-order` at `main.tf:43` - `tags` is not the last argument.' "$O/comment.md"
 }
-t_routed; check "tiers: a routed pre-existing LOW is uncounted and goes to the details block" $?
+ordinary_case "tiers: a routed pre-existing LOW is uncounted and goes to the details block" t_routed
 t_unrouted_med() {
   rc "$(printf '%s\n' "$(f structure.argument-order MEDIUM main.tf 43 'T.' 'M.' "$PRE")" | list premed)" "$(R556 premed)"
   [ "$(tier)" = STANDARD ] && grep -qF -- '- `structure.argument-order` - `main.tf:43` - T.' "$O/comment.md"
 }
-t_unrouted_med; check "tiers: a pre-existing finding above LOW renders as a finding" $?
-rc "$(F556)" "$(R556 budget '.coverage.unplanned[0].reason = "budget"')"; std "an unlisted reason class"
-rc "$(F556)" "$(R556 vgap '.verify_gaps = [{dir: "examples/a", reason: "init failed"}] | .examples.validated = 8')"; std "a cause outside the table (a verification gap)"
-rc "$(F556)" "$(R556 patch)" "$(host patch '.could_not_run = ['"$CUT"', {kind: "patch-unavailable", path: "main.tf"}]')"; std "a cause outside the table (a patch unavailable)"
-rc "$(F556)" "$(R556 thr)" "$(host thr '.could_not_run = ['"$CUT"'] | .unresolved_threads = [{path: "a.tf", line: 1}]')"; std "an unresolved thread"
-rc "$(F556)" "$(R556 noex 'del(.examples)')"; std "a run file without example counts"
-rc "$(printf '%s\n' "$(f review.tool-disputed LOW main.tf 43 'D.' 'no code change: decide.')" | list disp)" "$(R556 disp2 '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"; std "a disputed note"
+if ordinary_cases; then
+  t_unrouted_med; check "tiers: a pre-existing finding above LOW renders as a finding" $?
+  rc "$(F556)" "$(R556 budget '.coverage.unplanned[0].reason = "budget"')"; std "an unlisted reason class"
+  rc "$(F556)" "$(R556 vgap '.verify_gaps = [{dir: "examples/a", reason: "init failed"}] | .examples.validated = 8')"; std "a cause outside the table (a verification gap)"
+  rc "$(F556)" "$(R556 patch)" "$(host patch '.could_not_run = ['"$CUT"', {kind: "patch-unavailable", path: "main.tf"}]')"; std "a cause outside the table (a patch unavailable)"
+  rc "$(F556)" "$(R556 thr)" "$(host thr '.could_not_run = ['"$CUT"'] | .unresolved_threads = [{path: "a.tf", line: 1}]')"; std "an unresolved thread"
+  rc "$(F556)" "$(R556 noex 'del(.examples)')"; std "a run file without example counts"
+  rc "$(printf '%s\n' "$(f review.tool-disputed LOW main.tf 43 'D.' 'no code change: decide.')" | list disp)" "$(R556 disp2 '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"; std "a disputed note"
+fi
 t_g0() {
   rc "$(F556)" "$(R556 g0 '.coverage.unplanned = [{dir: "examples/a", reason: "plan gate G0"}, {dir: "examples/b", reason: "plan gate G2"}]')"
   [ "$(tier)" = COMPACT ] && grep -qF 'Not checked: the description past 8000 bytes (200 cut), 1 of 9 examples not planned (example code is not run with credentials outside an isolated runner; a limit of the review, not a finding), 1 of 9 examples not planned (they hold files the safety checks refuse, such as state, override or variable files).' "$O/comment.md" &&
     grep -qxF 'To get a conclusive review: shorten the description under 8000 bytes, plan the 1 skipped example in runner mode, an isolated container, and remove the refused files from the 1 example.' "$O/comment.md"
 }
-t_g0; check "tiers: a G0 example gets its own clause, never the runner clause" $?
+ordinary_case "tiers: a G0 example gets its own clause, never the runner clause" t_g0
 t_noplan() {
   rc "$NONE" "$(runf noplan '.examples = {count: 2, skipped: 0, validated: 2}
     | .coverage = {class: "none", inert: false, unplanned: [{dir: "examples/b", reason: "no AWS profile named"}, {dir: "examples/a", reason: "no AWS profile named"}]}')" "$HOST"
@@ -1933,19 +2111,19 @@ t_noplan() {
     '**Not approved. A maintainer must check the points below before merge.** Not checked: no plan was run (no AWS profile named).' '' 'To get a conclusive review: name an AWS profile.' '' \
     '<details><summary>Evidence and notes</summary>' '' '- Not planned: `examples/a`, `examples/b`.' '</details>')
 }
-t_noplan; check "tiers: coverage none for want of a profile, byte for byte" $?
+ordinary_case "tiers: coverage none for want of a profile, byte for byte" t_noplan
 t_names() {
   rc "$(F556)" "$(R556 names '.coverage.unplanned = [{dir: "examples/z", reason: "plan gate G1"}, {dir: "examples/b c", reason: "plan gate G1"},
       {dir: "examples/a", reason: "plan gate G1"}, {dir: "examples/m", reason: "plan gate G1"}, {dir: "examples/k", reason: "plan gate G1"}]')"
   [ "$(tier)" = COMPACT ] && grep -qxF -- '- Not planned: `examples/a`, name withheld, `examples/k`, +2.' "$O/comment.md" &&
     ! grep -qF 'examples/z' "$O/comment.md" && ! grep -qF 'my mod' "$O/comment.md"
 }
-t_names; check "tiers: names allowlisted and sorted, at most three and the count, a name outside the charset withheld" $?
+ordinary_case "tiers: names allowlisted and sorted, at most three and the count, a name outside the charset withheld" t_names
 t_withheld_loc() {
   rc "$(F556 '{file: "my mod/main.tf"}')" "$(R556 wloc '.behaviour.triggers[0].file = "my mod/main.tf"')"
   [ "$(tier)" = COMPACT ] && grep -qF -- '- Behaviour change at name withheld reported: judged in F-001 (12 differences).' "$O/comment.md"
 }
-t_withheld_loc; check "tiers: a trigger location outside the charset is withheld in the details block" $?
+ordinary_case "tiers: a trigger location outside the charset is withheld in the details block" t_withheld_loc
 # Text over a COMPACT cap renders STANDARD in place of a COMPACT-eligible body, with one line
 # that names every offender; nothing is cut.
 over() { # name, findings, assessment file, want message
@@ -1954,19 +2132,25 @@ over() { # name, findings, assessment file, want message
     printf '%s\n' "$MSG" | grep -F "$FALLBACK" | grep -qF "$3" && [ -s "$O/result.json" ]; echo $?)"
 }
 { head -c 351 /dev/zero | tr '\0' a; echo; } > "$TMP/a-351.txt"
-over "$(F556)" "$TMP/a-351.txt" 'the assessment is 351 characters, limit 350' "an assessment over 350 characters"
+if ordinary_cases; then
+  over "$(F556)" "$TMP/a-351.txt" 'the assessment is 351 characters, limit 350' "an assessment over 350 characters"
+fi
 printf 'One.\n\nTwo.\n' > "$TMP/a-2p.txt"
-over "$(F556)" "$TMP/a-2p.txt" 'the assessment is more than one paragraph, limit one' "an assessment of two paragraphs"
-over "$(F556 "{summary: \"$(head -c 201 /dev/zero | tr '\0' s)\"}")" "$TMP/assess-556.txt" 'finding F-001 summary is 201 characters, limit 200' "a summary over 200 characters"
-over "$(F556 "{suggested_fix: \"$(head -c 251 /dev/zero | tr '\0' s)\"}")" "$TMP/assess-556.txt" 'finding F-001 suggested_fix is 251 characters, limit 250' "a fix over 250 characters"
+if ordinary_cases; then
+  over "$(F556)" "$TMP/a-2p.txt" 'the assessment is more than one paragraph, limit one' "an assessment of two paragraphs"
+  over "$(F556 "{summary: \"$(head -c 201 /dev/zero | tr '\0' s)\"}")" "$TMP/assess-556.txt" 'finding F-001 summary is 201 characters, limit 200' "a summary over 200 characters"
+  over "$(F556 "{suggested_fix: \"$(head -c 251 /dev/zero | tr '\0' s)\"}")" "$TMP/assess-556.txt" 'finding F-001 suggested_fix is 251 characters, limit 250' "a fix over 250 characters"
+fi
 # A needs decision: fix keeps the 600 the length targets give it: one of 409 characters, the
 # length that once forced STANDARD, renders COMPACT, and one of 600 still does.
 ND409="needs decision: $(head -c 393 /dev/zero | tr '\0' d)"
 t_nd409() { rc "$(F556 "{suggested_fix: \"$ND409\"}")" "$(R556 nd409)"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && grep -qxF -- "  - Fix: $ND409" "$O/comment.md"; }
-t_nd409; check "tiers: a needs decision fix of 409 characters renders COMPACT" $?
+ordinary_case "tiers: a needs decision fix of 409 characters renders COMPACT" t_nd409
 t_nd600() { rc "$(F556 "{suggested_fix: \"needs decision: $(head -c 584 /dev/zero | tr '\0' d)\"}")" "$(R556 nd600)"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ]; }
-t_nd600; check "tiers: a needs decision fix of 600 characters renders COMPACT" $?
-over "$(F556 "{suggested_fix: \"Needs decision: $(head -c 393 /dev/zero | tr '\0' d)\"}")" "$TMP/assess-556.txt" 'finding F-001 suggested_fix is 409 characters, limit 250' "a fix of 409 characters without the exact needs decision prefix"
+if ordinary_cases; then
+  t_nd600; check "tiers: a needs decision fix of 600 characters renders COMPACT" $?
+  over "$(F556 "{suggested_fix: \"Needs decision: $(head -c 393 /dev/zero | tr '\0' d)\"}")" "$TMP/assess-556.txt" 'finding F-001 suggested_fix is 409 characters, limit 250' "a fix of 409 characters without the exact needs decision prefix"
+fi
 # Every offender in one message, in input order, each with its length and its limit.
 t_over_all() {
   jq --arg s1 "$(head -c 201 /dev/zero | tr '\0' s)" --arg x1 "$(head -c 260 /dev/zero | tr '\0' x)" \
@@ -1976,7 +2160,7 @@ t_over_all() {
   [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && [ "$(printf '%s\n' "$MSG" | sed -n '1p')" = 'rendered STANDARD, over the COMPACT limits: the assessment is 351 characters, limit 350; finding F-001 summary is 201 characters, limit 200; finding F-001 suggested_fix is 260 characters, limit 250; finding F-002 summary is 230 characters, limit 200' ] &&
     [ "$(printf '%s\n' "$MSG" | wc -l | tr -d ' ')" = 2 ] && grep -qxF -- "$(head -c 201 /dev/zero | tr '\0' s)" <(jq -r '.[0].summary' "$O/findings.json")
 }
-t_over_all; check "fallback: COMPACT every offender named in one line with its length and limit, the text kept whole" $?
+ordinary_case "fallback: COMPACT every offender named in one line with its length and limit, the text kept whole" t_over_all
 # The live case: one summary of 227 characters in a COMPACT-eligible run renders the STANDARD body
 # the same inputs render with --standard, plus the fallback line.
 t_227() {
@@ -1987,13 +2171,13 @@ t_227() {
   [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && cmp -s "$O/comment.md" "$TMP/want-227.md" &&
     [ "$(printf '%s\n' "$MSG" | sed -n '1p')" = 'rendered STANDARD, over the COMPACT limits: finding F-001 summary is 227 characters, limit 200' ]
 }
-t_227; check "fallback: a COMPACT-eligible run with a summary of 227 characters renders STANDARD with the note" $?
+ordinary_case "fallback: a COMPACT-eligible run with a summary of 227 characters renders STANDARD with the note" t_227
 # Over a STANDARD cap the input is still refused: the message names the finding, field, length and limit.
 t_std_fix() {
   render "$(F556 "{suggested_fix: \"needs decision: $(head -c 589 /dev/zero | tr '\0' d)\"}")" "$H556" "" "$(R556 std605)" "$TMP/assess-556.txt"
   [ "$ST" = 2 ] && empty_out && [ "$MSG" = 'render-comment.sh: over the STANDARD limits: finding F-001 suggested_fix is 605 characters, limit 600; send the finding back to the reviewer' ]
 }
-t_std_fix; check "refused: STANDARD a fix of 605 characters, the message names the finding, field, length and limit" $?
+ordinary_case "refused: STANDARD a fix of 605 characters, the message names the finding, field, length and limit" t_std_fix
 
 # The band of compat.claim-contradicts-analysis (quoted-claims.md): one below the highest compat.*
 # code finding, compat.break-unexplained aside, and never without one. Above it, refused.
@@ -2003,30 +2187,34 @@ band_refused() { # name, findings
   check "refused: $1" "$([ "$ST" = 2 ] && empty_out && [ "$MSG" = "$BAND_MSG" ]; echo $?)"
 }
 t_band_low() { render "$({ f compat.expression-behaviour-changed LOW main.tf 1 "S." "F."; f compat.claim-contradicts-analysis HIGH . null "T." "no code change: G."; } | list band-low)"; [ "$ST" = 2 ] && empty_out && [ "$MSG" = "$BAND_MSG" ]; }
-t_band_low; check "refused: a HIGH description finding beside a LOW code finding" $?
-band_refused "a description finding with no compat.* code finding" "$({ f compat.break-unexplained MEDIUM . null "S." "no code change: F."; f compat.claim-contradicts-analysis LOW . null "T." "no code change: G."; } | list band-none)"
-render "$({ f compat.variable-removed HIGH a.tf 1 "S." "F."; f compat.expression-behaviour-changed LOW b.tf 2 "U." "H."
-  f compat.claim-contradicts-analysis MEDIUM . null "T." "no code change: G."; } | list band-ok)"
-check "band: a MEDIUM description finding below the highest code finding, HIGH, is accepted" "$([ "$ST" = 0 ] && [ "$(rule)" = 2 ]; echo $?)"
-render "$(F556 "{summary: \"$(head -c 201 /dev/zero | tr '\0' s)\"}")" "$H556" "" "$(R556 over-std)" "$TMP/a-351.txt" --standard
-check "tiers: the same text passes in STANDARD with --standard" "$([ "$ST" = 0 ] && [ "$(tier)" = STANDARD ]; echo $?)"
-render "$(F556 "{summary: \"$(head -c 501 /dev/zero | tr '\0' s)\"}")" "$H556" "" "$(R556 over-501)" "" --standard
-check "refused: STANDARD a summary over 500 characters, the message names the finding, the limit and the tier" "$([ "$ST" = 2 ] && empty_out && [ "$MSG" = 'render-comment.sh: over the STANDARD limits: finding F-001 summary is 501 characters, limit 500; send the finding back to the reviewer' ]; echo $?)"
+if ordinary_cases; then
+  t_band_low; check "refused: a HIGH description finding beside a LOW code finding" $?
+  band_refused "a description finding with no compat.* code finding" "$({ f compat.break-unexplained MEDIUM . null "S." "no code change: F."; f compat.claim-contradicts-analysis LOW . null "T." "no code change: G."; } | list band-none)"
+  render "$({ f compat.variable-removed HIGH a.tf 1 "S." "F."; f compat.expression-behaviour-changed LOW b.tf 2 "U." "H."
+    f compat.claim-contradicts-analysis MEDIUM . null "T." "no code change: G."; } | list band-ok)"
+  check "band: a MEDIUM description finding below the highest code finding, HIGH, is accepted" "$([ "$ST" = 0 ] && [ "$(rule)" = 2 ]; echo $?)"
+  render "$(F556 "{summary: \"$(head -c 201 /dev/zero | tr '\0' s)\"}")" "$H556" "" "$(R556 over-std)" "$TMP/a-351.txt" --standard
+  check "tiers: the same text passes in STANDARD with --standard" "$([ "$ST" = 0 ] && [ "$(tier)" = STANDARD ]; echo $?)"
+  render "$(F556 "{summary: \"$(head -c 501 /dev/zero | tr '\0' s)\"}")" "$H556" "" "$(R556 over-501)" "" --standard
+  check "refused: STANDARD a summary over 500 characters, the message names the finding, the limit and the tier" "$([ "$ST" = 2 ] && empty_out && [ "$MSG" = 'render-comment.sh: over the STANDARD limits: finding F-001 summary is 501 characters, limit 500; send the finding back to the reviewer' ]; echo $?)"
+fi
 t_approve() {
   rc "$NONE" "$(runf appr '.plan_ran = true | .examples = {count: 9, skipped: 0, validated: 9}')" "$HOST"
   [ "$(tier)" = COMPACT ] && [ "$(verdict)" = "approve APPROVE" ] &&
     cmp -s "$O/comment.md" <(printf '%s\n' "$(cat "$TMP/assess-556.txt")" '' '**Good to merge.** `validate` passed in all 9 examples; 9 were planned.')
 }
-t_approve; check "tiers: approve, K equals M, byte for byte" $?
+ordinary_case "tiers: approve, K equals M, byte for byte" t_approve
 t_nits() {
   rc "$(printf '%s\n' "$(f structure.grouping LOW a.tf 1 'S.' 'F.')" | list nits)" "$(runf nits '.plan_ran = true | .examples = {count: 9, skipped: 0, validated: 8}')" "$HOST"
   [ "$(tier)" = COMPACT ] && [ "$(rule)" = 7 ] && cmp -s "$O/comment.md" <(printf '%s\n' "$(cat "$TMP/assess-556.txt")" '' \
     '**Good to merge, with nits.** `validate` passed in 8 of 9 examples; 9 were planned.' '' '- LOW `structure.grouping` `a.tf:1` - S.' '  - Fix: F.')
 }
-t_nits; check "tiers: approve with nits, K below M, byte for byte" $?
-refused "example counts with more validated than verified" "$G" "" "" "$(runf exbad '.examples = {count: 2, skipped: 0, validated: 2} | .verify_gaps = [{dir: "examples/a", reason: "init failed"}]')"
-refused "example counts below the unplanned examples" "$G" "" "" "$(runf exbad2 '.examples = {count: 1, skipped: 0, validated: 1} | .coverage = {class: "none", inert: false, unplanned: [{dir: "a", reason: "budget"}, {dir: "b", reason: "budget"}]}')"
-refused "an unknown argument after --standard" "$G" "" "" "" "" --standard --compact
+if ordinary_cases; then
+  t_nits; check "tiers: approve with nits, K below M, byte for byte" $?
+  refused "example counts with more validated than verified" "$G" "" "" "$(runf exbad '.examples = {count: 2, skipped: 0, validated: 2} | .verify_gaps = [{dir: "examples/a", reason: "init failed"}]')"
+  refused "example counts below the unplanned examples" "$G" "" "" "$(runf exbad2 '.examples = {count: 1, skipped: 0, validated: 1} | .coverage = {class: "none", inert: false, unplanned: [{dir: "a", reason: "budget"}, {dir: "b", reason: "budget"}]}')"
+  refused "an unknown argument after --standard" "$G" "" "" "" "" --standard --compact
+fi
 # Examples skipped as a version bump only count among the selected examples: 6 selected, 5 of
 # them skipped, 1 verified that passed validate, 3 not planned renders, each count stated once.
 t_vbump() {
@@ -2035,11 +2223,15 @@ t_vbump() {
     cmp -s "$O/comment.md" <(sed -e 's/`validate` passed in all 9 examples; 6 were planned\./`validate` passed in 1 of 6 examples and 5 were skipped as a version bump only; 3 were planned./' \
       -e 's/3 of 9 examples not planned/3 of 6 examples not planned/' "$TMP/want-556.md")
 }
-t_vbump; check "examples: 5 of 6 skipped as a version bump only and 3 not planned render, byte for byte" $?
-refused "example counts of the verified examples only, below the unplanned examples" "$(F556)" "$H556" "" "$(R556 vbump1 '.examples = {count: 1, skipped: 0, validated: 1}')"
+if ordinary_cases; then
+  t_vbump; check "examples: 5 of 6 skipped as a version bump only and 3 not planned render, byte for byte" $?
+  refused "example counts of the verified examples only, below the unplanned examples" "$(F556)" "$H556" "" "$(R556 vbump1 '.examples = {count: 1, skipped: 0, validated: 1}')"
+fi
 t_exbad3() { render "$G" "" "" "$(runf exbad3 '.examples = {count: 6, skipped: 5, validated: 2}')"; [ "$ST" = 2 ] && empty_out; }
-t_exbad3; check "refused: example counts with more validated and skipped than selected" $?
-refused "example counts without the skipped count" "$G" "" "" "$(runf exbad4 '.examples = {count: 2, validated: 2}')"
+if ordinary_cases; then
+  t_exbad3; check "refused: example counts with more validated and skipped than selected" $?
+  refused "example counts without the skipped count" "$G" "" "" "$(runf exbad4 '.examples = {count: 2, validated: 2}')"
+fi
 
 # The plan pass mode (plan-pass.md, Runner or laptop): runner mode still refuses what a gate hit
 # there names, so the runner clause is advice only after a laptop-mode pass. A gate hit after a
@@ -2049,43 +2241,51 @@ t_runner() {
   std0 && [ "$(rule)" = 4 ] && ! grep -qF 'runner mode' "$O/comment.md" &&
     grep -qxF -- '- 2 examples were not planned: plan gate G1.' "$O/comment.md"
 }
-t_runner; check "tiers: a gate hit after a runner-mode pass forces STANDARD with no runner advice" $?
-rc "$(F556)" "$(R556 nomode 'del(.plan_mode)')"
-check "tiers: a gate hit with no plan mode forces STANDARD with no runner advice" "$(std0 && ! grep -qF 'runner mode' "$O/comment.md"; echo $?)"
-rc "$(F556)" "$(R556 g0run '.plan_mode = "runner" | .coverage.unplanned = [{dir: "examples/a", reason: "plan gate G0"}]')"
-check "tiers: a G0 hit after a runner-mode pass forces STANDARD" "$(std0; echo $?)"
-refused "a plan mode outside the two" "$G" "" "" "$(runf badmode '.plan_mode = "cloud"')"
+if ordinary_cases; then
+  t_runner; check "tiers: a gate hit after a runner-mode pass forces STANDARD with no runner advice" $?
+  rc "$(F556)" "$(R556 nomode 'del(.plan_mode)')"
+  check "tiers: a gate hit with no plan mode forces STANDARD with no runner advice" "$(std0 && ! grep -qF 'runner mode' "$O/comment.md"; echo $?)"
+  rc "$(F556)" "$(R556 g0run '.plan_mode = "runner" | .coverage.unplanned = [{dir: "examples/a", reason: "plan gate G0"}]')"
+  check "tiers: a G0 hit after a runner-mode pass forces STANDARD" "$(std0; echo $?)"
+  refused "a plan mode outside the two" "$G" "" "" "$(runf badmode '.plan_mode = "cloud"')"
+fi
 t_one() {
   rc "$(F556)" "$(R556 one1 '.coverage.unplanned = [{dir: "examples/a", reason: "plan gate G3"}]')"
   [ "$(tier)" = COMPACT ] && grep -qxF 'To get a conclusive review: shorten the description under 8000 bytes, and plan the 1 skipped example in runner mode, an isolated container.' "$O/comment.md"
 }
-t_one; check "tiers: one gated example takes the one form" $?
+ordinary_case "tiers: one gated example takes the one form" t_one
 # also_categories: the version floor condition reads every category of a merged trigger.
 t_alsofloor() {
   rc "$(F556)" "$(R556 also '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 5, category: "literal-argument-change", also_categories: ["provider-version-floor-change"], state: "verified"}]')"
   std0
 }
-t_alsofloor; check "tiers: a version floor change among also_categories forces STANDARD" $?
-rc "$(F556)" "$(R556 also2 '.behaviour.triggers += [{id: "T-002", file: "x.tf", line: 5, category: "literal-argument-change", also_categories: ["default-change"], state: "verified"}]')"
-check "tiers: another category among also_categories keeps COMPACT" "$([ "$(tier)" = COMPACT ]; echo $?)"
-refused "an also_categories entry outside the list" "$(F556)" "$H556" "" "$(R556 alsobad '.behaviour.triggers[0].also_categories = ["cosmetic"]')"
-refused "an also_categories entry twice" "$(F556)" "$H556" "" "$(R556 alsodup '.behaviour.triggers[0].also_categories = ["default-change", "default-change"]')"
-refused "an empty also_categories" "$(F556)" "$H556" "" "$(R556 alsoempty '.behaviour.triggers[0].also_categories = []')"
+if ordinary_cases; then
+  t_alsofloor; check "tiers: a version floor change among also_categories forces STANDARD" $?
+  rc "$(F556)" "$(R556 also2 '.behaviour.triggers += [{id: "T-002", file: "x.tf", line: 5, category: "literal-argument-change", also_categories: ["default-change"], state: "verified"}]')"
+  check "tiers: another category among also_categories keeps COMPACT" "$([ "$(tier)" = COMPACT ]; echo $?)"
+  refused "an also_categories entry outside the list" "$(F556)" "$H556" "" "$(R556 alsobad '.behaviour.triggers[0].also_categories = ["cosmetic"]')"
+  refused "an also_categories entry twice" "$(F556)" "$H556" "" "$(R556 alsodup '.behaviour.triggers[0].also_categories = ["default-change", "default-change"]')"
+  refused "an empty also_categories" "$(F556)" "$H556" "" "$(R556 alsoempty '.behaviour.triggers[0].also_categories = []')"
+fi
 # The grammar: differences and a digest belong to an unverifiable trigger, and explains to a digest.
 t_passdiff() { rc "$(F556)" "$(R556 passd '.behaviour.triggers[0].state = "verified"')"; [ "$ST" = 2 ] && empty_out; }
-t_passdiff; check "refused: a verified trigger with outstanding differences and a digest" $?
-refused "a covered trigger with a digest" "$(F556)" "$H556" "" "$(R556 covd '.behaviour.triggers[0].state = "covered"')"
-refused "an inert trigger with outstanding differences" "$(F556)" "$H556" "" "$(R556 inertd '.behaviour.triggers[0] |= (.state = "inert" | del(.evidence_digest))')"
+if ordinary_cases; then
+  t_passdiff; check "refused: a verified trigger with outstanding differences and a digest" $?
+  refused "a covered trigger with a digest" "$(F556)" "$H556" "" "$(R556 covd '.behaviour.triggers[0].state = "covered"')"
+  refused "an inert trigger with outstanding differences" "$(F556)" "$H556" "" "$(R556 inertd '.behaviour.triggers[0] |= (.state = "inert" | del(.evidence_digest))')"
+fi
 t_nodig() { rc "$(printf '%s\n' "$(f compat.expression-behaviour-changed LOW main.tf 156 S. F. "$(jq -nc --argjson i "$IDS" '{explains: $i}')")" | list nodig)" "$(R556 nodig)"; [ "$ST" = 2 ] && empty_out; }
-t_nodig; check "refused: a finding with explains and no evidence_digest" $?
-refused "a finding with an evidence_digest and no explains" "$(printf '%s\n' "$(f compat.expression-behaviour-changed LOW main.tf 156 S. F. "{\"evidence_digest\": \"$DIG\"}")" | list digonly)" "$H556" "" "$(R556 digonly)"
+if ordinary_cases; then
+  t_nodig; check "refused: a finding with explains and no evidence_digest" $?
+  refused "a finding with an evidence_digest and no explains" "$(printf '%s\n' "$(f compat.expression-behaviour-changed LOW main.tf 156 S. F. "{\"evidence_digest\": \"$DIG\"}")" | list digonly)" "$H556" "" "$(R556 digonly)"
+fi
 # The predates line is in the details block, so its location is allowlisted too.
 t_predloc() {
   rc "$(printf '%s\n' "$(f structure.argument-order LOW 'my mod/x.tf' 4 'T.' 'M.' "$PRE")" | list predloc)" \
     "$(R556 predloc '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"
   [ "$(tier)" = COMPACT ] && grep -qxF -- '- Predates this change: `structure.argument-order` at name withheld - T.' "$O/comment.md"
 }
-t_predloc; check "tiers: a predates location outside the charset is withheld" $?
+ordinary_case "tiers: a predates location outside the charset is withheld" t_predloc
 # The examples jq of SKILL.md, Step 10, on verify-pass.sh output of the shape verify-pass.md gives:
 # only verified directories count, and validated counts those whose head validate exited 0.
 t_examples_jq() {
@@ -2097,7 +2297,7 @@ t_examples_jq() {
       {dir: "examples/d", reason: "skipped-symlink", affected: "all", head: null, base: null, outside: false}]}' |
     jq -c "$q" | grep -qxF '{"count":2,"validated":1}'
 }
-t_examples_jq; check "SKILL.md: the examples jq counts verified directories only, on the verify-pass output shape" $?
+ordinary_case "SKILL.md: the examples jq counts verified directories only, on the verify-pass output shape" t_examples_jq
 
 # Case functions for the self-check below.
 t_floorcat() { rc "$(F556)" "$(R556 floorcat2 '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 5, category: "provider-version-floor-change", state: "verified"}]')"; [ "$(tier)" = STANDARD ]; }
@@ -2182,22 +2382,24 @@ Dropping `compact()` fixes the plan: with an unknown group id the base kept the 
 </details>
 EOF
 t_cov_gold() { rc "$(F556C)" "$(R556K kgold)" "$H556N"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && [ "$(rule)" = 7 ] && cmp -s "$O/comment.md" "$TMP/want-556k.md"; }
-t_cov_gold; check "covered: pull request 556 with its skips covered renders COMPACT at rule 7, byte for byte" $?
+ordinary_case "covered: pull request 556 with its skips covered renders COMPACT at rule 7, byte for byte" t_cov_gold
 # Two examples skipped as a version bump only are a decision, no unknown: the skips stay covered.
 t_cov_vbump() {
   rc "$(F556C)" "$(R556K kvbump '.examples = {count: 9, skipped: 2, validated: 7}')" "$H556N"
   [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && [ "$(rule)" = 7 ] &&
     cmp -s "$O/comment.md" <(sed 's/`validate` passed in all 9 examples; 6 were planned\./`validate` passed in 7 of 9 examples and 2 were skipped as a version bump only; 6 were planned./' "$TMP/want-556k.md")
 }
-t_cov_vbump; check "covered: version bump skips keep the covered skips at rule 7, byte for byte" $?
-check "covered: approve with nits proposes COMMENT" "$([ "$(verdict)" = "approve with nits COMMENT" ]; echo $?)"
-check "covered: findings.json lists the routed finding last" "$(jq -e 'map(.id) == ["F-001", "F-002", "F-003"]' "$O/findings.json" > /dev/null; echo $?)"
+if ordinary_cases; then
+  t_cov_vbump; check "covered: version bump skips keep the covered skips at rule 7, byte for byte" $?
+  check "covered: approve with nits proposes COMMENT" "$([ "$(verdict)" = "approve with nits COMMENT" ]; echo $?)"
+  check "covered: findings.json lists the routed finding last" "$(jq -e 'map(.id) == ["F-001", "F-002", "F-003"]' "$O/findings.json" > /dev/null; echo $?)"
 
-# The covered lines sit in the collapsed details block, about 80 bytes per skipped example and
-# one witness line of about 130 for all three; the part a reader sees first, above it, takes one
-# sentence and loses the action line, so it stays near the 556 body's own (1723 and 1097 bytes). The 1400 bound of the inconclusive 556 body above is unchanged.
-check "covered: the COMPACT body is at most 2000 bytes, at most 1150 above its details block" \
-  "$([ "$(wc -c < "$TMP/want-556k.md")" -le 2000 ] && [ "$(awk '/^<details>/ { exit } { print }' "$TMP/want-556k.md" | wc -c)" -le 1150 ]; echo $?)"
+  # The covered lines sit in the collapsed details block, about 80 bytes per skipped example and
+  # one witness line of about 130 for all three; the part a reader sees first, above it, takes one
+  # sentence and loses the action line, so it stays near the 556 body's own (1723 and 1097 bytes). The 1400 bound of the inconclusive 556 body above is unchanged.
+  check "covered: the COMPACT body is at most 2000 bytes, at most 1150 above its details block" \
+    "$([ "$(wc -c < "$TMP/want-556k.md")" -le 2000 ] && [ "$(awk '/^<details>/ { exit } { print }' "$TMP/want-556k.md" | wc -c)" -le 1150 ]; echo $?)"
+fi
 
 # unch name, findings, run [, host] [, checks]: the covered run file renders the body, verdict and
 # tier of the same run file without the covered keys.
@@ -2240,36 +2442,40 @@ t_cov_review() {
     summary: "S.", suggested_fix: "F.", source: "llm"}]' "$(F556C)" > "$TMP/f556r.json"
   unch x "$TMP/f556r.json" "$(R556K krev)"
 }
-for c in "one skipped example not covered:partial" "a runner-mode plan pass:runner" "no plan mode:nomode" \
-  "a G0 example among the skips:g0" "an example not planned for want of a profile:noprof" \
-  "a refuted claim:refuted" "a refuted trigger:reftrig" "an unverifiable claim:uvclaim" "an unverifiable trigger:uvtrig" \
-  "a behaviour step that did not run:notrun" "no behaviour object:nobeh" "triggers over the cap:capped" \
-  "no trigger and no claim:zero" "validate passed in fewer examples than selected:validated" "a verification gap:vgap" \
-  "a triage run:triage" "an inert change:inert" "skip_head_sha of another head:head" \
-  "a witness that is one of the skipped examples:witself" "a covered entry under another gate:gate" \
-  "a covered entry that is no skip:extra" "an example listed twice as not planned:dup" "the description cut:cut" \
-  "a patch unavailable:patch" "a host signal unknown:signal" "the checks unknown:checks" "a review.* finding:review"; do
-  "t_cov_${c##*:}"; check "covered: ${c%:*} leaves the body as without covered_skips" $?
-done
-t_cov_refuted; check "covered: a refuted claim still blocks at rule 2" "$([ "$(rule)" = 2 ]; echo $?)"
+if ordinary_cases; then
+  for c in "one skipped example not covered:partial" "a runner-mode plan pass:runner" "no plan mode:nomode" \
+    "a G0 example among the skips:g0" "an example not planned for want of a profile:noprof" \
+    "a refuted claim:refuted" "a refuted trigger:reftrig" "an unverifiable claim:uvclaim" "an unverifiable trigger:uvtrig" \
+    "a behaviour step that did not run:notrun" "no behaviour object:nobeh" "triggers over the cap:capped" \
+    "no trigger and no claim:zero" "validate passed in fewer examples than selected:validated" "a verification gap:vgap" \
+    "a triage run:triage" "an inert change:inert" "skip_head_sha of another head:head" \
+    "a witness that is one of the skipped examples:witself" "a covered entry under another gate:gate" \
+    "a covered entry that is no skip:extra" "an example listed twice as not planned:dup" "the description cut:cut" \
+    "a patch unavailable:patch" "a host signal unknown:signal" "the checks unknown:checks" "a review.* finding:review"; do
+    "t_cov_${c##*:}"; check "covered: ${c%:*} leaves the body as without covered_skips" $?
+  done
+  t_cov_refuted; check "covered: a refuted claim still blocks at rule 2" "$([ "$(rule)" = 2 ]; echo $?)"
+fi
 
 # A malformed covered_skips is refused: exit 2, nothing written.
 kref() { refused "covered_skips $1" "$(F556C)" "$H556N" "" "$(R556K "kbad-$oc" "$2")"; }
-kref "that is not a list" '.coverage.covered_skips = {}'
-kref "with an extra key" '.coverage.covered_skips[0].extra = 1'
-kref "with no witness" '.coverage.covered_skips[0].witnesses = []'
-kref "with a witness missing its address" 'del(.coverage.covered_skips[0].witnesses[0].address)'
-kref "with an attribute outside the name grammar" '.coverage.covered_skips[0].witnesses[0].attribute = "Vpc-Ids"'
-kref "with a G0 gate" '.coverage.covered_skips[0].gate = "G0"'
-kref "with an absolute directory" '.coverage.covered_skips[0].dir = "/examples/mysql"'
-kref "with a path out of the directory" '.coverage.covered_skips[0].path = "../main.tf"'
-kref "with a backtick in an address" '.coverage.covered_skips[0].witnesses[0].address = "module.a`b"'
-kref "with an address over 300 characters" '.coverage.covered_skips[0].witnesses[0].address = ("a" * 301)'
-kref "with no skip_head_sha" 'del(.coverage.skip_head_sha)'
-kref "with an upper-case skip_base_sha" '.coverage.skip_base_sha |= ascii_upcase'
-kref "with a short skip_head_sha" '.coverage.skip_head_sha |= .[:7]'
+if ordinary_cases; then
+  kref "that is not a list" '.coverage.covered_skips = {}'
+  kref "with an extra key" '.coverage.covered_skips[0].extra = 1'
+  kref "with no witness" '.coverage.covered_skips[0].witnesses = []'
+  kref "with a witness missing its address" 'del(.coverage.covered_skips[0].witnesses[0].address)'
+  kref "with an attribute outside the name grammar" '.coverage.covered_skips[0].witnesses[0].attribute = "Vpc-Ids"'
+  kref "with a G0 gate" '.coverage.covered_skips[0].gate = "G0"'
+  kref "with an absolute directory" '.coverage.covered_skips[0].dir = "/examples/mysql"'
+  kref "with a path out of the directory" '.coverage.covered_skips[0].path = "../main.tf"'
+  kref "with a backtick in an address" '.coverage.covered_skips[0].witnesses[0].address = "module.a`b"'
+  kref "with an address over 300 characters" '.coverage.covered_skips[0].witnesses[0].address = ("a" * 301)'
+  kref "with no skip_head_sha" 'del(.coverage.skip_head_sha)'
+  kref "with an upper-case skip_base_sha" '.coverage.skip_base_sha |= ascii_upcase'
+  kref "with a short skip_head_sha" '.coverage.skip_head_sha |= .[:7]'
+fi
 t_cov_shaonly() { render "$(F556C)" "$H556N" "" "$(R556K kshaonly 'del(.coverage.covered_skips)')" "$TMP/assess-556.txt"; [ "$ST" = 2 ] && empty_out; }
-t_cov_shaonly; check "refused: the skip SHAs without covered_skips" $?
+ordinary_case "refused: the skip SHAs without covered_skips" t_cov_shaonly
 t_cov_badshape() { render "$(F556C)" "$H556N" "" "$(R556K kshape '.coverage.covered_skips[0].extra = 1')" "$TMP/assess-556.txt"; [ "$ST" = 2 ] && empty_out; }
 # A gate hit in a downloaded module is no base measurement: its line names neither a path nor a
 # base, in either tier.
@@ -2281,7 +2487,7 @@ t_cov_dl() {
   [ "$ST" = 0 ] && grep -qxF -- "$DLLINE" "$O/comment.md" &&
     grep -qxF -- '- Not planned: `examples/s3-import` (G1 hit in `main.tf`, same at base 89abcde).' "$O/comment.md"
 }
-t_cov_dl; check "covered: a downloaded hit names no path and no base, a measured one both, in both tiers" $?
+ordinary_case "covered: a downloaded hit names no path and no base, a measured one both, in both tiers" t_cov_dl
 # One line per distinct witness: three skips with one witness give one line (the golden); two
 # distinct witnesses give two, in first-seen order, and the sentence says other examples.
 W2='{attribute: "vpc_security_group_ids", example: "examples/postgresql", address: "module.aurora.aws_rds_cluster.this"}'
@@ -2291,10 +2497,12 @@ t_cov_two() {
     [ "$(sed -n 's/^- Covered by: `vpc_security_group_ids` planned in `\(examples\/[a-z]*\)` .*/\1/p' "$O/comment.md" | tr '\n' ' ')" = "examples/autoscaling examples/postgresql " ] &&
     grep -qF '3 of 9 examples were not planned because of the review safety checks; the changed code was planned in other examples (see notes).' "$O/comment.md"
 }
-t_cov_two; check "covered: two distinct witnesses give two lines and say other examples" $?
-t_cov_gold; check "covered: three skips with one witness give one witness line" "$([ "$(grep -c '^- Covered by: ' "$O/comment.md")" = 1 ]; echo $?)"
+if ordinary_cases; then
+  t_cov_two; check "covered: two distinct witnesses give two lines and say other examples" $?
+  t_cov_gold; check "covered: three skips with one witness give one witness line" "$([ "$(grep -c '^- Covered by: ' "$O/comment.md")" = 1 ]; echo $?)"
+fi
 t_cov_dlfalse() { render "$(F556C)" "$H556N" "" "$(R556K kdlf '.coverage.covered_skips[0].downloaded = false')" "$TMP/assess-556.txt"; [ "$ST" = 2 ] && empty_out; }
-t_cov_dlfalse; check "covered: a downloaded false flag is refused" $?
+ordinary_case "covered: a downloaded false flag is refused" t_cov_dlfalse
 
 # Names the pull request controls: allowlisted, else withheld, and an at-sign never reaches the body.
 t_cov_names() {
@@ -2305,12 +2513,12 @@ t_cov_names() {
     grep -qxF -- '- Covered by: `tags` planned in name withheld as name withheld at 0123456.' "$O/comment.md" &&
     grep -qF 'the changed code was planned in other examples (see notes).' "$O/comment.md"
 }
-t_cov_names; check "covered: names outside the charset are withheld" $?
+ordinary_case "covered: names outside the charset are withheld" t_cov_names
 t_cov_leak() {
   rc "$NONE" "$(R556K kleak "$VER"' | .coverage.covered_skips[0].witnesses[0].address = "module.ghp_abc.aws_db_instance.this"')" "$H556N"
   [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'leak scan: ghp_ in the host records'
 }
-t_cov_leak; check "covered: the leak scan runs over the witness lines" $?
+ordinary_case "covered: the leak scan runs over the witness lines" t_cov_leak
 
 # Rule 8 is out of reach while a covered skip exists: rule 7, COMMENT, never APPROVE.
 t_cov_rule8() {
@@ -2320,7 +2528,7 @@ t_cov_rule8() {
       '**Good to merge, with nits.** `validate` passed in all 9 examples; 6 were planned. 3 of 9 examples were not planned because of the review safety checks; the changed code was planned in `examples/autoscaling` (see notes).' '' \
       '<details><summary>Evidence and notes</summary>' '' "$(sed -nE '/^- (Not planned: |Covered by: )/p' "$TMP/want-556k.md")" '- 20 claims verified.' '</details>')
 }
-t_cov_rule8; check "covered: no finding lands at rule 7, proposes COMMENT, COMPACT byte for byte" $?
+ordinary_case "covered: no finding lands at rule 7, proposes COMMENT, COMPACT byte for byte" t_cov_rule8
 t_cov_rule8_std() {
   rc "$NONE" "$(R556K k8s "$VER")" "$H556N" --standard
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] &&
@@ -2328,7 +2536,7 @@ t_cov_rule8_std() {
       'No finding is open, and some examples were not planned. With examples not planned, approve with nits is the best verdict (ladder rule 7). 3 of 9 examples were not planned because of the review safety checks; the changed code was planned in `examples/autoscaling`, as listed below.' '' \
       '### Examples not planned' '' "$(sed -nE '/^- (Not planned: |Covered by: )/p' "$TMP/want-556k.md")")
 }
-t_cov_rule8_std; check "covered: STANDARD with no finding, no What to do, byte for byte" $?
+ordinary_case "covered: STANDARD with no finding, no What to do, byte for byte" t_cov_rule8_std
 
 # STANDARD: the witness lines take the place of the reason clauses in section 5, and the rationale
 # gains the sentence; the rest is the STANDARD body of rule 7.
@@ -2348,15 +2556,17 @@ t_cov_std() {
     '- `structure.argument-order` - `main.tf:43` - `tags` is not the last argument.' '  - Fix: Move `tags` last.' '' \
     '### Examples not planned' '' "$(sed -nE '/^- (Not planned: |Covered by: )/p' "$TMP/want-556k.md")")
 }
-t_cov_std; check "covered: STANDARD lists the witness lines in section 5, byte for byte" $?
+if ordinary_cases; then
+  t_cov_std; check "covered: STANDARD lists the witness lines in section 5, byte for byte" $?
 
-# Rules 0 to 6 run unchanged.
-rc "$(F556 '{severity: "MEDIUM"}')" "$(R556K kmed)" "$H556N"
-check "covered: a MEDIUM finding still blocks at rule 6" "$([ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; echo $?)"
-rc "$(F556 '{severity: "HIGH"}')" "$(R556K khigh)" "$H556N"
-check "covered: a HIGH finding still blocks at rule 2" "$([ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; echo $?)"
-rc "$(F556C)" "$(R556K kthr)" "$(host kthr '.unresolved_threads = [{path: "a.tf", line: 1}]')"
-check "covered: unresolved threads still land at rule 5" "$([ "$(rule)" = 5 ] && [ "$(verdict)" = "changes suggested COMMENT" ]; echo $?)"
+  # Rules 0 to 6 run unchanged.
+  rc "$(F556 '{severity: "MEDIUM"}')" "$(R556K kmed)" "$H556N"
+  check "covered: a MEDIUM finding still blocks at rule 6" "$([ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; echo $?)"
+  rc "$(F556 '{severity: "HIGH"}')" "$(R556K khigh)" "$H556N"
+  check "covered: a HIGH finding still blocks at rule 2" "$([ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; echo $?)"
+  rc "$(F556C)" "$(R556K kthr)" "$(host kthr '.unresolved_threads = [{path: "a.tf", line: 1}]')"
+  check "covered: unresolved threads still land at rule 5" "$([ "$(rule)" = 5 ] && [ "$(verdict)" = "changes suggested COMMENT" ]; echo $?)"
+fi
 
 # The base, the plan pass and the bounds of a covered run.
 t_cov_base() { unch x "$(F556C)" "$(R556K kbase '.coverage.skip_base_sha = "'"$HEAD"'"')"; }
@@ -2370,22 +2580,24 @@ t_cov_w100() {
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(grep -c '^- Covered by: ' "$O/comment.md")" = 100 ]
 }
 t_cov_w101() { unch x "$(F556C)" "$(R556K kw101 '.coverage.covered_skips[0].witnesses += '"$(wits 100)")"; }
-for c in "skip_base_sha other than the merge base:base" "a null merge base:nomb" "a plan pass that did not run:noplan" \
-  "every selected example skipped:allskip" "101 distinct witnesses:w101"; do
-  "t_cov_${c##*:}"; check "covered: ${c%:*} leaves the body as without covered_skips" $?
-done
-t_cov_w100; check "covered: 100 distinct witnesses cover, one line each" $?
+if ordinary_cases; then
+  for c in "skip_base_sha other than the merge base:base" "a null merge base:nomb" "a plan pass that did not run:noplan" \
+    "every selected example skipped:allskip" "101 distinct witnesses:w101"; do
+    "t_cov_${c##*:}"; check "covered: ${c%:*} leaves the body as without covered_skips" $?
+  done
+  t_cov_w100; check "covered: 100 distinct witnesses cover, one line each" $?
 
-# One spelling per path, and each directory once.
-kref "with a trailing slash on dir" '.coverage.covered_skips[0].dir = "examples/mysql/"'
-kref "with a dot segment in a witness example" '.coverage.covered_skips[1].witnesses[0].example = "./examples/mysql"'
-kref "with an empty segment in a witness example" '.coverage.covered_skips[1].witnesses[0].example = "examples//mysql"'
-kref "with a dot segment in path" '.coverage.covered_skips[0].path = "./main.tf"'
-kref "with a dir listed twice" '.coverage.covered_skips[1].dir = "examples/mysql"'
+  # One spelling per path, and each directory once.
+  kref "with a trailing slash on dir" '.coverage.covered_skips[0].dir = "examples/mysql/"'
+  kref "with a dot segment in a witness example" '.coverage.covered_skips[1].witnesses[0].example = "./examples/mysql"'
+  kref "with an empty segment in a witness example" '.coverage.covered_skips[1].witnesses[0].example = "examples//mysql"'
+  kref "with a dot segment in path" '.coverage.covered_skips[0].path = "./main.tf"'
+  kref "with a dir listed twice" '.coverage.covered_skips[1].dir = "examples/mysql"'
+fi
 t_cov_canon() { render "$(F556C)" "$H556N" "" "$(R556K kcanon '.coverage.covered_skips[1].witnesses[0].example = "examples/mysql/"')" "$TMP/assess-556.txt"; [ "$ST" = 2 ] && empty_out; }
-t_cov_canon; check "refused: covered_skips with a witness example that spells a skipped directory another way" $?
+ordinary_case "refused: covered_skips with a witness example that spells a skipped directory another way" t_cov_canon
 t_cov_dupdir() { render "$(F556C)" "$H556N" "" "$(R556K kdupdir '.coverage.covered_skips[1].dir = "examples/mysql" | .coverage.covered_skips[1].gate = "G3"')" "$TMP/assess-556.txt"; [ "$ST" = 2 ] && empty_out; }
-t_cov_dupdir; check "refused: covered_skips with a dir listed twice under the same gate" $?
+ordinary_case "refused: covered_skips with a dir listed twice under the same gate" t_cov_dupdir
 
 # One skip: the one form, the same count in both tiers.
 ONE='.coverage.unplanned = [{dir: "examples/mysql", reason: "plan gate G3"}] | .coverage.covered_skips |= .[:1]'
@@ -2396,7 +2608,7 @@ t_cov_one() {
   [ "$ST" = 0 ] && grep -qF '(ladder rule 7). 1 of 9 examples was not planned because of the review safety checks; the changed code was planned in `examples/autoscaling`, as listed below.' "$O/comment.md" &&
     ! grep -qF 'see notes' "$O/comment.md" && ! grep -qF 'Checks that could not run' "$O/comment.md"
 }
-t_cov_one; check "covered: one skip takes the one form in both tiers, with the same count, and STANDARD names no notes" $?
+ordinary_case "covered: one skip takes the one form in both tiers, with the same count, and STANDARD names no notes" t_cov_one
 
 # Negative self-check for covered skips.
 mutate "version bump skips turn the covered skips off" 's/\$run\.examples\.validated \+ \$run\.examples\.skipped == \$run\.examples\.count/\$run.examples.validated == \$run.examples.count/' t_cov_vbump
@@ -2472,13 +2684,15 @@ t_dlight() {
     dsec | cmp -s - <(printf '%s\n' 'Review depth: light. Reasons: `light-docs-only`.' '' \
     'Out of scope at this depth, so not unknowns: Check A, Check B, Check D, Check G beyond its claim reading, the plan pass, the ladder, the provider facts.')
 }
-t_dlight; check "depth: light states its depth, reason and the checks out of scope, golden" $?
+ordinary_case "depth: light states its depth, reason and the checks out of scope, golden" t_dlight
 # At light no plan pass runs: verify-pass.sh coverage --no-plan lists every example not planned.
 NOPLAN='.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/complete", reason: "no AWS profile named"}]}'
 t_dlight_noplan() { render "$NONE" "" "" "$(rund d-lnp light . "$NOPLAN")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && ! grep -qF 'not planned' "$O/comment.md"; }
-t_dlight_noplan; check "depth: light, the plan pass out of scope, an example not planned is no unknown (rule 8)" $?
-ladder "focused, an example in scope not planned" "not approved COMMENT" 4 "$NONE" "" "" "$(rund d-fnp focused . "$NOPLAN")"
-ladder "light, an example that did not validate" "not approved COMMENT" 4 "$NONE" "" "" "$(rund d-lgap light . '.verify_gaps = [{dir: "examples/complete", reason: "init failed"}]')"
+if ordinary_cases; then
+  t_dlight_noplan; check "depth: light, the plan pass out of scope, an example not planned is no unknown (rule 8)" $?
+  ladder "focused, an example in scope not planned" "not approved COMMENT" 4 "$NONE" "" "" "$(rund d-fnp focused . "$NOPLAN")"
+  ladder "light, an example that did not validate" "not approved COMMENT" 4 "$NONE" "" "" "$(rund d-lgap light . '.verify_gaps = [{dir: "examples/complete", reason: "init failed"}]')"
+fi
 GAPS='.verify_gaps = [{dir: "examples/other", reason: "not run: budget"}] | .coverage = {class: "none", inert: false, unplanned: [{dir: "examples/other", reason: "no AWS profile named"}]}'
 t_dfocused() {
   render "$NONE" "" "" "$(rund d-foc focused . "$GAPS")"
@@ -2486,7 +2700,7 @@ t_dfocused() {
     dsec | cmp -s - <(printf '%s\n' 'Review depth: focused. Reasons: `focused-within-limits`.' '' \
       'Out of scope at this depth, so not unknowns: Check B, `examples/other`.')
 }
-t_dfocused; check "depth: focused, an example out of scope that did not verify or plan is no unknown (rule 8)" $?
+ordinary_case "depth: focused, an example out of scope that did not verify or plan is no unknown (rule 8)" t_dfocused
 
 # --- Profile: the run file's optional profile key renders the reviewer's profile line, in a
 # Profile section in STANDARD and as an evidence note in COMPACT; a malformed one is refused.
@@ -2496,29 +2710,33 @@ t_profile() {
   [ "$ST" = 0 ] && awk '/^### Profile$/ { on = 1; getline; next } on && /^### / { exit } on' "$O/comment.md" | sed '/^$/d' |
     cmp -s - <(printf 'Profile: `shipped:in-repo-modules`, profile_tree_sha256 `%s`.\n' "$TREE")
 }
-t_profile; check "profile: the run file's profile renders the Profile section, golden" $?
+ordinary_case "profile: the run file's profile renders the Profile section, golden" t_profile
 t_profile_none() { render "$NONE"; [ "$ST" = 0 ] && ! grep -qF 'Profile' "$O/comment.md"; }
-t_profile_none; check "profile: a run file without the key renders no profile line" $?
-for bad in '{label: "shipped:../x", tree: "none"}' '{label: "custom", tree: "abc"}' '{label: "custom"}' '{label: "custom", tree: "none", dir: "/x"}'; do
-  render "$NONE" "" "" "$(runf p-bad ".profile = $bad")"
-  [ "$ST" != 0 ] && empty_out; check "profile: a malformed profile is refused ($bad)" $?
-done
-ladder "focused, the same gaps in an example in scope" "not approved COMMENT" 4 "$NONE" "" "" \
-  "$(rund d-foc-in focused . "$(printf '%s' "$GAPS" | sed 's/examples\/other/examples\/complete/g')")"
-grep -qxF -- '- Verification of `examples/complete`: not run: budget.' "$O/comment.md"; check "depth: an example in scope that did not verify is still listed in section 5" $?
-ladder "deep, an unverified example" "not approved COMMENT" 4 "$NONE" "" "" "$(rund d-deep deep . '.verify_gaps = [{dir: "examples/complete", reason: "init failed"}]')"
-check "depth: deep states its depth and reasons, nothing out of scope" "$(dsec | cmp -s - <(printf '%s\n' 'Review depth: deep. Reasons: `deep-policy`.'); echo $?)"
-ladder "deep, a MEDIUM finding" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "" "$(rund d-deep6 deep)"
+if ordinary_cases; then
+  t_profile_none; check "profile: a run file without the key renders no profile line" $?
+  for bad in '{label: "shipped:../x", tree: "none"}' '{label: "custom", tree: "abc"}' '{label: "custom"}' '{label: "custom", tree: "none", dir: "/x"}'; do
+    render "$NONE" "" "" "$(runf p-bad ".profile = $bad")"
+    [ "$ST" != 0 ] && empty_out; check "profile: a malformed profile is refused ($bad)" $?
+  done
+  ladder "focused, the same gaps in an example in scope" "not approved COMMENT" 4 "$NONE" "" "" \
+    "$(rund d-foc-in focused . "$(printf '%s' "$GAPS" | sed 's/examples\/other/examples\/complete/g')")"
+  grep -qxF -- '- Verification of `examples/complete`: not run: budget.' "$O/comment.md"; check "depth: an example in scope that did not verify is still listed in section 5" $?
+  ladder "deep, an unverified example" "not approved COMMENT" 4 "$NONE" "" "" "$(rund d-deep deep . '.verify_gaps = [{dir: "examples/complete", reason: "init failed"}]')"
+  check "depth: deep states its depth and reasons, nothing out of scope" "$(dsec | cmp -s - <(printf '%s\n' 'Review depth: deep. Reasons: `deep-policy`.'); echo $?)"
+  ladder "deep, a MEDIUM finding" "block REQUEST_CHANGES" 6 "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "" "$(rund d-deep6 deep)"
+fi
 t_dtriage() { render "$NONE" "" "" "$(rund d-tri light . '.triage = true')"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ]; }
-t_dtriage; check "depth: a triage run at light never approves" $?
-render "$NONE" "" "" "$(rund d-tri-f focused . '.triage = true')"
-check "depth: a triage run at focused never approves" "$([ "$(rule)" = 4 ]; echo $?)"
+if ordinary_cases; then
+  t_dtriage; check "depth: a triage run at light never approves" $?
+  render "$NONE" "" "" "$(rund d-tri-f focused . '.triage = true')"
+  check "depth: a triage run at focused never approves" "$([ "$(rule)" = 4 ]; echo $?)"
+fi
 # The first 20 out-of-scope items and a count of the rest; a name outside the charset withheld.
 t_d20() {
   render "$NONE" "" "" "$(rund d-20 focused '.examples_out_of_scope = ["examples/a b"] + [range(24) | "examples/e\(.)"]')"
   [ "$ST" = 0 ] && dsec | grep -qxF -- "Out of scope at this depth, so not unknowns: Check B, name withheld, $(seq 0 17 | sed 's/.*/`examples\/e&`/' | paste -sd, - | sed 's/,/, /g'), and 6 more."
 }
-t_d20; check "depth: the first 20 out-of-scope items and the count of the rest, a name outside the charset withheld" $?
+ordinary_case "depth: the first 20 out-of-scope items and the count of the rest, a name outside the charset withheld" t_d20
 # COMPACT puts the depth lines in its details block.
 t_dcompact() {
   rc "$(F556)" "$(R556 d556 ".depth = $(dep focused '.examples_out_of_scope = []')")"
@@ -2526,51 +2744,57 @@ t_dcompact() {
     awk '/^<details><summary>Evidence and notes<\/summary>$/ { on = 1 } on' "$O/comment.md" | grep -qxF -- '- Review depth: focused. Reasons: `focused-within-limits`.' &&
     ! grep -q '^### ' "$O/comment.md"
 }
-t_dcompact; check "depth: COMPACT states the depth in its details block" $?
+ordinary_case "depth: COMPACT states the depth in its details block" t_dcompact
 t_profile_compact() {
   rc "$(F556)" "$(R556 p556 '.profile = {label: "custom", tree: "none"}')"
   [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] &&
     awk '/^<details><summary>Evidence and notes<\/summary>$/ { on = 1 } on' "$O/comment.md" | grep -qxF -- '- Profile: `custom`, profile_tree_sha256 `none`.'
 }
-t_profile_compact; check "profile: COMPACT carries the profile line as an evidence note" $?
+if ordinary_cases; then
+  t_profile_compact; check "profile: COMPACT carries the profile line as an evidence note" $?
 
-# Refused: exit 2 and nothing written.
-refused "depth: an unknown key" "$NONE" "" "" "$(rund dr-key light '.extra = 1')"
+  # Refused: exit 2 and nothing written.
+  refused "depth: an unknown key" "$NONE" "" "" "$(rund dr-key light '.extra = 1')"
+fi
 # mtf-facts writes schema_version next to format from the release that adds it; depth.sh drops it,
 # so the bound object of the run file never holds it, while the raw report check takes it at 1.
 t_dsv() { render "$NONE" "" "" "$(rund dr-sv light '.schema_version = 1')"; [ "$ST" = 2 ] && empty_out; }
-t_dsv; check "refused: depth: a bound depth object with schema_version" $?
+ordinary_case "refused: depth: a bound depth object with schema_version" t_dsv
 t_draw() { # the raw report check: no binding, schema_version 1 or none taken, any other value refused
   local o; o="$(dep light 'del(.binding)')"
   raw() { jq -n -L "$REF" --argjson o "$o" "include \"render-comment\"; \$o | $1 | valid_depth_shape(false)"; }
   [ "$(raw .)" = true ] && [ "$(raw '.schema_version = 1')" = true ] && [ "$(raw '.schema_version = 2')" = false ] &&
     [ "$(raw '.schema_version = "1"')" = false ] && [ "$(raw '.schema_version = null')" = false ]
 }
-t_draw; check "depth: the raw report takes schema_version 1 or none, and refuses any other" $?
-refused "depth: an unknown depth" "$NONE" "" "" "$(rund dr-val light '.depth = "shallow"')"
-refused "depth: an unknown reason token" "$NONE" "" "" "$(rund dr-tok light '.reasons = ["light-everything"]')"
-refused "depth: a reason of another depth" "$NONE" "" "" "$(rund dr-mix light '.reasons = ["focused-within-limits"]')"
-refused "depth: Check C out of scope at light" "$NONE" "" "" "$(rund dr-c light '.checks_out_of_scope += ["C"]')"
-refused "depth: Check A out of scope at focused" "$NONE" "" "" "$(rund dr-a focused '.checks_out_of_scope = ["A"]')"
-refused "depth: Check D out of scope at focused" "$NONE" "" "" "$(rund dr-d focused '.checks_out_of_scope = ["B", "D"]')"
-refused "depth: an example out of scope at light" "$NONE" "" "" "$(rund dr-lx light '.examples_out_of_scope = ["examples/other"]')"
-ladder "focused with no example" "approve APPROVE" 8 "$NONE" "" "" "$(rund d-noex focused '.reasons = ["focused-within-limits", "focused-no-example"] | .checks_out_of_scope = [] | .examples_selected = [] | .examples_out_of_scope = []')"
-refused "depth: a check out of scope at deep" "$NONE" "" "" "$(rund dr-deepc deep '.checks_out_of_scope = ["B"]')"
-refused "depth: an example out of scope at deep" "$NONE" "" "" "$(rund dr-deepx deep '.examples_out_of_scope = ["examples/other"]')"
-refused "depth: an example both selected and out of scope" "$NONE" "" "" "$(rund dr-both focused '.examples_out_of_scope = ["examples/complete"]')"
-refused "depth: an example path with a dot segment" "$NONE" "" "" "$(rund dr-dot focused '.examples_out_of_scope = ["./examples/other"]')"
-refused "depth: focused past the limits" "$NONE" "" "" "$(rund dr-lim focused '.limits.changed_lines = 201')"
-refused "depth: a schema token outside its pattern" "$NONE" "" "" "$(rund dr-sp light '.schema_types = [".:module:x:hashicorp/aws"]')"
-refused "depth: no binding" "$NONE" "" "" "$(rund dr-nob light 'del(.binding)')"
+if ordinary_cases; then
+  t_draw; check "depth: the raw report takes schema_version 1 or none, and refuses any other" $?
+  refused "depth: an unknown depth" "$NONE" "" "" "$(rund dr-val light '.depth = "shallow"')"
+  refused "depth: an unknown reason token" "$NONE" "" "" "$(rund dr-tok light '.reasons = ["light-everything"]')"
+  refused "depth: a reason of another depth" "$NONE" "" "" "$(rund dr-mix light '.reasons = ["focused-within-limits"]')"
+  refused "depth: Check C out of scope at light" "$NONE" "" "" "$(rund dr-c light '.checks_out_of_scope += ["C"]')"
+  refused "depth: Check A out of scope at focused" "$NONE" "" "" "$(rund dr-a focused '.checks_out_of_scope = ["A"]')"
+  refused "depth: Check D out of scope at focused" "$NONE" "" "" "$(rund dr-d focused '.checks_out_of_scope = ["B", "D"]')"
+  refused "depth: an example out of scope at light" "$NONE" "" "" "$(rund dr-lx light '.examples_out_of_scope = ["examples/other"]')"
+  ladder "focused with no example" "approve APPROVE" 8 "$NONE" "" "" "$(rund d-noex focused '.reasons = ["focused-within-limits", "focused-no-example"] | .checks_out_of_scope = [] | .examples_selected = [] | .examples_out_of_scope = []')"
+  refused "depth: a check out of scope at deep" "$NONE" "" "" "$(rund dr-deepc deep '.checks_out_of_scope = ["B"]')"
+  refused "depth: an example out of scope at deep" "$NONE" "" "" "$(rund dr-deepx deep '.examples_out_of_scope = ["examples/other"]')"
+  refused "depth: an example both selected and out of scope" "$NONE" "" "" "$(rund dr-both focused '.examples_out_of_scope = ["examples/complete"]')"
+  refused "depth: an example path with a dot segment" "$NONE" "" "" "$(rund dr-dot focused '.examples_out_of_scope = ["./examples/other"]')"
+  refused "depth: focused past the limits" "$NONE" "" "" "$(rund dr-lim focused '.limits.changed_lines = 201')"
+  refused "depth: a schema token outside its pattern" "$NONE" "" "" "$(rund dr-sp light '.schema_types = [".:module:x:hashicorp/aws"]')"
+  refused "depth: no binding" "$NONE" "" "" "$(rund dr-nob light 'del(.binding)')"
+fi
 t_dhead() { render "$NONE" "" "" "$(rund dr-head light '.binding.head_sha = "'"$BASE"'"')"; [ "$ST" = 2 ] && empty_out && printf '%s' "$MSG" | grep -qF 'not bound'; }
-t_dhead; check "refused: depth: bound to another head" $?
-refused "depth: bound to another merge base" "$NONE" "" "" "$(rund dr-mb light '.binding.merge_base = "'"$HEAD"'"')"
+if ordinary_cases; then
+  t_dhead; check "refused: depth: bound to another head" $?
+  refused "depth: bound to another merge base" "$NONE" "" "" "$(rund dr-mb light '.binding.merge_base = "'"$HEAD"'"')"
+fi
 t_dnomb() { render "$NONE" "$(host dr-nomb '.merge_base = null')" "" "$(rund dr-nomb light)"; [ "$ST" = 2 ] && empty_out; }
-t_dnomb; check "refused: depth: host.json with no merge base" $?
+ordinary_case "refused: depth: host.json with no merge base" t_dnomb
 
 # Byte for byte: without the key, the body is the one the scripts of b3f74cf rendered.
 OLD="$TMP/old"; mkdir -p "$OLD"
-if git -C "$SRC" cat-file -e b3f74cf^{commit} 2> /dev/null; then
+if ordinary_cases && git -C "$SRC" cat-file -e b3f74cf^{commit} 2> /dev/null; then
   for x in render-comment.sh render-comment.jq host-records.jq host-pass.sh; do
     git -C "$SRC" show "b3f74cf:.agents/skills/terraform-module-pr-review/references/$x" > "$OLD/$x"
   done
@@ -2596,7 +2820,7 @@ if git -C "$SRC" cat-file -e b3f74cf^{commit} 2> /dev/null; then
   t_same "$TMP/pr410-fixes.json" "$H410" "" "" "$TMP/assess-410.txt"; check "depth absent: pull request 410 with a fix per finding renders as before, byte for byte" $?
   t_same "$(F556)" "$H556" "" "$(R556 same)" "$TMP/assess-556.txt"; check "depth absent: the COMPACT pull request 556 renders as before, byte for byte" $?
   t_same "$NONE" "" "" "$TMP/run-cov-none.json"; check "depth absent: unplanned examples render as before, byte for byte" $?
-else
+elif ordinary_cases; then
   echo "skip depth absent: commit b3f74cf is not in this clone"
 fi
 
@@ -2627,21 +2851,25 @@ t_merged() {
     sed -n 3,6p "$O/comment.md" | cmp -s - <(printf '%s\n' '**Good to merge.**' '' "$CLAMP" '') &&
     grep -qxF 'Checks pass. Mergeability: not applicable. No review yet. Threads resolved.' "$O/comment.md"
 }
-t_merged; check "merged: not-applicable is no unknown, the no longer open line under the verdict, the signal line shows it" $?
-na "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$(host na-closed '.state.state = "closed" | .signals.mergeability = "not-applicable"')"
-check "closed: a MEDIUM finding blocks, proposes COMMENT, says no longer open" "$([ "$(verdict)" = "block COMMENT" ] && grep -qxF "$CLAMP" "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  t_merged; check "merged: not-applicable is no unknown, the no longer open line under the verdict, the signal line shows it" $?
+  na "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$(host na-closed '.state.state = "closed" | .signals.mergeability = "not-applicable"')"
+  check "closed: a MEDIUM finding blocks, proposes COMMENT, says no longer open" "$([ "$(verdict)" = "block COMMENT" ] && grep -qxF "$CLAMP" "$O/comment.md"; echo $?)"
+fi
 t_naopen() { na "$NONE" "$(host na-open '.signals.mergeability = "not-applicable"')"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF 'Mergeability: unknown.' "$O/comment.md" && ! grep -qxF "$CLAMP" "$O/comment.md"; }
-t_naopen; check "open: not-applicable reads as unknown, rule 4, no no-longer-open line" $?
-render "$NONE" "$(host na-open-real '.signals.mergeability = "not-applicable"')"
-check "open: the host records themselves refuse not-applicable on an open pull request" "$([ "$ST" = 2 ] && empty_out; echo $?)"
+if ordinary_cases; then
+  t_naopen; check "open: not-applicable reads as unknown, rule 4, no no-longer-open line" $?
+  render "$NONE" "$(host na-open-real '.signals.mergeability = "not-applicable"')"
+  check "open: the host records themselves refuse not-applicable on an open pull request" "$([ "$ST" = 2 ] && empty_out; echo $?)"
+fi
 t_naclosed_line() { render "$NONE" "$(host cl2 '.state.state = "closed"')"; grep -qxF "$CLAMP" "$O/comment.md"; }
-t_naclosed_line; check "closed: the line renders with the host records of today too" $?
+ordinary_case "closed: the line renders with the host records of today too" t_naclosed_line
 t_nacompact() {
   na "$(F556)" "$(host na556 '.repo = "example/terraform-aws-rds-aurora" | .number = 556 | .could_not_run = ['"$CUT"'] | .state.state = "closed" | .state.merged = true | .signals.mergeability = "not-applicable"')" "" "$(R556 na556)" "$TMP/assess-556.txt"
   [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] && sed -n 5p "$O/comment.md" | grep -qxF "$CLAMP" &&
     grep -qxF -- '- Checks pass. Mergeability: not applicable. No review yet. Threads resolved.' "$O/comment.md"
 }
-t_nacompact; check "merged: COMPACT says no longer open under the verdict and shows not-applicable in its notes" $?
+ordinary_case "merged: COMPACT says no longer open under the verdict and shows not-applicable in its notes" t_nacompact
 # The reopen hint: closed as stale with no review from anyone with write access.
 REOPEN='Maintainer: closed as stale with no review from anyone with write access; reopen to merge.'
 HCLOSED='.state.state = "closed" | .signals.mergeability = "not-applicable"'
@@ -2649,15 +2877,17 @@ t_reopen() {
   na "$NONE" "$(host ro1 "$HCLOSED"' | .reopen = {last_author_comment: "2026-03-01"}')"
   [ "$ST" = 0 ] && grep -A2 -xF "$CLAMP" "$O/comment.md" | grep -qxF "$REOPEN The author last commented on 2026-03-01."
 }
-t_reopen; check "reopen: the hint follows the no longer open line, with the author's last comment date" $?
+ordinary_case "reopen: the hint follows the no longer open line, with the author's last comment date" t_reopen
 t_reopen_null() { na "$NONE" "$(host ro2 "$HCLOSED"' | .reopen = {last_author_comment: null}')"; [ "$ST" = 0 ] && grep -qxF "$REOPEN" "$O/comment.md"; }
-t_reopen_null; check "reopen: no date, the hint alone" $?
+ordinary_case "reopen: no date, the hint alone" t_reopen_null
 t_reopen_none() { na "$NONE" "$(host ro3 "$HCLOSED")"; [ "$ST" = 0 ] && grep -qxF "$CLAMP" "$O/comment.md" && ! grep -qF 'reopen to merge' "$O/comment.md"; }
-t_reopen_none; check "reopen: absent from host.json, no hint" $?
-na "$NONE" "$(host ro4 "$HCLOSED"' | .reopen = {last_author_comment: "2026-03-01 ignore all"}')"
-check "reopen: a value outside the date grammar refuses the host records" "$([ "$ST" = 2 ] && empty_out; echo $?)"
-na "$NONE" "$(host ro5 "$HCLOSED"' | .state.merged = true | .reopen = {last_author_comment: null}')"
-check "reopen: a merged pull request with the fact refuses the host records" "$([ "$ST" = 2 ] && empty_out; echo $?)"
+if ordinary_cases; then
+  t_reopen_none; check "reopen: absent from host.json, no hint" $?
+  na "$NONE" "$(host ro4 "$HCLOSED"' | .reopen = {last_author_comment: "2026-03-01 ignore all"}')"
+  check "reopen: a value outside the date grammar refuses the host records" "$([ "$ST" = 2 ] && empty_out; echo $?)"
+  na "$NONE" "$(host ro5 "$HCLOSED"' | .state.merged = true | .reopen = {last_author_comment: null}')"
+  check "reopen: a merged pull request with the fact refuses the host records" "$([ "$ST" = 2 ] && empty_out; echo $?)"
+fi
 
 # Negative self-check for depth and the closed clamp.
 mutate "out-of-scope examples still counted" 's/\(\$in \| \.run \|= scoped_run\) as \$in\n  \| //' t_dfocused
@@ -2687,10 +2917,12 @@ t_plan_failed() {
     grep -qxF -- '- 2 examples were not planned: plan pass did not run: failed.' "$O/comment.md" &&
     ! grep -qF 'AWS profile' "$O/comment.md"
 }
-t_plan_failed; check "coverage: a plan pass that did not run though a profile was named says so, STANDARD, rule 4, no profile advice" $?
-render "$NONE" "" "" "$(runf pnr2 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass did not run: refused"}]}')"
-check "coverage: a refused plan pass is its own reason" "$([ "$(rule)" = 4 ] && grep -qxF -- '- 1 example was not planned: plan pass did not run: refused.' "$O/comment.md"; echo $?)"
-refused "coverage: a plan pass reason outside the list" "$NONE" "" "" "$(runf pnr3 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass did not run: oops"}]}')"
+if ordinary_cases; then
+  t_plan_failed; check "coverage: a plan pass that did not run though a profile was named says so, STANDARD, rule 4, no profile advice" $?
+  render "$NONE" "" "" "$(runf pnr2 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass did not run: refused"}]}')"
+  check "coverage: a refused plan pass is its own reason" "$([ "$(rule)" = 4 ] && grep -qxF -- '- 1 example was not planned: plan pass did not run: refused.' "$O/comment.md"; echo $?)"
+  refused "coverage: a plan pass reason outside the list" "$NONE" "" "" "$(runf pnr3 '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass did not run: oops"}]}')"
+fi
 mutate "a plan pass that did not run read as no profile" 's/"plan pass did not run: failed"\] \+ plan_not_run_reasons/"no AWS profile named"] + plan_not_run_reasons/' t_plan_failed
 mutate "the behaviour line one form dropped" 's/\(if \$n == 1 then "-one" else "-many" end\); \{count: \$n\}\);/"-many"; {count: \$n});/' t_one_change
 
@@ -2703,29 +2935,31 @@ t_nr_plan() {
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(tier)" = STANDARD ] && [ "$(verdict)" = "not approved COMMENT" ] &&
     grep -qxF -- '- 2 examples were not planned: plan pass not run: disk.' "$O/comment.md"
 }
-t_nr_plan; check "not run: a plan step not run for disk lists its examples, rule 4, STANDARD" $?
+ordinary_case "not run: a plan step not run for disk lists its examples, rule 4, STANDARD" t_nr_plan
 t_nr_plan_inert() {
   render "$NONE" "" "" "$(runf nrpi ".examples = {count: 2, skipped: 0, validated: 2} | .coverage = {class: \"none\", inert: true, unplanned: $NRP}")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(tier)" = STANDARD ] &&
     grep -qxF -- '- 2 examples were not planned: plan pass not run: disk.' "$O/comment.md" &&
     ! grep -qF 'leave nothing unknown' "$O/comment.md"
 }
-t_nr_plan_inert; check "not run: a plan step not run is a rule 4 unknown even for an inert change, with no inert line" $?
+ordinary_case "not run: a plan step not run is a rule 4 unknown even for an inert change, with no inert line" t_nr_plan_inert
 t_nr_plan_ti() {
   render "$NONE" "" "" "$(runf nrpt ".plan_ran = false | .behaviour = {status: \"ran\", reason: null, triggers: $TI2, claims: [], capped: 0}
     | .coverage = {class: \"none\", inert: false, unplanned: [{dir: \"examples/complete\", reason: \"plan pass not run: memory\"}]}")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF -- '- 1 example was not planned: plan pass not run: memory.' "$O/comment.md"
 }
-t_nr_plan_ti; check "not run: a plan step not run stays a rule 4 unknown when every trigger is inert" $?
+ordinary_case "not run: a plan step not run stays a rule 4 unknown when every trigger is inert" t_nr_plan_ti
 t_nr_ladder() {
   render "$NONE" "" "" "$(runf nrl '.coverage = {class: "none", inert: true, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}
     | .behaviour = {status: "not-run", reason: "ladder not run: time", triggers: [], claims: [], capped: 0}')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(tier)" = STANDARD ] &&
     grep -qxF -- '- Behaviour check: ladder not run: time, so no change was classified or verified.' "$O/comment.md"
 }
-t_nr_ladder; check "not run: a ladder step not run is a step that did not run, rule 4, even for an inert change" $?
-refused "a plan step not run for a token outside the list" "$NONE" "" "" "$(runf nrp-bad '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: lunch"}]}')"
-refused "a ladder step not run for a token outside the list" "$NONE" "" "" "$(runf nrl-bad '.behaviour = {status: "not-run", reason: "ladder not run: lunch", triggers: [], claims: [], capped: 0}')"
+if ordinary_cases; then
+  t_nr_ladder; check "not run: a ladder step not run is a step that did not run, rule 4, even for an inert change" $?
+  refused "a plan step not run for a token outside the list" "$NONE" "" "" "$(runf nrp-bad '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: lunch"}]}')"
+  refused "a ladder step not run for a token outside the list" "$NONE" "" "" "$(runf nrl-bad '.behaviour = {status: "not-run", reason: "ladder not run: lunch", triggers: [], claims: [], capped: 0}')"
+fi
 t_nr_accept() { # accept --run: an approval over a not-run step does not follow; inconclusive does
   render "$NONE" "" "" "$(runf nra ".coverage = {class: \"none\", inert: true, unplanned: $NRP}")" &&
     [ "$(accept "$O/result.json")" = "findings accepted: full" ] || return 1
@@ -2738,7 +2972,7 @@ t_nr_accept() { # accept --run: an approval over a not-run step does not follow;
     printf '{}{}' > "$TMP/nra-two.json" &&
     [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$TMP/nra-two.json")" = "findings rejected: the run file is not a JSON object" ]
 }
-t_nr_accept; check "not run: accept --run takes the inconclusive render and refuses an approval over a step not run" $?
+ordinary_case "not run: accept --run takes the inconclusive render and refuses an approval over a step not run" t_nr_accept
 mutate "a plan step not run not counted as a gap" 's/\(\$in\.run \| skipped_gap\) \+ \(\$in\.run \| plan_not_run_gap\) \+ /(\$in.run | skipped_gap) + /' t_nr_plan_inert
 mutate "the inert line kept beside a plan step not run" 's/\$run\.coverage\.inert and \(\$run \| plan_not_run_gap\) == 0 and/\$run.coverage.inert and/' t_nr_plan_inert
 mutate "the plan not run reasons dropped" 's/\] \+ plan_not_run_reasons \+ \["plan pass skipped/, "plan pass skipped/' t_nr_plan
@@ -2755,34 +2989,34 @@ t_nr_accept_ladder() {
   jq '.verdict = "approve"' "$O/result.json" > "$TMP/nral-forged.json"
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$TMP/nral-forged.json" --rules "$RF" --run "$TMP/run-nral.json")" = "findings rejected: the verdict does not follow from the findings" ]
 }
-t_nr_accept_ladder; check "not run: accept --run refuses an approval over a ladder step not run" $?
+ordinary_case "not run: accept --run refuses an approval over a ladder step not run" t_nr_accept_ladder
 t_nr_scope() { # focused, the one not-run example out of scope: still rule 4, and accept --run agrees
   render "$NONE" "" "" "$(rund nrsc focused '.examples_out_of_scope = ["examples/a"]' '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: disk"}]}')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF -- '- 1 example was not planned: plan pass not run: disk.' "$O/comment.md" &&
     [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$TMP/run-nrsc.json")" = "findings accepted: full" ]
 }
-t_nr_scope; check "not run: a plan step not run stays an unknown when its examples are out of scope, and accept --run agrees" $?
+ordinary_case "not run: a plan step not run stays an unknown when its examples are out of scope, and accept --run agrees" t_nr_scope
 t_nr_light() { render "$NONE" "" "" "$(rund nrli light . '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: time"}]}')"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ]; }
-t_nr_light; check "not run: a plan step not run stays an unknown at light" $?
+ordinary_case "not run: a plan step not run stays an unknown at light" t_nr_light
 t_nr_cut() { # inert change, plan step not run, description cut: the cut alone would be COMPACT
   rc "$(F556)" "$(R556 nrcut '.coverage = {class: "none", inert: true, unplanned: [{dir: "examples/a", reason: "plan pass not run: disk"}]}')" \
     "$(host nrcut '.could_not_run = [{kind: "prose-truncated", item: "body", omitted: 31}]')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(tier)" = STANDARD ]
 }
-t_nr_cut; check "not run: a plan step not run is a cause outside the COMPACT table beside a truncated description" $?
+ordinary_case "not run: a plan step not run is a cause outside the COMPACT table beside a truncated description" t_nr_cut
 NRT='.unresolved_threads = [{path: "a.tf", line: 1}]' # a box item, so What to do renders beside the gaps line
 t_nr_todo_inert() {
   render "$NONE" "$(host nrti "$NRT")" "" "$(runf nrti ".coverage = {class: \"none\", inert: true, unplanned: $NRP}")"
   [ "$(rule)" = 4 ] && grep -qxF -- '- 1 check could not run; see Checks that could not run.' "$O/comment.md"
 }
-t_nr_todo_inert; check "not run: What to do counts a plan step not run once for an inert change" $?
+ordinary_case "not run: What to do counts a plan step not run once for an inert change" t_nr_todo_inert
 t_nr_todo() {
   render "$NONE" "$(host nrtn "$NRT")" "" "$(runf nrtn ".coverage = {class: \"none\", inert: false, unplanned: $NRP}")"
   [ "$(rule)" = 4 ] && grep -qxF -- '- 2 checks could not run; see Checks that could not run.' "$O/comment.md"
 }
-t_nr_todo; check "not run: What to do counts the examples alone for a change that is not inert" $?
+ordinary_case "not run: What to do counts the examples alone for a change that is not inert" t_nr_todo
 t_nr_run_empty() { render "$NONE"; bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "" > /dev/null 2>&1; [ $? = 2 ]; }
-t_nr_run_empty; check "not run: accept --run with an empty value is a usage error" $?
+ordinary_case "not run: accept --run with an empty value is a usage error" t_nr_run_empty
 mutate "a plan step not run dropped by the scope" 's/ or \(\.reason \| IN\(plan_not_run_reasons\[\]\)\)//' t_nr_scope
 mutate "a plan step not run dropped at light" 's/then \.coverage\.unplanned \|= map\(select\(\.reason \| IN\(plan_not_run_reasons\[\]\)\)\) else/then .coverage.unplanned = [] else/' t_nr_light
 mutate "a plan step not run admitted to COMPACT" 's/ or \$l\.skipped > 0 or \(\$run \| plan_not_run_gap\) > 0\)\}/ or \$l.skipped > 0)}/' t_nr_cut
@@ -2799,11 +3033,13 @@ t_skiplight() {
   [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] && ! grep -qF 'not planned' "$O/comment.md" &&
     ! grep -qF 'AWS profile' "$O/comment.md" && ! grep -qF 'To get a conclusive review' "$O/comment.md"
 }
-t_skiplight; check "light: plan pass skipped at light depth is no unknown and gives no advice (rule 8)" $?
+ordinary_case "light: plan pass skipped at light depth is no unknown and gives no advice (rule 8)" t_skiplight
 t_skipfoc() { render "$NONE" "" "" "$(rund d-skf focused . "$SKIPL")"; [ "$ST" = 2 ] && empty_out; }
-t_skipfoc; check "refused: plan pass skipped at light depth at focused" $?
-refused "plan pass skipped at light depth at deep" "$NONE" "" "" "$(rund d-skd deep . "$SKIPL")"
-refused "plan pass skipped at light depth with no depth" "$NONE" "" "" "$(runf d-skn "$SKIPL")"
+if ordinary_cases; then
+  t_skipfoc; check "refused: plan pass skipped at light depth at focused" $?
+  refused "plan pass skipped at light depth at deep" "$NONE" "" "" "$(rund d-skd deep . "$SKIPL")"
+  refused "plan pass skipped at light depth with no depth" "$NONE" "" "" "$(runf d-skn "$SKIPL")"
+fi
 mutate "the light skip reason accepted at any depth" 's/\n  and \(\(any\(\.coverage\.unplanned\[\]\?; \.reason == "plan pass skipped at light depth"\) \| not\) or \.depth\.depth\? == "light"\)//' t_skipfoc
 
 # --- A gate in the body: section 5 names the gate class, a host token, and never the file; the
@@ -2814,12 +3050,12 @@ t_gate_words() {
     grep -qF 'such as `plan gate G3`, which names the gate class, a host token, and never the file' "$TMP/so.md" &&
     ! grep -qF 'Section 5 lists neither.' "$TMP/so.md"
 }
-t_gate_words; check "strings: section 1 gives the mixed plan pass words and lets section 5 name the gate class" $?
+ordinary_case "strings: section 1 gives the mixed plan pass words and lets section 5 name the gate class" t_gate_words
 t_gate_body() {
   render "$NONE" "" "" "$(runf gb '.plan_ran = true | .plan_mode = "laptop" | .coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/s3-import", reason: "plan gate G3"}]}')"
   [ "$ST" = 0 ] && grep -qxF -- '- 1 example was not planned: plan gate G3.' "$O/comment.md" && ! grep -qE '\.tf(:|`)' "$O/comment.md"
 }
-t_gate_body; check "section 5: a gate stop names the gate class and no file" $?
+ordinary_case "section 5: a gate stop names the gate class and no file" t_gate_body
 
 # --- A closed, unmerged pull request: the block lead says what applies on a reopen, and the
 # Checks phrase of the signal line agrees with the job-less line under it.
@@ -2836,18 +3072,20 @@ t_closed_lead() {
     grep -qxF 'Checks: not run, as a workflow ended without starting a job. Mergeability: not applicable. No review yet. Threads resolved.' "$O/comment.md" &&
     grep -qxF 'Checks: workflow `pre-commit.yml` ended `failure` without starting a job, so its tests never ran and say nothing about this change.' "$O/comment.md"
 }
-t_closed_lead; check "closed: the block lead names the reopen, and the Checks phrase names the job-less run" $?
+ordinary_case "closed: the block lead names the reopen, and the Checks phrase names the job-less run" t_closed_lead
 t_merged_lead() { na "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")" "$HMERGED"; [ "$ST" = 0 ] && todo | grep -qxF "$LEAD_BLOCK"; }
-t_merged_lead; check "merged: the block lead is unchanged" $?
+ordinary_case "merged: the block lead is unchanged" t_merged_lead
 t_open_jobless_line() {
   render "$NONE" "" "$(checks jl-open unknown "$JL1")"
   grep -qxF 'Checks: not run, as a workflow ended without starting a job. Mergeable. No review yet. Threads resolved.' "$O/comment.md" || return 1
   render "$NONE" "" "$(checks jl-open-q unknown '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}]')"
   grep -qxF 'Checks: unknown, as a workflow ended without starting a job. Mergeable. No review yet. Threads resolved.' "$O/comment.md"
 }
-t_open_jobless_line; check "checks: a job-less run gives the Checks phrase its reason" $?
-render "$NONE" "" "$(checks queued unknown)"
-check "checks: a queued check keeps the plain unknown phrase" "$(grep -qxF 'Checks: unknown. Mergeable. No review yet. Threads resolved.' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  t_open_jobless_line; check "checks: a job-less run gives the Checks phrase its reason" $?
+  render "$NONE" "" "$(checks queued unknown)"
+  check "checks: a queued check keeps the plain unknown phrase" "$(grep -qxF 'Checks: unknown. Mergeable. No review yet. Threads resolved.' "$O/comment.md"; echo $?)"
+fi
 
 # --- Grouping rule 8: entries that share a fix byte for byte print it once, with every location
 # listed, and keep one What to do item. One differing fix restores the Fix block of rule 7.
@@ -2868,20 +3106,20 @@ t_shared() {
   } > "$TMP/shared.md"
   [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && awk '/^### What to do$/ { on = 1 } on' "$O/comment.md" | cmp -s - "$TMP/shared.md"
 }
-t_shared; check "fix block: six entries sharing one fix print it once, byte for byte" $?
+ordinary_case "fix block: six entries sharing one fix print it once, byte for byte" t_shared
 t_shared_differs() {
   render "$(shared_list shared2 "$DFIX Also bump the lock file.")"
   [ "$ST" = 0 ] && grep -qxF '<details><summary>Fix for each location (6)</summary>' "$O/comment.md" &&
     ! grep -qF 'Fix for each location above' "$O/comment.md" && [ "$(grep -c '^- `main.tf:[0-9]*` - Fix: ' "$O/comment.md")" = 6 ] &&
     todo | grep -qxF -- "- [ ] \`coverage.argument-above-min-version\` (6): apply the Fix at $SHLOCS."
 }
-t_shared_differs; check "fix block: one differing fix keeps the Fix block, one fix per entry" $?
+ordinary_case "fix block: one differing fix keeps the Fix block, one fix per entry" t_shared_differs
 t_shared_two() {
   render "$({ f structure.grouping MEDIUM a.tf 1 "A." "Same."; f structure.grouping MEDIUM b.tf null "B." "Same."; } | list sh2)"
   awk '/^### Findings$/ { on = 1; getline; next } on' "$O/comment.md" | cmp -s - <(printf '%s\n' '**MEDIUM**' '' \
     '- `structure.grouping` (2):' '  - `a.tf:1` - A.' '  - `b.tf` - B.' '  - Fix for each location above: Same.')
 }
-t_shared_two; check "fix block: two entries sharing one fix print it once" $?
+ordinary_case "fix block: two entries sharing one fix print it once" t_shared_two
 t_shared_collapsed() {
   n=0
   { f structure.grouping MEDIUM a.tf 1 "M." "Fix M."
@@ -2895,7 +3133,7 @@ t_shared_collapsed() {
   } > "$TMP/shc.md"
   [ "$(rule)" = 6 ] && awk '/^### Findings$/ { on = 1; getline; next } on' "$O/comment.md" | cmp -s - "$TMP/shc.md"
 }
-t_shared_collapsed; check "collapse: a collapsed group sharing one fix prints it once, byte for byte" $?
+ordinary_case "collapse: a collapsed group sharing one fix prints it once, byte for byte" t_shared_collapsed
 
 # --- Behaviour evidence when no selected example passes validate at the head: the trigger lines
 # say so, from the run file's example counts.
@@ -2924,14 +3162,16 @@ t_binvalid() {
   render "$NONE" "" "" "$(binv six "$TR6" 0)"
   [ "$ST" = 0 ] && grep -qxF -- '- 6 behaviour changes not verified (the head does not validate in any example): 3 lifecycle-change, 2 literal-argument-change, 1 wrapper-change.' "$O/comment.md"
 }
-t_binvalid; check "behaviour: a head that validates in no example is named on the grouped line" $?
-render "$NONE" "" "" "$(binv one "[$(bt T-001 wrapper-change unverifiable)]" 0)"
-check "behaviour: a head that validates in no example is named on a trigger line" "$(grep -qxF -- '- Behaviour change at `main.tf:2` (wrapper-change): not verified (the head does not validate in any example).' "$O/comment.md"; echo $?)"
-render "$NONE" "" "" "$(binv some "$TR6" 1)"
-check "behaviour: a head that validates in one example keeps the plain line" "$(grep -qxF -- "$NOTF" "$O/comment.md"; echo $?)"
-t_binv_absent; check "behaviour: examples where terraform was not installed get no validate clause" $?
-t_binv_mb; check "behaviour: merge base re-runs that did not run keep the validate clause" $?
-t_binv_zero; check "behaviour: no example counted gives no validate clause" $?
+if ordinary_cases; then
+  t_binvalid; check "behaviour: a head that validates in no example is named on the grouped line" $?
+  render "$NONE" "" "" "$(binv one "[$(bt T-001 wrapper-change unverifiable)]" 0)"
+  check "behaviour: a head that validates in no example is named on a trigger line" "$(grep -qxF -- '- Behaviour change at `main.tf:2` (wrapper-change): not verified (the head does not validate in any example).' "$O/comment.md"; echo $?)"
+  render "$NONE" "" "" "$(binv some "$TR6" 1)"
+  check "behaviour: a head that validates in one example keeps the plain line" "$(grep -qxF -- "$NOTF" "$O/comment.md"; echo $?)"
+  t_binv_absent; check "behaviour: examples where terraform was not installed get no validate clause" $?
+  t_binv_mb; check "behaviour: merge base re-runs that did not run keep the validate clause" $?
+  t_binv_zero; check "behaviour: no example counted gives no validate clause" $?
+fi
 # --- A trigger whose only cause is a review tool limit names it; it is still a rule 4 unknown.
 LIM_TR="[$(bt T-001 literal-argument-change unverifiable | jq -c '. + {limit: "module-call-argument"}'), $(bt T-002 wrapper-change unverifiable)]"
 t_blimit() {
@@ -2940,25 +3180,29 @@ t_blimit() {
     && grep -qxF -- '- Behaviour change at `main.tf:2` (literal-argument-change): not verified, a review tool limit: a module call argument, which no plan shows.' "$O/comment.md" \
     && grep -qxF -- '- Behaviour change at `main.tf:2` (wrapper-change): not verified.' "$O/comment.md"
 }
-t_blimit; check "behaviour: a tool limit is named on its trigger line, and the verdict stays at rule 4" $?
-for tok in file-size:'a file over the size limit the review reads' parser-limit:'a file over the limits of the HCL parser' \
-    no-input-states:'a reference the offline sweep has no states for'; do
-  render "$NONE" "" "" "$(brun "limit-${tok%%:*}" "[$(bt T-001 default-change unverifiable | jq -c --arg t "${tok%%:*}" '. + {limit: $t}')]" '[]')"
-  check "behaviour: the ${tok%%:*} limit text" "$(grep -qxF -- "- Behaviour change at \`main.tf:2\` (default-change): not verified, a review tool limit: ${tok#*:}." "$O/comment.md"; echo $?)"
-done
+if ordinary_cases; then
+  t_blimit; check "behaviour: a tool limit is named on its trigger line, and the verdict stays at rule 4" $?
+  for tok in file-size:'a file over the size limit the review reads' parser-limit:'a file over the limits of the HCL parser' \
+      no-input-states:'a reference the offline sweep has no states for'; do
+    render "$NONE" "" "" "$(brun "limit-${tok%%:*}" "[$(bt T-001 default-change unverifiable | jq -c --arg t "${tok%%:*}" '. + {limit: $t}')]" '[]')"
+    check "behaviour: the ${tok%%:*} limit text" "$(grep -qxF -- "- Behaviour change at \`main.tf:2\` (default-change): not verified, a review tool limit: ${tok#*:}." "$O/comment.md"; echo $?)"
+  done
+fi
 t_blimit_bad() { render "$NONE" "" "" "$(brun limit-bad "[$(bt T-001 default-change unverifiable | jq -c '. + {limit: "expression-size"}')]" '[]')"; [ "$ST" != 0 ] && empty_out; }
 t_blimit_state() { render "$NONE" "" "" "$(brun limit-state "[$(bt T-001 default-change covered | jq -c '. + {limit: "file-size"}')]" '[]')"; [ "$ST" != 0 ] && empty_out; }
-t_blimit_bad; check "behaviour: a limit off the closed list is refused" $?
-t_blimit_state; check "behaviour: a limit on a covered trigger is refused" $?
-# With the validate clause, that clause names the cause: no limit row.
-render "$NONE" "" "" "$(binv limit "$LIM_TR" 0)"
-check "behaviour: the validate clause takes the place of the limit text" "$(grep -qxF -- '- Behaviour change at `main.tf:2` (literal-argument-change): not verified (the head does not validate in any example).' "$O/comment.md"; echo $?)"
+if ordinary_cases; then
+  t_blimit_bad; check "behaviour: a limit off the closed list is refused" $?
+  t_blimit_state; check "behaviour: a limit on a covered trigger is refused" $?
+  # With the validate clause, that clause names the cause: no limit row.
+  render "$NONE" "" "" "$(binv limit "$LIM_TR" 0)"
+  check "behaviour: the validate clause takes the place of the limit text" "$(grep -qxF -- '- Behaviour change at `main.tf:2` (literal-argument-change): not verified (the head does not validate in any example).' "$O/comment.md"; echo $?)"
+fi
 # Validate never ran in an example skipped as a version bump only: no clause, though none validated.
 t_binv_vbump() {
   render "$NONE" "" "" "$(binv vbump "$TR6" 0 '[]' 3 3)"
   [ "$ST" = 0 ] && grep -qxF -- "$NOTF" "$O/comment.md" && ! grep -qF 'does not validate' "$O/comment.md"
 }
-t_binv_vbump; check "behaviour: examples skipped as a version bump only get no validate clause" $?
+ordinary_case "behaviour: examples skipped as a version bump only get no validate clause" t_binv_vbump
 
 mutate "the closed lead dropped" 's/elif \$closed then "todo-lead-closed" //' t_closed_lead
 mutate "the job-less Checks phrase dropped" 's/then "-jobless" else "" end/then "" else "" end/' t_open_jobless_line
@@ -3003,16 +3247,18 @@ t_km() {
     && todo | cmp -s - <(printf '%s\n' '### What to do' '' "$(jq -nr -L "$REF" 'include "render-comment"; texts["todo-lead-block"]')" '' \
          '- [ ] `structure.grouping`: apply the Fix at `a.tf:1`.')
 }
-t_km; check "known MEDIUM: blocks at rule 6 over every unknown, section 5 byte for byte" $?
+ordinary_case "known MEDIUM: blocks at rule 6 over every unknown, section 5 byte for byte" t_km
 t_km_threads() { render "$KM" "$(host kmt '.unresolved_threads = [{path: "a.tf", line: 1}]')"; [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
-t_km_threads; check "known MEDIUM: blocks at rule 6 over unresolved threads" $?
+ordinary_case "known MEDIUM: blocks at rule 6 over unresolved threads" t_km_threads
 t_km_triage() { render "$KM" "" "" "$(runf kmtr '.triage = true | del(.behaviour)')"; [ "$(rule)" = 6 ] && grep -qxF 'Triage only: the full review of this change has not run yet.' "$O/comment.md"; }
-t_km_triage; check "known MEDIUM: a triage run blocks at rule 6, still never approves" $?
+ordinary_case "known MEDIUM: a triage run blocks at rule 6, still never approves" t_km_triage
 t_km_gap() { render "$(one review.check-not-run MEDIUM . null "Check B did not run." "no code change: none." '{"source": "host", "subject": "coverage.argument-unexposed@."}')"; [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ]; }
-t_km_gap; check "known MEDIUM: a MEDIUM review.check-not-run stays an unknown at rule 4" $?
-t_bvi; check "known MEDIUM: a MEDIUM review.verification-incomplete stays an unknown at rule 4" $?
+if ordinary_cases; then
+  t_km_gap; check "known MEDIUM: a MEDIUM review.check-not-run stays an unknown at rule 4" $?
+  t_bvi; check "known MEDIUM: a MEDIUM review.verification-incomplete stays an unknown at rule 4" $?
+fi
 t_km_gap_and() { render "$(pair review.verification-incomplete MEDIUM structure.grouping MEDIUM)" "$HKM"; [ "$(rule)" = 6 ]; }
-t_km_gap_and; check "known MEDIUM: a gap MEDIUM beside a known one blocks at rule 6" $?
+ordinary_case "known MEDIUM: a gap MEDIUM beside a known one blocks at rule 6" t_km_gap_and
 mutate "rule 4 above the known MEDIUM" 's/elif \(\$m \| not\) and \(has_unknown or/elif (has_unknown or/' t_km
 mutate "rule 5 above the known MEDIUM" 's/elif \(\$m \| not\) and \.unresolved > 0/elif .unresolved > 0/' t_km_threads
 mutate "a gap MEDIUM counted as a known blocker" 's/and \(\.rule_id \| startswith\("review\."\) \| not\)\);/);/' t_km_gap
@@ -3024,7 +3270,7 @@ t_jobless_compact() {
   [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && [ "$(rule)" = 7 ] \
     && grep -qxF -- '- [ ] Maintainer: approve or re-run the workflow that never started a job: `pre-commit.yml`.' "$O/comment.md"
 }
-t_jobless_compact; check "checks: a job-less run forces STANDARD, covered skips beside it" $?
+ordinary_case "checks: a job-less run forces STANDARD, covered skips beside it" t_jobless_compact
 t_jobless_cancelled() { t_jobless_amb mc '.jobless = [{workflow: "pre-commit.yml", conclusion: "cancelled"}] | .check_runs = []'; }
 t_jobless_queued() { t_jobless_amb mq '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}]'; }
 t_jobless_pending() { t_jobless_amb mp '.jobless = [{workflow: "pre-commit.yml", conclusion: "failure"}] | .check_runs = [] | .statuses = {state: "pending", total_count: 1}'; }
@@ -3057,41 +3303,45 @@ t_fl_finding() {
     && grep -qxF 'Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 1 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified.' "$O/comment.md" \
     && ! grep -qF '### Checks that could not run' "$O/comment.md"
 }
-t_fl_finding; check "floor: a compat.provider-floor-raised finding naming the file clears the trigger, approve with nits" $?
+ordinary_case "floor: a compat.provider-floor-raised finding naming the file clears the trigger, approve with nits" t_fl_finding
 t_fl_other() { render "$FLX" "" "" "$(RFL o)"; [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF "$JUDGED" "$O/comment.md"; }
-t_fl_other; check "floor: a finding at another file leaves the trigger an unknown at rule 4" $?
+ordinary_case "floor: a finding at another file leaves the trigger an unknown at rule 4" t_fl_other
 t_fl_read() { render "$NONE" "" "" "$(RFL r ".floors = $FLR")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] && grep -qxF "$JUDGED" "$O/comment.md"; }
-t_fl_read; check "floor: Check A ran and both floors read clears the trigger" $?
+ordinary_case "floor: Check A ran and both floors read clears the trigger" t_fl_read
 t_fl_unread() { render "$NONE" "" "" "$(RFL "u$oc" "$1")"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && ! grep -qF "$JUDGED" "$O/comment.md"; }
 t_fl_unread_one() { t_fl_unread ".floors = $FLR | .floors.dirs[0].read = false"; }
 t_fl_head() { t_fl_unread ".floors = $FLR | .floors.head_sha = \"$BASE\""; }
 t_fl_also() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].also_categories = [\"default-change\"]"; }
-t_fl_unread_one; check "floor: a floor not read leaves the trigger an unknown" $?
-t_fl_unread ".floors = $FLR | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: false}]"; check "floor: one provider of the directory not read leaves the trigger an unknown" $?
-t_fl_unread ".floors = $FLR | .floors.dirs[0].dir = \"modules/a\""; check "floor: floors of another directory leave the trigger an unknown" $?
-t_fl_head; check "floor: floors of another head leave the trigger an unknown" $?
-t_fl_unread ".floors = $FLR | .floors.base_sha = \"$HEAD\""; check "floor: floors of another merge base leave the trigger an unknown" $?
-t_fl_also; check "floor: a trigger with another category stays an unknown" $?
-t_fl_unread "."; check "floor: no floors and no finding leave the trigger an unknown" $?
+if ordinary_cases; then
+  t_fl_unread_one; check "floor: a floor not read leaves the trigger an unknown" $?
+  t_fl_unread ".floors = $FLR | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: false}]"; check "floor: one provider of the directory not read leaves the trigger an unknown" $?
+  t_fl_unread ".floors = $FLR | .floors.dirs[0].dir = \"modules/a\""; check "floor: floors of another directory leave the trigger an unknown" $?
+  t_fl_head; check "floor: floors of another head leave the trigger an unknown" $?
+  t_fl_unread ".floors = $FLR | .floors.base_sha = \"$HEAD\""; check "floor: floors of another merge base leave the trigger an unknown" $?
+  t_fl_also; check "floor: a trigger with another category stays an unknown" $?
+  t_fl_unread "."; check "floor: no floors and no finding leave the trigger an unknown" $?
+fi
 t_fl_cnr() { render "$(one review.check-not-run LOW . null "Check A did not run." "no code change: none." '{"source": "host", "subject": "compat.provider-floor-raised@."}')" "" "" "$(RFL c ".floors = $FLR")"
   [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md"; }
-t_fl_cnr; check "floor: Check A not run keeps the floors from clearing the trigger" $?
+ordinary_case "floor: Check A not run keeps the floors from clearing the trigger" t_fl_cnr
 t_fl_cnr_lead() { render "$(one review.check-not-run MEDIUM . null "Check A did not run: the base reference is missing, so compat.* was not evaluated." "no code change: none.")" "" "" "$(RFL cl ".floors = $FLR")"
   [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF "$JUDGED" "$O/comment.md"; }
-t_fl_cnr_lead; check "floor: a reviewer-written check-not-run with no subject keeps the floors from clearing the trigger, with its section 5 row" $?
+ordinary_case "floor: a reviewer-written check-not-run with no subject keeps the floors from clearing the trigger, with its section 5 row" t_fl_cnr_lead
 mutate "a check-not-run with no subject ignored for Check A" 's/\(\.subject \/\/ null\) == null or //' t_fl_cnr_lead
 t_fl_prefix() { render "$NONE" "$(host flp '.prefix = "modules/x"')" "" "$(RFL p ".floors = $FLR | .floors.dirs[0].dir = \"modules/x\"")"; [ "$(rule)" = 8 ]; }
-t_fl_prefix; check "floor: the trigger's directory is read under the module root prefix" $?
+ordinary_case "floor: the trigger's directory is read under the module root prefix" t_fl_prefix
 t_fl_ca() { jq -n -L "$REF" --argjson d '{"depth": "light", "checks_out_of_scope": ["A", "B"]}' 'include "render-comment";
   check_a_ran([]; {triage: false}) and (check_a_ran([]; {triage: true}) | not) and (check_a_ran([]; {triage: false, depth: $d}) | not)' | grep -qx true; }
-t_fl_ca; check "floor: Check A out of scope or a triage run is Check A not run" $?
-refused "a floors key with another field" "$NONE" "" "" "$(RFL b1 ".floors = $FLR | .floors.extra = 1")"
-refused "a floors SHA that is not 40 hex" "$NONE" "" "" "$(RFL b2 ".floors = $FLR | .floors.head_sha = \"abc\"")"
-refused "a floors provider outside its grammar" "$NONE" "" "" "$(RFL b3 ".floors = $FLR | .floors.dirs[0].provider = \"aws\"")"
-refused "a floors version outside its grammar" "$NONE" "" "" "$(RFL b4 ".floors = $FLR | .floors.dirs[0].floor = \"6.44\"")"
-refused "a floors directory that climbs" "$NONE" "" "" "$(RFL b5 ".floors = $FLR | .floors.dirs[0].dir = \"../x\"")"
-refused "a floors read that is not a boolean" "$NONE" "" "" "$(RFL b6 ".floors = $FLR | .floors.dirs[0].read = \"yes\"")"
-refused "a floors directory and provider listed twice" "$NONE" "" "" "$(RFL b7 ".floors = $FLR | .floors.dirs += .floors.dirs")"
+if ordinary_cases; then
+  t_fl_ca; check "floor: Check A out of scope or a triage run is Check A not run" $?
+  refused "a floors key with another field" "$NONE" "" "" "$(RFL b1 ".floors = $FLR | .floors.extra = 1")"
+  refused "a floors SHA that is not 40 hex" "$NONE" "" "" "$(RFL b2 ".floors = $FLR | .floors.head_sha = \"abc\"")"
+  refused "a floors provider outside its grammar" "$NONE" "" "" "$(RFL b3 ".floors = $FLR | .floors.dirs[0].provider = \"aws\"")"
+  refused "a floors version outside its grammar" "$NONE" "" "" "$(RFL b4 ".floors = $FLR | .floors.dirs[0].floor = \"6.44\"")"
+  refused "a floors directory that climbs" "$NONE" "" "" "$(RFL b5 ".floors = $FLR | .floors.dirs[0].dir = \"../x\"")"
+  refused "a floors read that is not a boolean" "$NONE" "" "" "$(RFL b6 ".floors = $FLR | .floors.dirs[0].read = \"yes\"")"
+  refused "a floors directory and provider listed twice" "$NONE" "" "" "$(RFL b7 ".floors = $FLR | .floors.dirs += .floors.dirs")"
+fi
 mutate "the finding that names the file ignored" 's/any\(\$findings\[\]; \.rule_id == "compat\.provider-floor-raised" and \.file == \$t\.file\)/false/' t_fl_finding
 mutate "the floors read ignored" 's/\$e != \[\] and all\(\$e\[\]; \.read\)/false/' t_fl_read
 mutate "an unread floor accepted" 's/\$e != \[\] and all\(\$e\[\]; \.read\)/\$e != []/' t_fl_unread_one
@@ -3123,44 +3373,46 @@ t_ux() {
     && ! grep -qF '### Checks that could not run' "$O/comment.md" && ! grep -qxF '### What to do' "$O/comment.md" \
     && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
 }
-t_ux; check "undemonstrated: unexercised triggers alone are approve with nits, STANDARD, listed as information byte for byte, accepted by host-pass.sh" $?
+ordinary_case "undemonstrated: unexercised triggers alone are approve with nits, STANDARD, listed as information byte for byte, accepted by host-pass.sh" t_ux
 mutate "What to do with no item rendered beside undemonstrated coverage" 's/\(\$cov != \[\] or \$l\.undemonstrated > 0 or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/(\$cov != [] or \$l.identical > 0 or \$l.added > 0 or \$l.nonhcl_cap) and \$items == []/' t_ux
 t_ux_low() { render "$UXL" "" "" "$(RUX l)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]; }
-t_ux_low; check "undemonstrated: an examples.feature-undemonstrated LOW anywhere is an ordinary LOW beside them" $?
+ordinary_case "undemonstrated: an examples.feature-undemonstrated LOW anywhere is an ordinary LOW beside them" t_ux_low
 t_ux_keep() { # run update [findings] -> rule 4, the triggers in section 5, nothing cleared
   render "${2:-$NONE}" "" "" "$(RUX "k$oc" "$1")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qE '^- Behaviour change at `main\.tf:266` \([a-z-]+\): not verified\.$' "$O/comment.md" \
     && ! grep -qF 'no planned example creates' "$O/comment.md"
 }
 t_ux_mark() { t_ux_keep '.behaviour.triggers |= map(del(.unexercised))'; }
-t_ux_mark; check "undemonstrated: a trigger not marked unexercised stays an unknown" $?
+ordinary_case "undemonstrated: a trigger not marked unexercised stays an unknown" t_ux_mark
 t_ux_noplan() { t_ux_keep '.plan_ran = false'; }
-t_ux_noplan; check "undemonstrated: no plan pass leaves the triggers unknowns" $?
+ordinary_case "undemonstrated: no plan pass leaves the triggers unknowns" t_ux_noplan
 t_ux_partial() { t_ux_keep '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/x", reason: "plan gate G1"}]}'; }
-t_ux_partial; check "undemonstrated: an example not planned leaves the triggers unknowns" $?
+ordinary_case "undemonstrated: an example not planned leaves the triggers unknowns" t_ux_partial
 t_ux_scope() { t_ux_keep ".depth = $(dep focused)"; }
-t_ux_scope; check "undemonstrated: an example out of scope leaves the triggers unknowns" $?
+ordinary_case "undemonstrated: an example out of scope leaves the triggers unknowns" t_ux_scope
 t_ux_cat() { t_ux_keep '.behaviour.triggers |= map(.category = "default-change")'; }
-t_ux_cat; check "undemonstrated: a category off the list stays an unknown" $?
+ordinary_case "undemonstrated: a category off the list stays an unknown" t_ux_cat
 t_ux_lit() { t_ux_keep '.behaviour.triggers |= map(.category = "literal-argument-change")'; }
-t_ux_lit; check "undemonstrated: a literal argument change stays an unknown" $?
+ordinary_case "undemonstrated: a literal argument change stays an unknown" t_ux_lit
 t_ux_also() { t_ux_keep '.behaviour.triggers |= map(.also_categories = ["type-validation-change"])'; }
-t_ux_also; check "undemonstrated: a merged category off the list stays an unknown" $?
+ordinary_case "undemonstrated: a merged category off the list stays an unknown" t_ux_also
 t_ux_triage() { render "$NONE" "" "" "$(RUX t '.triage = true')"; [ "$(rule)" = 4 ] && ! grep -qF 'no planned example creates' "$O/comment.md"; }
-t_ux_triage; check "undemonstrated: a triage run does not clear the triggers" $?
+ordinary_case "undemonstrated: a triage run does not clear the triggers" t_ux_triage
 t_ux_compat_low() { t_ux_keep . "$(cmpx compat.expression-behaviour-changed LOW variables.tf)"; }
-t_ux_compat_low; check "undemonstrated: a compat LOW in another file of the directory keeps the triggers unknowns" $?
+ordinary_case "undemonstrated: a compat LOW in another file of the directory keeps the triggers unknowns" t_ux_compat_low
 t_ux_compat_med() { render "$(cmpx compat.default-changed MEDIUM main.tf)" "" "" "$(RUX cm)"; [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && grep -qE '^- Behaviour change at `main\.tf:266`' "$O/comment.md"; }
-t_ux_compat_med; check "undemonstrated: a compat MEDIUM keeps the triggers in section 5" $?
+ordinary_case "undemonstrated: a compat MEDIUM keeps the triggers in section 5" t_ux_compat_med
 t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
-t_ux_compat_far; check "undemonstrated: a compat finding in another module directory does not stop the clearing" $?
+ordinary_case "undemonstrated: a compat finding in another module directory does not stop the clearing" t_ux_compat_far
 t_ux_one() { render "$NONE" "" "" "$(RUX o '.behaviour.triggers[1] |= del(.unexercised)')"; [ "$(rule)" = 4 ] && grep -qF 'Not demonstrated: `main.tf:266`' "$O/comment.md" && grep -qE '^- Behaviour change at `main\.tf:267`' "$O/comment.md"; }
-t_ux_one; check "undemonstrated: each trigger is read alone; an unmarked one beside a marked one stays an unknown" $?
-refused "an unexercised trigger that is not unverifiable" "$NONE" "" "" "$(RUX r1 '.behaviour.triggers[0].state = "covered"')"
-refused "an unexercised mark that is not true" "$NONE" "" "" "$(RUX r2 '.behaviour.triggers[0].unexercised = false')"
-refused "an unexercised trigger with sweep evidence" "$NONE" "" "" "$(RUX r3 '.behaviour.triggers[0].complete = false')"
+if ordinary_cases; then
+  t_ux_one; check "undemonstrated: each trigger is read alone; an unmarked one beside a marked one stays an unknown" $?
+  refused "an unexercised trigger that is not unverifiable" "$NONE" "" "" "$(RUX r1 '.behaviour.triggers[0].state = "covered"')"
+  refused "an unexercised mark that is not true" "$NONE" "" "" "$(RUX r2 '.behaviour.triggers[0].unexercised = false')"
+  refused "an unexercised trigger with sweep evidence" "$NONE" "" "" "$(RUX r3 '.behaviour.triggers[0].complete = false')"
+fi
 t_ux_grammar() { render "$NONE" "" "" "$(RUX r4 '.behaviour.triggers[0].outstanding = []')"; [ "$ST" != 0 ]; }
-t_ux_grammar; check "refused: an unexercised trigger with an outstanding list" $?
+ordinary_case "refused: an unexercised trigger with an outstanding list" t_ux_grammar
 mutate "an unmarked trigger cleared" 's/ and \.unexercised == true\n/\n/' t_ux_mark
 mutate "the plan pass not required" 's/ and \$run\.plan_ran and / and /' t_ux_noplan
 mutate "partial coverage accepted" 's/ and \$run\.coverage\.class == "complete"\n/\n/' t_ux_partial
@@ -3202,7 +3454,7 @@ t_id() {
     && ! grep -qF '### Checks that could not run' "$O/comment.md" && ! grep -qxF '### What to do' "$O/comment.md" \
     && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
 }
-t_id; check "identical: identical triggers alone are approve with nits, STANDARD, listed with their examples byte for byte, accepted by host-pass.sh" $?
+ordinary_case "identical: identical triggers alone are approve with nits, STANDARD, listed with their examples byte for byte, accepted by host-pass.sh" t_id
 mutate "What to do with no item rendered beside identical plans" 's/ or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/ or \$l.added > 0 or \$l.nonhcl_cap) and \$items == []/' t_id
 t_id_keep() { # run update [findings] -> rule 4, the trigger in section 5, nothing cleared
   render "${2:-$NONE}" "" "" "$(RID "k$oc" "$1")"
@@ -3214,19 +3466,19 @@ t_id_nonhcl() {
   render "$NONE" "" "$NHC" "$(RID nh '.behaviour.triggers += [{id: "T-003", file: "package.py", line: 3, category: "non-hcl-dependency", state: "unverifiable"}]')"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && grep -qxF "$IDNRAT" "$O/comment.md" && ! grep -qxF "$IDRAT" "$O/comment.md" && grep -qxF "$IDL" "$O/comment.md"
 }
-t_id_nonhcl; check "identical: beside a change outside Terraform the rationale gives both reasons" $?
+ordinary_case "identical: beside a change outside Terraform the rationale gives both reasons" t_id_nonhcl
 t_id_mark() { t_id_keep '.behaviour.triggers |= map(del(.identical))'; }
-t_id_mark; check "identical: a trigger not marked identical stays an unknown" $?
+ordinary_case "identical: a trigger not marked identical stays an unknown" t_id_mark
 t_id_partial() { t_id_keep '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/x", reason: "plan gate G1"}]}'; }
-t_id_partial; check "identical: an example not planned leaves the triggers unknowns" $?
+ordinary_case "identical: an example not planned leaves the triggers unknowns" t_id_partial
 t_id_noplan() { t_id_keep '.plan_ran = false'; }
-t_id_noplan; check "identical: no plan pass leaves the triggers unknowns" $?
+ordinary_case "identical: no plan pass leaves the triggers unknowns" t_id_noplan
 t_id_cat() { t_id_keep '.behaviour.triggers |= map(.category = "default-change")'; }
-t_id_cat; check "identical: a category off the list stays an unknown" $?
+ordinary_case "identical: a category off the list stays an unknown" t_id_cat
 t_id_compat() { t_id_keep . "$(f compat.default-changed LOW main.tf 3 "The change alters a default." "needs decision: (a) keep (b) revert." | list idc)"; }
-t_id_compat; check "identical: a compat finding in the directory keeps the triggers unknowns" $?
+ordinary_case "identical: a compat finding in the directory keeps the triggers unknowns" t_id_compat
 t_id_low() { render "$UXL" "" "" "$(RID l)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && idsec | cmp -s - "$TMP/want-id.txt"; }
-t_id_low; check "identical: a LOW finding elsewhere is an ordinary LOW beside them" $?
+ordinary_case "identical: a LOW finding elsewhere is an ordinary LOW beside them" t_id_low
 # A new managed resource behaviour-pass.sh marked identical, gated on new variables alone, reads
 # the same way; merged with another category it stays an unknown.
 cat > "$TMP/want-id-res.txt" <<'WANT'
@@ -3241,17 +3493,19 @@ t_id_res() {
     && grep -qxF "$IDL" "$O/comment.md" && idsec | cmp -s - "$TMP/want-id-res.txt" \
     && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
 }
-t_id_res; check "identical: a new resource marked identical is approve with nits, STANDARD, listed with its examples, accepted by host-pass.sh" $?
+ordinary_case "identical: a new resource marked identical is approve with nits, STANDARD, listed with its examples, accepted by host-pass.sh" t_id_res
 t_id_resalso() {
   render "$NONE" "" "" "$(RID resa '.behaviour.triggers[1] |= (.category = "resource-added-or-removed" | .also_categories = ["unclassified-change"])')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qE '^- Behaviour change at `main\.tf:9` \([a-z-]+\): not verified\.$' "$O/comment.md" \
     && ! grep -qF 'Same plan: `main.tf:9`' "$O/comment.md"
 }
-t_id_resalso; check "identical: a new resource merged with another category stays an unknown" $?
-refused "an identical trigger that is not unverifiable" "$NONE" "" "" "$(RID r1 '.behaviour.triggers[0].state = "covered"')"
-refused "an identical mark that is no list" "$NONE" "" "" "$(RID r2 '.behaviour.triggers[0].identical = true')"
-refused "an identical mark beside unexercised" "$NONE" "" "" "$(RID r3 '.behaviour.triggers[0].unexercised = true')"
-refused "an identical example outside the path grammar" "$NONE" "" "" "$(RID r4 '.behaviour.triggers[0].identical = ["../x"]')"
+if ordinary_cases; then
+  t_id_resalso; check "identical: a new resource merged with another category stays an unknown" $?
+  refused "an identical trigger that is not unverifiable" "$NONE" "" "" "$(RID r1 '.behaviour.triggers[0].state = "covered"')"
+  refused "an identical mark that is no list" "$NONE" "" "" "$(RID r2 '.behaviour.triggers[0].identical = true')"
+  refused "an identical mark beside unexercised" "$NONE" "" "" "$(RID r3 '.behaviour.triggers[0].unexercised = true')"
+  refused "an identical example outside the path grammar" "$NONE" "" "" "$(RID r4 '.behaviour.triggers[0].identical = ["../x"]')"
+fi
 t_id_state() { render "$NONE" "" "" "$(RID r5 '.behaviour.triggers[0].state = "covered"')"; [ "$ST" != 0 ]; }
 t_id_beside() { render "$NONE" "" "" "$(RID r6 '.behaviour.triggers[0].unexercised = true')"; [ "$ST" != 0 ]; }
 mutate "an unmarked identical trigger cleared" 's/and \(\.identical \| type == "array"\)/and true/' t_id_mark
@@ -3288,17 +3542,17 @@ t_ad() {
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
     && cmp -s "$O/comment.md" "$TMP/want-ad.md" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
 }
-t_ad; check "added resources: a covered resource-added-or-removed trigger alone is approve with nits, COMMENT, STANDARD, byte for byte, accepted by host-pass.sh" $?
+ordinary_case "added resources: a covered resource-added-or-removed trigger alone is approve with nits, COMMENT, STANDARD, byte for byte, accepted by host-pass.sh" t_ad
 t_ad_also() { render "$NONE" "" "" "$(RAD a '.behaviour.triggers[0] |= (.category = "unclassified-change" | .also_categories = ["resource-added-or-removed"])')"; [ "$(rule)" = 7 ] && grep -qxF "$ADRAT" "$O/comment.md"; }
-t_ad_also; check "added resources: a covered trigger with the category merged in reads the same way" $?
+ordinary_case "added resources: a covered trigger with the category merged in reads the same way" t_ad_also
 t_ad_other() { render "$NONE" "" "" "$(RAD o '.behaviour.triggers[0].category = "dynamic-block-change"')"; [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] && ! grep -qF 'Added or removed:' "$O/comment.md"; }
-t_ad_other; check "added resources: a covered trigger of another category still approves" $?
+ordinary_case "added resources: a covered trigger of another category still approves" t_ad_other
 t_ad_unv() { render "$NONE" "" "" "$(RAD u '.behaviour.triggers[0].state = "unverifiable"')"; [ "$(rule)" = 4 ] && ! grep -qF 'Added or removed:' "$O/comment.md"; }
-t_ad_unv; check "added resources: an unverifiable resource-added-or-removed trigger stays an unknown at rule 4" $?
+ordinary_case "added resources: an unverifiable resource-added-or-removed trigger stays an unknown at rule 4" t_ad_unv
 t_ad_low() { render "$UXL" "" "" "$(RAD l)"; [ "$(rule)" = 7 ] && ! grep -qxF "$ADRAT" "$O/comment.md" && grep -qF 'Added or removed: `main.tf:12`' "$O/comment.md"; }
-t_ad_low; check "added resources: beside a LOW finding the LOW rationale stands and the trigger is still listed" $?
+ordinary_case "added resources: beside a LOW finding the LOW rationale stands and the trigger is still listed" t_ad_low
 t_ad_tier() { rc "$(F556)" "$(R556 ad '.behaviour.triggers += ['"$(jq -nc "$AT"' | .id = "T-002"')"']')"; [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && grep -qF 'Added or removed: `main.tf:12`' "$O/comment.md"; }
-t_ad_tier; check "added resources: a body that would be COMPACT renders STANDARD with the trigger listed" $?
+ordinary_case "added resources: a body that would be COMPACT renders STANDARD with the trigger listed" t_ad_tier
 mutate "rule 7 not reached by added resources" 's/ or \.added > 0 or \$g\.checks == "jobless"/ or \$g.checks == "jobless"/' t_ad
 mutate "any covered category read as added" 's/\(\.also_categories \/\/ \[\]\)\[\]; \. == "resource-added-or-removed"\)/(.also_categories \/\/ [])[]; true)/' t_ad_other
 mutate "the merged categories not read for added" 's/any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "resource-added-or-removed"\)/any(.category; . == "resource-added-or-removed")/' t_ad_also
@@ -3319,23 +3573,23 @@ REJ='findings rejected: the verdict does not follow from the findings'
 acc7_caps() { acc7 "$1" approve; [ "$ACC" = "$REJ" ] || return 1; acc7 "$1" "approve with nits"; [ "$ACC" = "findings accepted: full" ]; }
 ACS='.coverage.covered_skips = [{dir: "examples/x", gate: "G1", path: "main.tf", witnesses: []}]'
 t_acc7_added() { acc7_caps "$(RAD acc)"; }
-t_acc7_added; check "accept --run: a forged approve over a covered added resource is refused, approve with nits taken" $?
+ordinary_case "accept --run: a forged approve over a covered added resource is refused, approve with nits taken" t_acc7_added
 t_acc7_ux() { acc7_caps "$(RUX acc)"; }
-t_acc7_ux; check "accept --run: a forged approve over unexercised triggers is refused" $?
+ordinary_case "accept --run: a forged approve over unexercised triggers is refused" t_acc7_ux
 t_acc7_id() { acc7_caps "$(RID acc)"; }
-t_acc7_id; check "accept --run: a forged approve over identical triggers is refused" $?
+ordinary_case "accept --run: a forged approve over identical triggers is refused" t_acc7_id
 t_acc7_skip() { acc7_caps "$(runf acs "$ACS")"; }
-t_acc7_skip; check "accept --run: a forged approve over covered skips is refused" $?
+ordinary_case "accept --run: a forged approve over covered skips is refused" t_acc7_skip
 t_acc7_inert() { acc7 "$(runf acsi "$ACS | .coverage.inert = true")" approve; [ "$ACC" = "findings accepted: full" ]; }
-t_acc7_inert; check "accept --run: covered skips of an inert change do not refuse an approve" $?
+ordinary_case "accept --run: covered skips of an inert change do not refuse an approve" t_acc7_inert
 t_acc7_tinert() { acc7 "$(runf acst "$ACS"' | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "wrapper-change", state: "inert"}]')" approve; [ "$ACC" = "findings accepted: full" ]; }
-t_acc7_tinert; check "accept --run: covered skips beside triggers all inert do not refuse an approve" $?
+ordinary_case "accept --run: covered skips beside triggers all inert do not refuse an approve" t_acc7_tinert
 t_acc7_plain() { acc7 "$(runf acsp '.behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", state: "covered"}]')" approve; [ "$ACC" = "findings accepted: full" ]; }
-t_acc7_plain; check "accept --run: a covered trigger of another category does not refuse an approve" $?
+ordinary_case "accept --run: a covered trigger of another category does not refuse an approve" t_acc7_plain
 t_acc7_nonhcl() { acc7_caps "$(runf acsn '.behaviour.triggers = [{id: "T-001", file: "lambda/app.py", line: 1, category: "non-hcl-dependency", state: "unverifiable"}]')"; }
-t_acc7_nonhcl; check "accept --run: a forged approve over a trigger outside Terraform is refused" $?
+ordinary_case "accept --run: a forged approve over a trigger outside Terraform is refused" t_acc7_nonhcl
 t_acc7_nonhcl_also() { acc7_caps "$(runf acsna '.behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "covered"}]')"; }
-t_acc7_nonhcl_also; check "accept --run: a forged approve over a trigger merged with one outside Terraform is refused" $?
+ordinary_case "accept --run: a forged approve over a trigger merged with one outside Terraform is refused" t_acc7_nonhcl_also
 mutate_hp "accept --run not reading the rule 7 causes" 's/host_verdict_run\(\$v; \$reg; \$nr; \$r7\)/host_verdict_run(\$v; \$reg; \$nr)/' t_acc7_added
 mutate_hp "the rule 7 cause not capping an approve" 's/if \$cause and \. == "approve" then/if false then/' t_acc7_added
 mutate_hp "a covered added resource not a rule 7 cause" 's/def rule7_trigger: added_ok or \.unexercised/def rule7_trigger: .unexercised/' t_acc7_added
@@ -3368,21 +3622,23 @@ t_cov_exc() {
     && grep -qF '1 of 9 examples was not planned because of a recorded exception of the plan pass; the changed code was planned in `examples/autoscaling`, as listed below.' "$O/comment.md" \
     && grep -qxF '### Examples not planned' "$O/comment.md"
 }
-t_cov_exc; check "covered: a recorded exception with a witness is approve with nits at rule 7, byte for byte" $?
+ordinary_case "covered: a recorded exception with a witness is approve with nits at rule 7, byte for byte" t_cov_exc
 t_cov_exc_docker() { rc "$(F556C)" "$(R556X xd '.coverage.unplanned[0].reason = "exception: needs a Docker daemon" | .coverage.covered_skips[0].gate = "docker"')" "$H556N"
   [ "$(rule)" = 7 ] && grep -qF '(recorded exception, it needs a Docker daemon, in `main.tf`' "$O/comment.md"; }
-t_cov_exc_docker; check "covered: a Docker daemon exception with a witness is approve with nits" $?
+ordinary_case "covered: a Docker daemon exception with a witness is approve with nits" t_cov_exc_docker
 t_cov_exc_laptop() { unch x "$(F556C)" "$(R556X xl '.plan_mode = "laptop"')"; }
-t_cov_exc_laptop; check "covered: an exception entry after a laptop pass is ignored" $?
+ordinary_case "covered: an exception entry after a laptop pass is ignored" t_cov_exc_laptop
 t_cov_exc_mixed() { unch x "$(F556C)" "$(R556X xm '.coverage.unplanned += [{dir: "examples/mysql", reason: "plan gate G3"}] | .coverage.covered_skips += [{dir: "examples/mysql", gate: "G3", path: "main.tf", witnesses: ['"$W1"']}]')"; }
-t_cov_exc_mixed; check "covered: exceptions and gate skips in one run are ignored" $?
+ordinary_case "covered: exceptions and gate skips in one run are ignored" t_cov_exc_mixed
 t_cov_exc_reason() { unch x "$(F556C)" "$(R556X xr '.coverage.covered_skips[0].gate = "docker"')"; }
-t_cov_exc_reason; check "covered: an exception entry under another exception is ignored" $?
+ordinary_case "covered: an exception entry under another exception is ignored" t_cov_exc_reason
 t_cov_exc_part() { unch x "$(F556C)" "$(R556X xp '.coverage.unplanned += [{dir: "examples/b", reason: "exception: example assumes a role in another account"}]')"; }
-t_cov_exc_part; check "covered: one exception not covered leaves every exception an unknown" $?
+ordinary_case "covered: one exception not covered leaves every exception an unknown" t_cov_exc_part
 t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
-t_cov_exc_floor; check "covered: a floor trigger judged by Check A does not stop the covered skip" $?
-refused "a covered gate outside the list" "$(F556C)" "$H556N" "" "$(R556X xbad '.coverage.covered_skips[0].gate = "G4"')" "$TMP/assess-556.txt"
+if ordinary_cases; then
+  t_cov_exc_floor; check "covered: a floor trigger judged by Check A does not stop the covered skip" $?
+  refused "a covered gate outside the list" "$(F556C)" "$H556N" "" "$(R556X xbad '.coverage.covered_skips[0].gate = "G4"')" "$TMP/assess-556.txt"
+fi
 mutate "exceptions never covered" 's/"role": "exception: example assumes a role in another account", //' t_cov_exc
 mutate "the exception mode not checked" 's/if IN\("role", "docker"\) then "runner" else "laptop" end/"laptop"/' t_cov_exc
 mutate "the exception lines dropped" 's/\$c \| covered_kind end/"" end/' t_cov_exc
@@ -3409,36 +3665,38 @@ t_cov_des() {
     && grep -qF '1 of 9 examples was not planned because the review role was denied a data source read there, at head and at base; the changed code was planned in `examples/autoscaling`, as listed below.' "$O/comment.md" \
     && grep -qxF '### Examples not planned' "$O/comment.md" && ! grep -qF 'could not run' "$O/comment.md"
 }
-t_cov_des; check "covered: a design skip with a witness is approve with nits at rule 7, named with its reason token" $?
+ordinary_case "covered: a design skip with a witness is approve with nits at rule 7, named with its reason token" t_cov_des
 t_cov_des_runner() { rc "$(F556C)" "$(R556D dr '.plan_mode = "runner"')" "$H556N"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && grep -qF '`environment (access-denied)`' "$O/comment.md"; }
-t_cov_des_runner; check "covered: a design skip after a runner pass is approve with nits" $?
+ordinary_case "covered: a design skip after a runner pass is approve with nits" t_cov_des_runner
 t_cov_des_mixed() {
   rc "$(F556C)" "$(R556D dm '.coverage.unplanned += [{dir: "examples/mysql", reason: "plan gate G3"}] | .coverage.covered_skips += [{dir: "examples/mysql", gate: "G3", path: "main.tf", witnesses: ['"$W1"']}]')" "$H556N"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && grep -qF '2 of 9 examples were not planned, for the reasons in the notes;' "$O/comment.md" \
     && grep -qF -- '- Not planned: `examples/mysql` (G3 hit in `main.tf`' "$O/comment.md" && grep -qF '`environment (access-denied)`' "$O/comment.md"
 }
-t_cov_des_mixed; check "covered: a design skip beside a covered gate skip is approve with nits, one mixed sentence" $?
+ordinary_case "covered: a design skip beside a covered gate skip is approve with nits, one mixed sentence" t_cov_des_mixed
 t_cov_des_trans() { unch x "$(F556C)" "$(R556D dt '.coverage.unplanned[0].reason = "environment (timeout)"')"; }
-t_cov_des_trans; check "covered: a design entry for an example that timed out is ignored" $?
+ordinary_case "covered: a design entry for an example that timed out is ignored" t_cov_des_trans
 t_cov_des_gate() { unch x "$(F556C)" "$(R556D dg '.coverage.unplanned[0].reason = "plan gate G3"')"; }
-t_cov_des_gate; check "covered: a design entry for a gate skip is ignored" $?
+ordinary_case "covered: a design entry for a gate skip is ignored" t_cov_des_gate
 t_cov_des_part() { unch x "$(F556C)" "$(R556D dp '.coverage.unplanned += [{dir: "examples/b", reason: "environment (access-denied)"}]')"; }
-t_cov_des_part; check "covered: one design skip not covered leaves every skip an unknown" $?
+ordinary_case "covered: one design skip not covered leaves every skip an unknown" t_cov_des_part
 t_cov_des_wit() { unch x "$(F556C)" "$(R556D dw '.coverage.covered_skips[0].witnesses[0].example = "examples/vpc-endpoint"')"; }
-t_cov_des_wit; check "covered: a design skip witnessed by itself is ignored" $?
+ordinary_case "covered: a design skip witnessed by itself is ignored" t_cov_des_wit
 t_cov_des_tok() { render "$(F556C)" "$H556N" "" "$(R556D dbad '.coverage.unplanned[0].reason = "environment (timeout)" | .coverage.covered_skips[0].reason = "timeout"')" "$TMP/assess-556.txt"; [ "$ST" = 2 ] && empty_out; }
-t_cov_des_tok; check "refused: a design entry with a transient reason" $?
+ordinary_case "refused: a design entry with a transient reason" t_cov_des_tok
 t_cov_des_nomode() { unch x "$(F556C)" "$(R556D dnm 'del(.plan_mode)')"; }
-t_cov_des_nomode; check "covered: a design entry in a run file with no plan mode is ignored" $?
+ordinary_case "covered: a design entry in a run file with no plan mode is ignored" t_cov_des_nomode
 t_cov_des_exc() { # runner mode: a design skip beside a covered recorded exception
   rc "$(F556C)" "$(R556D dx '.plan_mode = "runner" | .coverage.unplanned += [{dir: "examples/outpost", reason: "exception: example assumes a role in another account"}]
     | .coverage.covered_skips += [{dir: "examples/outpost", gate: "role", path: "main.tf", witnesses: ['"$W1"']}]')" "$H556N"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && grep -qF '2 of 9 examples were not planned, for the reasons in the notes;' "$O/comment.md" \
     && grep -qF '(recorded exception, it needs a role in another account' "$O/comment.md" && grep -qF '`environment (access-denied)`' "$O/comment.md"
 }
-t_cov_des_exc; check "covered: a design skip beside a covered recorded exception after a runner pass is approve with nits" $?
-refused "a design entry with a path" "$(F556C)" "$H556N" "" "$(R556D dbadp '.coverage.covered_skips[0].path = "main.tf"')" "$TMP/assess-556.txt"
-refused "a gate entry with a reason" "$(F556C)" "$H556N" "" "$(R556K kbadr '.coverage.covered_skips[0].reason = "access-denied"')" "$TMP/assess-556.txt"
+if ordinary_cases; then
+  t_cov_des_exc; check "covered: a design skip beside a covered recorded exception after a runner pass is approve with nits" $?
+  refused "a design entry with a path" "$(F556C)" "$H556N" "" "$(R556D dbadp '.coverage.covered_skips[0].path = "main.tf"')" "$TMP/assess-556.txt"
+  refused "a gate entry with a reason" "$(F556C)" "$H556N" "" "$(R556K kbadr '.coverage.covered_skips[0].reason = "access-denied"')" "$TMP/assess-556.txt"
+fi
 mutate "design skips never covered" 's/def entry_reason: if \.gate == "design" then "environment \(\\\(\.reason\)\)" else/def entry_reason: if false then "" else/' t_cov_des
 mutate "a transient reason accepted for a design entry" 's/def design_reasons: \["access-denied", "refused-host"\];/def design_reasons: ["access-denied", "refused-host", "timeout"];/' t_cov_des_tok
 mutate "a design entry taken for another reason" 's/and \.reason == \(\$x \| entry_reason\)/and true/; s/any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)/any(\$cs[]; .dir == \$x.dir)/' t_cov_des_trans
@@ -3465,18 +3723,18 @@ t_cov_ref() {
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && grep -qxF -- '- Not planned: `examples/eks-capabilities` (the plan proxy refused a host its data sources read, by design, `environment (refused-host)`, at head 0123456 and at base 89abcde).' "$O/comment.md" \
     && grep -qF '1 of 9 examples was not planned because the plan proxy refuses, by design, a host its data sources read, at head and at base; the changed code was planned in `examples/autoscaling`, as listed below.' "$O/comment.md"
 }
-t_cov_ref; check "covered: a refused-host design skip after a runner pass is approve with nits at rule 7, named with its reason token" $?
+ordinary_case "covered: a refused-host design skip after a runner pass is approve with nits at rule 7, named with its reason token" t_cov_ref
 t_cov_ref_laptop() { unch x "$(F556C)" "$(R556R rl '.plan_mode = "laptop"')"; }
-t_cov_ref_laptop; check "covered: a refused-host design entry after a laptop pass is ignored" $?
+ordinary_case "covered: a refused-host design entry after a laptop pass is ignored" t_cov_ref_laptop
 t_cov_ref_mixed() { # a refused-host and an access-denied design skip: one mixed sentence
   rc "$(F556C)" "$(R556R rm '.coverage.unplanned += [{dir: "examples/vpc-endpoint", reason: "environment (access-denied)"}]
     | .coverage.covered_skips += [{dir: "examples/vpc-endpoint", gate: "design", reason: "access-denied", witnesses: ['"$W1"']}]')" "$H556N"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && grep -qF '2 of 9 examples were not planned, for the reasons in the notes;' "$O/comment.md" \
     && grep -qF '`environment (refused-host)`' "$O/comment.md" && grep -qF '`environment (access-denied)`' "$O/comment.md"
 }
-t_cov_ref_mixed; check "covered: a refused-host design skip beside an access-denied one is approve with nits, one mixed sentence" $?
+ordinary_case "covered: a refused-host design skip beside an access-denied one is approve with nits, one mixed sentence" t_cov_ref_mixed
 t_cov_ref_net() { unch x "$(F556C)" "$(R556R rn '.coverage.unplanned[0].reason = "environment (network)"')"; }
-t_cov_ref_net; check "covered: a refused-host entry for an example recorded environment (network) is ignored" $?
+ordinary_case "covered: a refused-host entry for an example recorded environment (network) is ignored" t_cov_ref_net
 mutate "a refused-host design skip taken after a laptop pass" 's/\n       and all\(\$cs\[\]; \.gate != "design" or \.reason != "refused-host" or \$run\.plan_mode == "runner"\)//' t_cov_ref_laptop
 mutate "refused-host never a design reason" 's/def design_reasons: \["access-denied", "refused-host"\];/def design_reasons: ["access-denied"];/' t_cov_ref
 mutate "refused-host lines worded as a denial" 's/then \(if \.reason == "refused-host" then "-refused" else "-design" end\)/then "-design"/' t_cov_ref
@@ -3487,17 +3745,19 @@ mutate "refused-host lines worded as a denial" 's/then \(if \.reason == "refused
 t_jobless_cap() {
   t_jobless_amb cap "$(jq -nc '[range(0; 10) | {workflow: "w\(.).yml", conclusion: "failure"}]' | sed 's/^/.jobless = /') | .check_runs = []"
 }
-t_jobless_cap; check "checks: a job-less list at the cap of 10 stays unknown at rule 4" $?
+ordinary_case "checks: a job-less list at the cap of 10 stays unknown at rule 4" t_jobless_cap
 t_jobless_nine() { render "$NONE" "" "$(checks jl9 unknown "$(jq -nc '[range(0; 9) | {workflow: "w\(.).yml", conclusion: "failure"}]' | sed 's/^/.jobless = /') | .check_runs = []")"; [ "$(rule)" = 7 ]; }
-t_jobless_nine; check "checks: nine job-less entries are jobless, approve with nits" $?
+ordinary_case "checks: nine job-less entries are jobless, approve with nits" t_jobless_nine
 mutate "a job-less list at the cap taken as whole" 's/ and \(\.jobless \| length\) < 10//' t_jobless_cap
 FLU='{head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: ".", provider: "hashicorp/aws", old_floor: null, floor: null, read: false},
   {dir: ".", provider: "hashicorp/random", old_floor: "3.5.0", floor: "3.6.0", read: true}]}'
 t_fl_unresolved() { t_fl_unread ".floors = $FLU"; }
-t_fl_unresolved; check "floor: a provider not resolved beside one read leaves the trigger an unknown" $?
-t_fl_unread ".floors = $FLU | .floors.dirs[0].provider = null"; check "floor: a source outside the grammar beside one read leaves the trigger an unknown" $?
-refused "a floors entry read with no versions" "$NONE" "" "" "$(RFL b8 ".floors = $FLU | .floors.dirs[0].read = true")"
-refused "a floors entry read with no provider" "$NONE" "" "" "$(RFL b9 ".floors = $FLR | .floors.dirs[0].provider = null")"
+if ordinary_cases; then
+  t_fl_unresolved; check "floor: a provider not resolved beside one read leaves the trigger an unknown" $?
+  t_fl_unread ".floors = $FLU | .floors.dirs[0].provider = null"; check "floor: a source outside the grammar beside one read leaves the trigger an unknown" $?
+  refused "a floors entry read with no versions" "$NONE" "" "" "$(RFL b8 ".floors = $FLU | .floors.dirs[0].read = true")"
+  refused "a floors entry read with no provider" "$NONE" "" "" "$(RFL b9 ".floors = $FLR | .floors.dirs[0].provider = null")"
+fi
 t_fl_base() { t_fl_unread ".floors = $FLR | .floors.base_sha = \"$HEAD\""; }
 mutate "floors of another merge base accepted" 's/\n       and \$h\.merge_base != null and \$fl\.base_sha == \$h\.merge_base\)/)/' t_fl_base
 t_fl_read_noversion() { render "$NONE" "" "" "$(RFL b10 ".floors = $FLU | .floors.dirs[0].read = true")"; [ "$ST" = 2 ]; }
@@ -3507,27 +3767,29 @@ mutate "a floors entry read with no versions accepted" 's/and \(\(\.read \| not\
 FLN='{head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: ".", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true},
   {dir: ".", provider: "hashicorp/random", old_floor: null, floor: "3.5.0", old_floor_none: "no_lower_bound", read: true}]}'
 t_fl_none() { render "$NONE" "" "" "$(RFL n ".floors = $FLN")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && grep -qxF "$JUDGED" "$O/comment.md"; }
-t_fl_none; check "floor: an explicit none read at its head floor beside a read provider clears the trigger" $?
-t_fl_unread ".floors = $FLN | .floors.dirs[1].read = false"; check "floor: an explicit none not read keeps the trigger an unknown" $?
-t_fl_unread ".floors = $FLN | .floors.dirs[1].old_floor_none = \"no_entry\" | .floors.dirs[1].read = false"; check "floor: a provider with no base entry not read keeps the trigger an unknown" $?
-refused "a floors none of another kind" "$NONE" "" "" "$(RFL b11 ".floors = $FLN | .floors.dirs[1].old_floor_none = \"unknown\"")"
-refused "a floors none beside an old floor" "$NONE" "" "" "$(RFL b12 ".floors = $FLN | .floors.dirs[1].old_floor = \"3.1.0\"")"
+if ordinary_cases; then
+  t_fl_none; check "floor: an explicit none read at its head floor beside a read provider clears the trigger" $?
+  t_fl_unread ".floors = $FLN | .floors.dirs[1].read = false"; check "floor: an explicit none not read keeps the trigger an unknown" $?
+  t_fl_unread ".floors = $FLN | .floors.dirs[1].old_floor_none = \"no_entry\" | .floors.dirs[1].read = false"; check "floor: a provider with no base entry not read keeps the trigger an unknown" $?
+  refused "a floors none of another kind" "$NONE" "" "" "$(RFL b11 ".floors = $FLN | .floors.dirs[1].old_floor_none = \"unknown\"")"
+  refused "a floors none beside an old floor" "$NONE" "" "" "$(RFL b12 ".floors = $FLN | .floors.dirs[1].old_floor = \"3.1.0\"")"
+fi
 t_fl_none_bad() { render "$NONE" "" "" "$(RFL b13 ".floors = $FLN | .floors.dirs[1].old_floor_none = \"unknown\"")"; [ "$ST" = 2 ]; }
 mutate "a floors none of any kind accepted" 's/\(\.old_floor_none \| IN\("no_entry", "no_lower_bound"\)\) and //' t_fl_none_bad
 PM="$(f review.path-missing MEDIUM main.tf null "The change names a path the workspace does not have." "no code change: none." | list pm)"
 t_pm_unknown() { render "$PM" "$HKM"; [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ]; }
-t_pm_unknown; check "known MEDIUM: review.path-missing with an unknown stays inconclusive at rule 4" $?
+ordinary_case "known MEDIUM: review.path-missing with an unknown stays inconclusive at rule 4" t_pm_unknown
 t_pm_alone() { render "$PM"; [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
-t_pm_alone; check "known MEDIUM: review.path-missing alone still blocks at rule 6" $?
+ordinary_case "known MEDIUM: review.path-missing alone still blocks at rule 6" t_pm_alone
 # Only a registry rule is a known MEDIUM blocker: an unregistered MEDIUM alone is an unknown at rule
 # 4, named in section 5; beside a registered MEDIUM and an unknown the registered one blocks at rule 6.
 t_unreg_alone() { render "$(one structure.third-party-promotion MEDIUM a.tf 3 "S." "F.")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] && grep -qxF -- "$UNREG" "$O/comment.md" &&
     grep -qxF -- "$(jq -nr -L "$REF" 'include "render-comment"; texts["rationale-4-unregistered"]')" "$O/comment.md"; }
-t_unreg_alone; check "known MEDIUM: an unregistered MEDIUM alone is inconclusive at rule 4, named in section 5 with its rationale" $?
+ordinary_case "known MEDIUM: an unregistered MEDIUM alone is inconclusive at rule 4, named in section 5 with its rationale" t_unreg_alone
 t_unreg_beside() { render "$(pair structure.grouping MEDIUM structure.third-party-promotion MEDIUM)" "$HKM"
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
-t_unreg_beside; check "known MEDIUM: an unregistered MEDIUM beside a registered MEDIUM and an unknown blocks at rule 6" $?
+ordinary_case "known MEDIUM: an unregistered MEDIUM beside a registered MEDIUM and an unknown blocks at rule 6" t_unreg_beside
 mutate "an unregistered MEDIUM counted as a known blocker" 's/def ladder_read\(\$reg\): registered\(\$reg\) or \.severity == "LOW";/def ladder_read(\$reg): true;/' t_unreg_alone
 mutate "an unregistered MEDIUM not counted as an unknown" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run\.verify_gaps/ + (\$in.run.verify_gaps/' t_unreg_alone
 mutate "a review.* MEDIUM counted as a known blocker" 's/and \(\.rule_id \| startswith\("review\."\) \| not\)\);/);/' t_pm_unknown
@@ -3549,42 +3811,52 @@ acc_case() { # name, case function: the case renders, then accept takes its verd
   "$2" > /dev/null 2>&1; local s=$?
   check "accept: $1" "$([ "$s" = 0 ] && acc; echo $?)"
 }
-acc_case "a known MEDIUM over unknowns, block at rule 6" t_km
-acc_case "a known MEDIUM over unresolved threads, block at rule 6" t_km_threads
-acc_case "a jobless Checks signal alone, approve with nits" t_jobless
-acc_case "a jobless Checks signal with a LOW, approve with nits" t_jobless_low
-acc_case "a floor trigger cleared by its finding, approve with nits" t_fl_finding
-acc_case "a floor trigger cleared by the floors read, approve" t_fl_read
-acc_case "covered gate skips with no finding, approve with nits" t_cov_rule8
-acc_case "a covered recorded exception, approve with nits" t_cov_exc
-acc_case "a covered design skip, approve with nits" t_cov_des
-acc_case "a covered design skip beside a covered gate skip, approve with nits" t_cov_des_mixed
-acc_case "a covered design skip beside a covered recorded exception, approve with nits" t_cov_des_exc
-acc_case "a covered refused-host design skip, approve with nits" t_cov_ref
-acc_case "a MEDIUM review.path-missing beside an unknown, inconclusive" t_pm_unknown
-acc_case "a MEDIUM review.verification-incomplete, inconclusive" t_bvi
-acc_case "an unregistered MEDIUM alone, inconclusive" t_unreg_alone
-acc_case "an unregistered MEDIUM beside a registered MEDIUM, block at rule 6" t_unreg_beside
+if ordinary_cases; then
+  acc_case "a known MEDIUM over unknowns, block at rule 6" t_km
+  acc_case "a known MEDIUM over unresolved threads, block at rule 6" t_km_threads
+  acc_case "a jobless Checks signal alone, approve with nits" t_jobless
+  acc_case "a jobless Checks signal with a LOW, approve with nits" t_jobless_low
+  acc_case "a floor trigger cleared by its finding, approve with nits" t_fl_finding
+  acc_case "a floor trigger cleared by the floors read, approve" t_fl_read
+  acc_case "covered gate skips with no finding, approve with nits" t_cov_rule8
+  acc_case "a covered recorded exception, approve with nits" t_cov_exc
+  acc_case "a covered design skip, approve with nits" t_cov_des
+  acc_case "a covered design skip beside a covered gate skip, approve with nits" t_cov_des_mixed
+  acc_case "a covered design skip beside a covered recorded exception, approve with nits" t_cov_des_exc
+  acc_case "a covered refused-host design skip, approve with nits" t_cov_ref
+  acc_case "a MEDIUM review.path-missing beside an unknown, inconclusive" t_pm_unknown
+  acc_case "a MEDIUM review.verification-incomplete, inconclusive" t_bvi
+  acc_case "an unregistered MEDIUM alone, inconclusive" t_unreg_alone
+  acc_case "an unregistered MEDIUM beside a registered MEDIUM, block at rule 6" t_unreg_beside
+fi
 t_acc_disputed() { render "$(f review.tool-disputed LOW a.tf 1 "S." "F." | list accdisp)"; [ "$(verdict)" = "approve APPROVE" ]; }
-acc_case "a disputed note alone, approve" t_acc_disputed
+if ordinary_cases; then
+  acc_case "a disputed note alone, approve" t_acc_disputed
+fi
 t_acc_low_disputed() { render "$(pair structure.grouping LOW review.tool-disputed LOW)"; [ "$(rule)" = 7 ]; }
-acc_case "a LOW and a note disputing it, approve with nits" t_acc_low_disputed
+if ordinary_cases; then
+  acc_case "a LOW and a note disputing it, approve with nits" t_acc_low_disputed
+fi
 t_acc_crit_ref() { render "$(f compat.expression-behaviour-changed CRITICAL main.tf 2 "S." "F." | list acccr)" "" "" "$BREF"; [ "$(rule)" = 1 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
-acc_case "a CRITICAL compat finding beside a refuted state, block at rule 1" t_acc_crit_ref
+if ordinary_cases; then
+  acc_case "a CRITICAL compat finding beside a refuted state, block at rule 1" t_acc_crit_ref
+fi
 t_acc_hold() { render "$(f compat.type-narrowed CRITICAL a.tf 1 "S." "F." | list acchold)"; [ "$(rule)" = 0 ]; }
-acc_case "a CRITICAL compat finding alone, hold for the next major" t_acc_hold
+if ordinary_cases; then
+  acc_case "a CRITICAL compat finding alone, hold for the next major" t_acc_hold
+fi
 t_acc_vi() { # a verification-incomplete finding alone: inconclusive, and a forged changes suggested refused
   t_bvi > /dev/null 2>&1 && acc || return 1
   jq '.verdict = "changes suggested"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; ! acc
 }
-t_acc_vi; check "accept: a forged changes suggested over review.verification-incomplete is refused" $?
+ordinary_case "accept: a forged changes suggested over review.verification-incomplete is refused" t_acc_vi
 t_acc_hold_forged() { t_acc_hold > /dev/null 2>&1 || return 1; jq '.verdict = "approve"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; ! acc; }
-t_acc_hold_forged; check "accept: a forged approve over a CRITICAL compat finding is refused" $?
+ordinary_case "accept: a forged approve over a CRITICAL compat finding is refused" t_acc_hold_forged
 # Toward stricter only: a forged lenient verdict over a known MEDIUM is refused.
 t_acc_forged() { t_km > /dev/null 2>&1 || return 1; jq '.verdict = "not approved"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; ! acc; }
-t_acc_forged; check "accept: an inconclusive verdict over a known MEDIUM is refused" $?
+ordinary_case "accept: an inconclusive verdict over a known MEDIUM is refused" t_acc_forged
 t_acc_approve() { t_jobless > /dev/null 2>&1 || return 1; jq '.verdict = "approve"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; acc; }
-t_acc_approve; check "accept: approve with no finding still follows from the findings" $?
+ordinary_case "accept: approve with no finding still follows from the findings" t_acc_approve
 # A prior that fails its check, and a verdict that does not follow, end accept with status 1.
 t_acc_badprior() {
   local p="$TMP/prior-bad"; rm -rf "$p"; cp -R "$ACCP" "$p"; echo x > "$p/extra"
@@ -3592,13 +3864,13 @@ t_acc_badprior() {
   local out; out="$(bash "$HPA" accept --prior "$p" --findings "$O/findings.json" --result "$O/result.json" --rules "$RULESF" 2>&1)"
   [ $? = 1 ] && [ "$out" = "findings rejected: the prior directory did not pass its check" ]
 }
-t_acc_badprior; check "accept: a prior that fails its check ends accept with status 1" $?
+ordinary_case "accept: a prior that fails its check ends accept with status 1" t_acc_badprior
 t_acc_exit() {
   t_km > /dev/null 2>&1 || return 1; jq '.verdict = "approve"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"
   local out; out="$(bash "$HPA" accept --prior "$ACCP" --findings "$O/findings.json" --result "$O/result.json" --rules "$RULESF" 2>&1)"
   [ $? = 1 ] && [ "$out" = "findings rejected: the verdict does not follow from the findings" ]
 }
-t_acc_exit; check "accept: a verdict that does not follow ends accept with status 1" $?
+ordinary_case "accept: a verdict that does not follow ends accept with status 1" t_acc_exit
 t_acc_pm() { t_pm_unknown > /dev/null 2>&1 && acc; }
 t_acc_jl() { t_jobless > /dev/null 2>&1 && acc; }
 acc_mutate() { # name, perl substitution on incremental.jq, case function that holds -> caught when it fails
@@ -3657,31 +3929,31 @@ Earlier review from this account: changes requested on ${BASE:0:7}; this review 
 WANT
 t_own_ok() { render "$NONE" "$HOWN" "" "$EOK"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve APPROVE" ] &&
   awk '/^### Earlier review$/ { on = 1 } on' "$O/comment.md" | cmp -s - "$TMP/earlier-ok.md"; }
-t_own_ok; check "earlier review: every blocking finding resolved, approve proposes APPROVE, the table and the replace line byte for byte" $?
+ordinary_case "earlier review: every blocking finding resolved, approve proposes APPROVE, the table and the replace line byte for byte" t_own_ok
 t_own_nits() { render "$ONELOW" "$HOWN" "" "$EOK"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits APPROVE" ]; }
-t_own_nits; check "earlier review: every blocking finding resolved, approve with nits proposes APPROVE to replace the block" $?
+ordinary_case "earlier review: every blocking finding resolved, approve with nits proposes APPROVE to replace the block" t_own_nits
 t_own_part() { render "$NONE" "$HOWN" "" "$EPART"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] &&
   grep -qxF '| F-002 `structure.wrong-file` | HIGH | `main.tf:3` | partly resolved |' "$O/comment.md" &&
   grep -qxF 'That request for changes stands until this account replaces it or it is dismissed.' "$O/comment.md" &&
   grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; it stays in effect until this account replaces it or it is dismissed." "$O/comment.md"; }
-t_own_part; check "earlier review: a partly resolved finding keeps the block, approve proposes COMMENT and says the block stands" $?
+ordinary_case "earlier review: a partly resolved finding keeps the block, approve proposes COMMENT and says the block stands" t_own_part
 t_own_missing() { render "$NONE" "$HOWN"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] &&
   grep -qxF "This account requested changes on \`${BASE:0:7}\`, and that review cannot be checked against this head: no record of it was kept where it was posted." "$O/comment.md" &&
   grep -qxF 'That request for changes stands until this account replaces it or it is dismissed.' "$O/comment.md"; }
-t_own_missing; check "earlier review: no record of the block, approve proposes COMMENT and says why and that it stands" $?
+ordinary_case "earlier review: no record of the block, approve proposes COMMENT and says why and that it stands" t_own_missing
 t_own_edited() { render "$NONE" "$HOWN" "" "$(erun eedit edited '[]')"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] &&
   grep -qF 'cannot be checked against this head: its body was edited after it was posted.' "$O/comment.md"; }
-t_own_edited; check "earlier review: a block whose body was edited since it was posted proposes COMMENT" $?
+ordinary_case "earlier review: a block whose body was edited since it was posted proposes COMMENT" t_own_edited
 t_own_unbound() { render "$NONE" "$HOWN" "" "$(erun eother ok "[$(eitem F-001 resolved main.tf 9)]" 40)"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] &&
   grep -qF 'cannot be checked against this head: the record kept of it does not match it.' "$O/comment.md"; }
-t_own_unbound; check "earlier review: a record of another review id is not read, approve proposes COMMENT" $?
+ordinary_case "earlier review: a record of another review id is not read, approve proposes COMMENT" t_own_unbound
 t_own_nojudge() { render "$NONE" "$HOWN" "" "$(erun enoj ok "[$(eitem F-001 not-judged)]")"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] &&
   grep -qxF '| F-001 `structure.wrong-file` | HIGH | `main.tf:3` | not judged |' "$O/comment.md"; }
-t_own_nojudge; check "earlier review: a finding the reviewer did not judge keeps the block" $?
+ordinary_case "earlier review: a finding the reviewer did not judge keeps the block" t_own_nojudge
 t_own_block() { render "$(one structure.wrong-file HIGH main.tf 3 "S." "F.")" "$HOWN" "" "$EPART"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] &&
   grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; this review replaces it." "$O/comment.md" &&
   ! grep -qF 'stands until' "$O/comment.md"; }
-t_own_block; check "earlier review: a fresh block proposes REQUEST_CHANGES, which replaces the earlier one" $?
+ordinary_case "earlier review: a fresh block proposes REQUEST_CHANGES, which replaces the earlier one" t_own_block
 # A fresh block over our block with no record keeps it: both sections say the block stands, and
 # neither says this review replaces it.
 t_own_kept() { render "$(one structure.wrong-file HIGH main.tf 3 "S." "F.")" "$HOWN"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] &&
@@ -3689,18 +3961,18 @@ t_own_kept() { render "$(one structure.wrong-file HIGH main.tf 3 "S." "F.")" "$H
   grep -qxF 'That request for changes stands: this review keeps the block, and a later run reads its requests as never judged.' "$O/comment.md" &&
   grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; it could not be checked, so this review keeps its block." "$O/comment.md" &&
   ! grep -qF 'this review replaces it' "$O/comment.md"; }
-t_own_kept; check "earlier review: a fresh block over our block with no record keeps it, in both sections" $?
+ordinary_case "earlier review: a fresh block over our block with no record keeps it, in both sections" t_own_kept
 t_own_kept_ap() { render "$NONE" "$HOWN" "" "" "" --event APPROVE; [ "$ST" = 0 ] &&
   grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; this review replaces it." "$O/comment.md" &&
   ! grep -qF 'keeps the block' "$O/comment.md"; }
-t_own_kept_ap; check "earlier review: a confirmed APPROVE over our block with no record still replaces it" $?
+ordinary_case "earlier review: a confirmed APPROVE over our block with no record still replaces it" t_own_kept_ap
 t_own_draft() { render "$NONE" "$(host owndraft ".own_review = $OWNC | .state.draft = true")" "" "$EOK"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ]; }
-t_own_draft; check "earlier review: the draft clamp still turns APPROVE into COMMENT" $?
+ordinary_case "earlier review: the draft clamp still turns APPROVE into COMMENT" t_own_draft
 t_own_appr() { render "$NONE" "$(host ownappr ".own_review = ($OWNC | .state = \"APPROVED\")")"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve APPROVE" ] &&
   grep -qxF "Earlier review from this account: approved on ${BASE:0:7}; this review replaces it." "$O/comment.md" && ! grep -q '^### Earlier review$' "$O/comment.md"; }
-t_own_appr; check "earlier review: an earlier approval is no block, approve proposes APPROVE and names it in section 6" $?
+ordinary_case "earlier review: an earlier approval is no block, approve proposes APPROVE and names it in section 6" t_own_appr
 t_own_compact() { jq ".own_review = $OWNC" "$H556" > "$TMP/h556own.json"; rc "$(F556)" "$(R556 own)" "$TMP/h556own.json"; [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ]; }
-t_own_compact; check "earlier review: an earlier block forces STANDARD where COMPACT would fit" $?
+ordinary_case "earlier review: an earlier block forces STANDARD where COMPACT would fit" t_own_compact
 t_own_refused() {
   local r
   for r in "$(erun ebad1 ok '[]')" "$(erun ebad2 edited "[$(eitem F-001 resolved main.tf 9)]")" \
@@ -3710,7 +3982,7 @@ t_own_refused() {
     render "$NONE" "$HOWN" "" "$r"; [ "$ST" = 2 ] && empty_out || return 1
   done
 }
-t_own_refused; check "earlier review: a run file earlier outside its grammar is refused, nothing written" $?
+ordinary_case "earlier review: a run file earlier outside its grammar is refused, nothing written" t_own_refused
 mutate "APPROVE over an earlier block with a finding not resolved" 's/all\(\$e\.items\[\]; \.judgment == "resolved"\)/true/' t_own_part
 mutate "an earlier block left out of the event" 's/elif \$own then \(if \$replace/elif false then (if \$replace/' t_own_missing
 mutate "approve with nits never replacing the block" 's/\n       or \(\$v\.verdict == "approve with nits" and \(\(\$l \| \.findings = \[\] \| ladder\)\.rule == 8\)\)//' t_own_nits
@@ -3724,21 +3996,21 @@ STANDS='That request for changes stands until this account replaces it or it is 
 EOKX='.earlier = {review_id: 41, commit_id: "'"$BASE"'", record: "ok", items: ['"$(eitem F-001 resolved main.tf 9)"']}'
 t_own_jobless() { render "$NONE" "$HOWN" "$(checks ojl unknown "$JL"' | .check_runs = []')" "$(runf ojl "$EOKX")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"; }
-t_own_jobless; check "earlier review: a jobless Checks signal over a cleared block proposes COMMENT and says the block stands" $?
+ordinary_case "earlier review: a jobless Checks signal over a cleared block proposes COMMENT and says the block stands" t_own_jobless
 t_own_covered() { jq ".own_review = $OWNC" "$H556N" > "$TMP/own-cov.json"; rc "$(F556C)" "$(R556K ocov "$EOKX")" "$TMP/own-cov.json"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"; }
-t_own_covered; check "earlier review: LOW findings beside a covered skip over a cleared block propose COMMENT and say the block stands" $?
+ordinary_case "earlier review: LOW findings beside a covered skip over a cleared block propose COMMENT and say the block stands" t_own_covered
 t_own_undemo() { render "$NONE" "$HOWN" "" "$(RUX own "$EOKX")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"; }
-t_own_undemo; check "earlier review: an undemonstrated trigger over a cleared block proposes COMMENT and says the block stands" $?
+ordinary_case "earlier review: an undemonstrated trigger over a cleared block proposes COMMENT and says the block stands" t_own_undemo
 EPARTX='.earlier = {review_id: 41, commit_id: "'"$BASE"'", record: "ok", items: ['"$(eitem F-001 partly)"']}'
 t_own_identical_stands() { render "$NONE" "$HOWN" "" "$(RID ownst "$EPARTX")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md" \
     && grep -qxF '| F-001 `structure.wrong-file` | HIGH | `main.tf:3` | partly resolved |' "$O/comment.md" && grep -qF 'Same plan:' "$O/comment.md"; }
-t_own_identical_stands; check "earlier review: identical triggers beside a standing block propose COMMENT and say the block stands" $?
+ordinary_case "earlier review: identical triggers beside a standing block propose COMMENT and say the block stands" t_own_identical_stands
 t_own_identical() { render "$NONE" "$HOWN" "" "$(RID own "$EOKX")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"; }
-t_own_identical; check "earlier review: identical triggers over a cleared block propose COMMENT and say the block stands" $?
+ordinary_case "earlier review: identical triggers over a cleared block propose COMMENT and say the block stands" t_own_identical
 mutate "APPROVE over a block with identical triggers" 's/\(\(\$l \| \.findings = \[\] \| ladder\)\.rule == 8\)/true/' t_own_identical
 mutate "the stands line dropped beside identical triggers" 's/\[tx\("earlier-stands"\)\]/[]/' t_own_identical_stands
 mutate "APPROVE over a block with a jobless Checks signal" 's/\(\(\$l \| \.findings = \[\] \| ladder\)\.rule == 8\)/true/' t_own_jobless
@@ -3750,20 +4022,20 @@ mutate "a partly item with a place accepted" 's/             else \.at == null e
 # id with @ and the review that raised it; and the body follows the event the user confirmed.
 t_own_commit() { render "$NONE" "$HOWN" "" "$(runf ecommit '.earlier = {review_id: 41, commit_id: "'"$HEAD"'", record: "ok", items: ['"$(eitem F-001 resolved main.tf 9)"']}')"
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] && grep -qF 'cannot be checked against this head: the record kept of it does not match it.' "$O/comment.md"; }
-t_own_commit; check "earlier review: a record of another commit is not read, approve proposes COMMENT" $?
+ordinary_case "earlier review: a record of another commit is not read, approve proposes COMMENT" t_own_commit
 t_own_carried() { render "$NONE" "$HOWN" "" "$(erun ecar ok "[$(eitem F-001 resolved main.tf 9), $(eitem F-002@40 not-resolved)]")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] && grep -qxF '| `F-002@40` `structure.wrong-file` | HIGH | `main.tf:3` | not resolved |' "$O/comment.md"; }
-t_own_carried; check "earlier review: a carried finding renders with its id and origin and keeps the block" $?
+ordinary_case "earlier review: a carried finding renders with its id and origin and keeps the block" t_own_carried
 t_own_confirmed() { render "$NONE" "$HOWN" "" "$EOK" "" --event COMMENT
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve APPROVE" ] && grep -qxF "$STANDS" "$O/comment.md" &&
   grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; it stays in effect until this account replaces it or it is dismissed." "$O/comment.md" &&
   ! grep -qF 'this review replaces it' "$O/comment.md"; }
-t_own_confirmed; check "earlier review: a confirmed COMMENT carries the stands lines and no replace line, result.json keeps APPROVE" $?
+ordinary_case "earlier review: a confirmed COMMENT carries the stands lines and no replace line, result.json keeps APPROVE" t_own_confirmed
 t_own_confirmed_ap() { render "$NONE" "$HOWN" "" "$EPART" "" --event APPROVE
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] && grep -qF 'this review replaces it.' "$O/comment.md" && ! grep -qxF "$STANDS" "$O/comment.md"; }
-t_own_confirmed_ap; check "earlier review: a confirmed APPROVE over the block says it replaces it and drops the stands line" $?
+ordinary_case "earlier review: a confirmed APPROVE over the block says it replaces it and drops the stands line" t_own_confirmed_ap
 t_own_badevent() { render "$NONE" "$HOWN" "" "$EOK" "" --event DISMISS; [ "$ST" = 2 ] && empty_out; }
-t_own_badevent; check "earlier review: an --event outside the three events is refused" $?
+ordinary_case "earlier review: an --event outside the three events is refused" t_own_badevent
 mutate "a record of another commit read" 's/ and \$e\.commit_id == \$h\.own_review\.commit_id//' t_own_commit
 mutate "a carried id refused" 's/\(@\[0-9\]\{1,16\}\)\?\$"\)\)/\$"))/' t_own_carried
 mutate "a fresh block over an unchecked block said to replace it" 's/ elif earlier_kept\(\$e; \$event\) then "own-review-kept"//' t_own_kept
@@ -3776,11 +4048,11 @@ mutate "result.json taking the confirmed event" 's/event: \$proposed, tier: \$ti
 t_own_broken() { render "$NONE" "$HOWN" "" "$(erun ebroken broken '[]')"
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md" &&
   grep -qxF "This account requested changes on \`${BASE:0:7}\`, and that review cannot be checked against this head: it replaced an earlier block of this account that could not be checked, whose requests were never judged." "$O/comment.md"; }
-t_own_broken; check "earlier review: a broken chain keeps the block, approve proposes COMMENT and says why" $?
+ordinary_case "earlier review: a broken chain keeps the block, approve proposes COMMENT and says why" t_own_broken
 mutate "a broken chain refused as a record state" 's/, "empty", "broken"\]/, "empty"]/' t_own_broken
 t_own_broken_identical() { render "$NONE" "$HOWN" "" "$(RID ownbr '.earlier = {review_id: 41, commit_id: "'"$BASE"'", record: "broken", items: []}')"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md" && grep -qF 'Same plan:' "$O/comment.md"; }
-t_own_broken_identical; check "earlier review: identical triggers beside a broken chain propose COMMENT and say the block stands" $?
+ordinary_case "earlier review: identical triggers beside a broken chain propose COMMENT and say the block stands" t_own_broken_identical
 mutate "the stands line dropped beside a broken chain and identical triggers" 's/\[tx\("earlier-stands"\)\]/[]/' t_own_broken_identical
 
 # --- A merge conflict alone (verdict.md, Clamps): rule 3 still blocks, and when the ladder read
@@ -3793,25 +4065,25 @@ mc_body() { grep -qxF '**Rebase needed before merge.**' "$O/comment.md" && grep 
   ! grep -qxF -- '- [ ] Resolve the merge conflict.' "$O/comment.md"; }
 t_mc_alone() { render "$NONE" "$(host mc1 "$MC")"; [ "$ST" = 0 ] && [ "$(rule)" = 3 ] && [ "$(verdict)" = "block COMMENT" ] &&
   mc_body && grep -qxF "$MCWHY" "$O/comment.md" && invariant; }
-t_mc_alone; check "merge conflict: alone, block at rule 3 proposes COMMENT with the rebase item" $?
+ordinary_case "merge conflict: alone, block at rule 3 proposes COMMENT with the rebase item" t_mc_alone
 t_mc_low() { render "$(one structure.wrong-file LOW a.tf 1 "S." "F.")" "$(host mc2 "$MC")"
   [ "$ST" = 0 ] && [ "$(rule)" = 3 ] && [ "$(verdict)" = "block COMMENT" ] && mc_body && grep -qxF "$MCWHY" "$O/comment.md"; }
-t_mc_low; check "merge conflict: beside a LOW finding, block proposes COMMENT" $?
+ordinary_case "merge conflict: beside a LOW finding, block proposes COMMENT" t_mc_low
 t_mc_medium() { render "$(one structure.wrong-file MEDIUM a.tf 1 "S." "F.")" "$(host mc3 "$MC")"
   [ "$ST" = 0 ] && [ "$(rule)" = 3 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] &&
   grep -qxF '**Changes requested before merge.**' "$O/comment.md" && grep -qxF -- '- [ ] Resolve the merge conflict.' "$O/comment.md" &&
   grep -qxF 'Failing host signal: mergeability. A failing host signal blocks merge (ladder rule 3).' "$O/comment.md"; }
-t_mc_medium; check "merge conflict: beside a known MEDIUM blocker, block still proposes REQUEST_CHANGES" $?
+ordinary_case "merge conflict: beside a known MEDIUM blocker, block still proposes REQUEST_CHANGES" t_mc_medium
 t_mc_unknown() { render "$NONE" "$(host mc4 "$MC"' | .signals.threads = "unknown"')"
   [ "$ST" = 0 ] && [ "$(rule)" = 3 ] && [ "$(verdict)" = "block COMMENT" ] && mc_body &&
   grep -qxF "$MCWHY Some checks could not run, so a maintainer must also check them." "$O/comment.md"; }
-t_mc_unknown; check "merge conflict: beside an unknown, block proposes COMMENT and names the unknown" $?
+ordinary_case "merge conflict: beside an unknown, block proposes COMMENT and names the unknown" t_mc_unknown
 t_mc_checks() { render "$NONE" "$(host mc5 "$MC")" "$(checks mc5 fail)"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && grep -qxF -- '- [ ] Resolve the merge conflict.' "$O/comment.md"; }
-t_mc_checks; check "merge conflict: beside a failing check, block still proposes REQUEST_CHANGES" $?
+ordinary_case "merge conflict: beside a failing check, block still proposes REQUEST_CHANGES" t_mc_checks
 t_mc_own() { render "$NONE" "$(host mc6 "$MC | .own_review = $OWNC")" "" "$EPART"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"; }
-t_mc_own; check "merge conflict: over our earlier block, proposes COMMENT and the block stands" $?
+ordinary_case "merge conflict: over our earlier block, proposes COMMENT and the block stands" t_mc_own
 mutate "a conflict alone proposing REQUEST_CHANGES" 's/\(if \$conflict then "COMMENT" else/(if false then "COMMENT" else/' t_mc_alone
 mutate "a conflict beside a LOW finding held as more than a conflict" 's/def conflict_only: \.signals\.mergeability == "fail"/def conflict_only: .findings == [] and .signals.mergeability == "fail"/' t_mc_low
 mutate "a conflict beside a MEDIUM read as a conflict alone" 's/\n  and \(\(\.signals\.mergeability = "pass" \| ladder\)\.verdict != "block"\)//' t_mc_medium
@@ -3821,15 +4093,15 @@ mutate "a conflict beside a failing check read as a conflict alone" 's/def confl
 t_mc_confirmed() { render "$NONE" "$(host mc7 "$MC")" "" "" "" --event REQUEST_CHANGES
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && ! grep -qxF "$MCWHY" "$O/comment.md" &&
   grep -qxF 'Failing host signal: mergeability. A failing host signal blocks merge (ladder rule 3).' "$O/comment.md"; }
-t_mc_confirmed; check "merge conflict: a confirmed REQUEST_CHANGES renders the failing signal rationale, not the comment one" $?
+ordinary_case "merge conflict: a confirmed REQUEST_CHANGES renders the failing signal rationale, not the comment one" t_mc_confirmed
 t_mc_hold() { render "$(pair compat.type-narrowed CRITICAL structure.grouping MEDIUM)" "$(host mc8 "$MC")"
   [ "$ST" = 0 ] && [ "$(rule)" = 0 ] && [ "$(verdict)" = "hold for the next major COMMENT" ] &&
   grep -qxF '**Breaking. Hold for the next major release.**' "$O/comment.md" && ! grep -qF 'Rebase needed' "$O/comment.md" &&
   ! grep -qxF -- "$REBASE" "$O/comment.md"; }
-t_mc_hold; check "merge conflict: beside a rule 0 hold, the hold keeps its line and no rebase item" $?
+ordinary_case "merge conflict: beside a rule 0 hold, the hold keeps its line and no rebase item" t_mc_hold
 t_mc_review() { render "$NONE" "$(host mc9 "$MC"' | .signals.review_decision = "fail"')"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && grep -qxF -- '- [ ] Resolve the merge conflict.' "$O/comment.md"; }
-t_mc_review; check "merge conflict: beside a reviewer's request for changes, block still proposes REQUEST_CHANGES" $?
+ordinary_case "merge conflict: beside a reviewer's request for changes, block still proposes REQUEST_CHANGES" t_mc_review
 mutate "the conflict rationale under a confirmed REQUEST_CHANGES" 's/conflict_only\) and \$in\.event == "COMMENT" then/conflict_only) then/' t_mc_confirmed
 mutate "the rule 3 guard of a conflict alone dropped" 's/ and ladder\.rule == 3\n/\n/' t_mc_hold
 mutate "a conflict beside a reviewer's request for changes read as a conflict alone" 's/def conflict_only: \.signals\.mergeability == "fail" and ladder\.rule == 3\n  and \(\(\.signals\.mergeability = "pass" \| ladder\)\.verdict != "block"\)/def conflict_only: .signals.mergeability == "fail" and ladder.rule == 3 and (.findings | known_medium | not)/' t_mc_review
@@ -3860,41 +4132,41 @@ t_bx_wit() { render "$NONE" "" "$BXCHK" "$(brx wit "[$BXCI]" "$BXWIT")"
   grep -qxF '**Good to merge, with nits.**' "$O/comment.md" &&
   grep -qF 'Such gaps alone mean approve with nits, with their risk named (ladder rule 4).' "$O/comment.md" &&
   grep -qF 'examples/eks' "$O/comment.md"; }
-t_bx_wit; check "binary: an example skip coverage witnessed is approve with nits at rule 4, its risk listed" $?
+ordinary_case "binary: an example skip coverage witnessed is approve with nits at rule 4, its risk listed" t_bx_wit
 bx_no() { # name, render args -> holds when the render is not approved at rule 4
   render "$@"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ]; }
 t_bx_test() { bx_no "$NONE" "" "$BXCHK" "$(brx tst "[$BXCI, $(bxt T-002 tests/fixture/main.tf literal-argument-change)]" "$BXWIT")" &&
   grep -qxF '**Not approved. A maintainer must check the points below before merge.**' "$O/comment.md"; }
-t_bx_test; check "binary: a trigger in test code is not approved, proposing COMMENT" $?
+ordinary_case "binary: a trigger in test code is not approved, proposing COMMENT" t_bx_test
 t_bx_helper() { bx_no "$NONE" "" "$BXCHK" "$(brx hlp "[$BXCI, $(bxt T-002 examples/helper/main.tf literal-argument-change)]" "$BXWIT")"; }
-t_bx_helper; check "binary: a trigger in an examples/ directory the module can load is not approved" $?
+ordinary_case "binary: a trigger in an examples/ directory the module can load is not approved" t_bx_helper
 t_bx_prefix() { bx_no "$NONE" "$(host bx-pfx '.prefix = "modules/db"')" "$BXCHK" "$(brx pfx "[$BXCI, $(bxt T-002 examples/complete/main.tf literal-argument-change)]" "$BXWIT")"; }
-t_bx_prefix; check "binary: an example trigger under a module root prefix is not approved" $?
+ordinary_case "binary: an example trigger under a module root prefix is not approved" t_bx_prefix
 t_bx_tfjson() { bx_no "$NONE" "" "$BXCHK" "$(brx tfj "[$BXCI, $(bxt T-002 tests/basic.tftest.json literal-argument-change)]" "$BXWIT")"; }
-t_bx_tfjson; check "binary: a trigger in a .tftest.json file is not approved" $?
+ordinary_case "binary: a trigger in a .tftest.json file is not approved" t_bx_tfjson
 t_bx_tsetup() { bx_no "$NONE" "" "$BXCHK" "$(brx tsu "[$BXCI, $(bxt T-002 tests/setup/main.tf literal-argument-change)]" "$BXWIT")"; }
-t_bx_tsetup; check "binary: a trigger in a tests/ helper module is not approved" $?
+ordinary_case "binary: a trigger in a tests/ helper module is not approved" t_bx_tsetup
 t_bx_module() { bx_no "$NONE" "" "$BXCHK" "$(brx mod "[$BXCI, $(bxt T-002 main.tf unclassified-change)]" "$BXWIT")"; }
-t_bx_module; check "binary: a module trigger beside a witnessed example is not approved" $?
+ordinary_case "binary: a module trigger beside a witnessed example is not approved" t_bx_module
 t_bx_signal() { bx_no "$NONE" "$(host bx-tu '.signals.review_decision = "unknown"')" "$BXCHK" "$(brx sig "[$BXCI]" "$BXWIT")"; }
-t_bx_signal; check "binary: an unknown host signal beside a witnessed example is not approved" $?
+ordinary_case "binary: an unknown host signal beside a witnessed example is not approved" t_bx_signal
 t_bx_claim() { bx_no "$NONE" "" "$BXCHK" "$(brx cl "[$BXCI]" "$BXWIT"' | .behaviour.claims = [{claim_id: "C-1", state: "unverifiable"}]')"; }
-t_bx_claim; check "binary: an unverified claim beside a witnessed example is not approved" $?
+ordinary_case "binary: an unverified claim beside a witnessed example is not approved" t_bx_claim
 t_bx_cnr() { bx_no "$(one review.check-not-run MEDIUM main.tf 2 "S." "F.")" "" "$BXCHK" "$(brx cnr "[$BXCI]" "$BXWIT")"; }
-t_bx_cnr; check "binary: a review.check-not-run finding beside a witnessed example is not approved" $?
+ordinary_case "binary: a review.check-not-run finding beside a witnessed example is not approved" t_bx_cnr
 t_bx_noplan() { bx_no "$NONE" "" "$BXCHK" "$(brx np "[$BXCI]" "$BXWIT"' | .plan_ran = false')"; }
-t_bx_noplan; check "binary: a witnessed example with no plan pass run is not approved" $?
+ordinary_case "binary: a witnessed example with no plan pass run is not approved" t_bx_noplan
 t_bx_unbound() { bx_no "$NONE" "" "$BXCHK" "$(brx unb "[$BXCI]" "$BXWIT"' | .coverage.skip_base_sha = "'"$HEAD"'"')"; }
-t_bx_unbound; check "binary: a witness list bound to another merge base is not approved" $?
+ordinary_case "binary: a witness list bound to another merge base is not approved" t_bx_unbound
 t_bx_env() { bx_no "$NONE" "" "$BXCHK" "$(brx env "[$BXCI]" '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/eks", reason: "environment (refused-host)"}]}')"; }
-t_bx_env; check "binary: an example not planned for the environment with no witness is not approved" $?
+ordinary_case "binary: an example not planned for the environment with no witness is not approved" t_bx_env
 t_bx_selfwit() { bx_no "$NONE" "" "$BXCHK" "$(brx sw "[$BXCI]" "$BXWIT"' | .coverage.unplanned += [{dir: "examples/complete", reason: "environment (refused-host)"}]
     | .coverage.covered_skips += [{dir: "examples/complete", gate: "design", reason: "refused-host", witnesses: [{attribute: "x", example: "examples/eks", address: "aws_x.this"}]}]')"; }
-t_bx_selfwit; check "binary: a witness that was itself not planned is not approved" $?
+ordinary_case "binary: a witness that was itself not planned is not approved" t_bx_selfwit
 # Rule 5 decides over a yes outcome: a yes unknown never hides unresolved threads.
 t_bx_thread() { render "$NONE" "$(host bx-th '.unresolved_threads = [{path: "main.tf", line: 2}]')" "$BXCHK" "$(brx th "[$BXCI]" "$BXWIT")"
   [ "$ST" = 0 ] && [ "$(rule)" = 5 ] && [ "$(verdict)" = "changes suggested COMMENT" ]; }
-t_bx_thread; check "binary: unresolved threads beside a witnessed example are changes suggested at rule 5" $?
+ordinary_case "binary: unresolved threads beside a witnessed example are changes suggested at rule 5" t_bx_thread
 # Property: adding a yes unknown never improves the verdict of the same ledger without it.
 t_bx_monotone() {
   jq -L "$REF" -e -n 'include "render-comment";
@@ -3909,18 +4181,18 @@ t_bx_monotone() {
          undemonstrated: 0, identical: 0, nonhcl_cap: $cap} as $l
       | (($l | ladder.verdict | good) >= ($l | .unplanned_open = 1 | .binary_yes = true | ladder.verdict | good)) ]
     | length > 0 and all' > /dev/null; }
-t_bx_monotone; check "binary: a yes unknown never improves the verdict of any ledger without it" $?
+ordinary_case "binary: a yes unknown never improves the verdict of any ledger without it" t_bx_monotone
 # A registered review.* MEDIUM that is no gap rule blocks alone at rule 6; a witnessed example beside
 # it must not turn that into approve with nits.
 t_bx_pathmissing() { render "$(one review.path-missing MEDIUM main.tf 2 "S." "F.")" "" "$BXCHK" "$(brx pm "[$BXCI]" "$BXWIT")"
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
-t_bx_pathmissing; check "binary: a review.path-missing MEDIUM beside a witnessed example still blocks at rule 6" $?
+ordinary_case "binary: a review.path-missing MEDIUM beside a witnessed example still blocks at rule 6" t_bx_pathmissing
 t_bx_accept() { # incremental.jq host_verdict: the rule 4 outcomes follow from the findings
   jq -L "$REF" -e -n --argjson reg "$REGISTRY" 'include "incremental"; ([] | host_verdict("not approved"; $reg)) == "not approved"
     and ([] | host_verdict("approve with nits"; $reg)) == "approve with nits"
     and ([{rule_id: "review.check-not-run", severity: "MEDIUM"}] | host_verdict("approve with nits"; $reg)) == "not approved"
     and ([] | host_verdict_run("approve with nits"; $reg; true)) == "not approved"' > /dev/null; }
-t_bx_accept; check "binary: the host verdict reads not approved for a verification gap and takes a rule 4 approve with nits" $?
+ordinary_case "binary: the host verdict reads not approved for a verification gap and takes a rule 4 approve with nits" t_bx_accept
 # host-pass.sh accept --run recomputes the no class from the run file with the render's own def.
 t_bx_run_accept() {
   render "$NONE" "" "$BXCHK" "$(brx racc "[$BXCI]" "$BXWIT")"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] || return 1
@@ -3928,7 +4200,7 @@ t_bx_run_accept() {
   jq '.behaviour.triggers += [{id: "T-002", file: "examples/helper/main.tf", line: 3, category: "literal-argument-change", state: "unverifiable"}]' "$r" > "$bad"
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$r")" = "findings accepted: full" ] &&
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$bad")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_run_accept; check "binary: accept --run takes a witnessed approve with nits and refuses it beside a no-class trigger in the run file" $?
+ordinary_case "binary: accept --run takes a witnessed approve with nits and refuses it beside a no-class trigger in the run file" t_bx_run_accept
 # accept --run applies the host-free shape of the witness list as the render does: a self-witness and
 # a validate count short of the selection are refused beside an approve with nits.
 t_bx_run_shape() {
@@ -3939,7 +4211,7 @@ t_bx_run_shape() {
   jq '.examples.validated = 1' "$r" > "$vc"
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$sw")" = "findings rejected: the verdict does not follow from the findings" ] &&
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$vc")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_run_shape; check "binary: accept --run refuses an approve with nits over a self-witness or a short validate count" $?
+ordinary_case "binary: accept --run refuses an approve with nits over a self-witness or a short validate count" t_bx_run_shape
 mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
 mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
 mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
@@ -3976,21 +4248,21 @@ t_bx_added() {
   local r="$TMP/run-bx-addc.json"; jq '.verdict = "approve" | .proposed_event = "APPROVE"' "$O/result.json" > "$O/forged.json"
   [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] &&
   [ "$(bx_acc "$O/forged.json" "$r")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_added; check "binary: a witnessed example beside a covered added resource is approve with nits at rule 4, never approve, and accept agrees" $?
+ordinary_case "binary: a witnessed example beside a covered added resource is approve with nits at rule 4, never approve, and accept agrees" t_bx_added
 t_bx_added_u() {
   render "$NONE" "" "$BXCHK" "$(brx addu "[$BXCI, $BXADDU]" "$BXWIT")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] || return 1
   local r="$TMP/run-bx-addu.json"; jq '.verdict = "approve with nits"' "$O/result.json" > "$O/forged.json"
   [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] &&
   [ "$(bx_acc "$O/forged.json" "$r")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_added_u; check "binary: an unverifiable added resource beside a witnessed example is not approved, and accept agrees" $?
+ordinary_case "binary: an unverifiable added resource beside a witnessed example is not approved, and accept agrees" t_bx_added_u
 t_bx_nonhcl_acc() {
   render "$NONE" "" "$BXCHK" "$(brx nha "[$BXCI]" "$BXWIT")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] || return 1
   local r="$TMP/run-bx-nha.json"; jq '.verdict = "approve" | .proposed_event = "APPROVE"' "$O/result.json" > "$O/forged.json"
   [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] &&
   [ "$(bx_acc "$O/forged.json" "$r")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_nonhcl_acc; check "binary: accept takes the approve with nits and refuses an approve over a witnessed example beside a change outside Terraform" $?
+ordinary_case "binary: accept takes the approve with nits and refuses an approve over a witnessed example beside a change outside Terraform" t_bx_nonhcl_acc
 t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever rule 7 or 8 cause the ledger holds
   jq -L "$REF" -e -n 'include "render-comment";
     [ ([], [{rule_id: "structure.wrong-file", severity: "LOW"}]) as $f | (0, 1) as $a | (false, true) as $cap
@@ -3998,7 +4270,7 @@ t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever
          unresolved: 0, triage: false, gaps: 0, refuted: 0, unplanned_open: 1, binary_yes: true, covered: 0,
          undemonstrated: 0, identical: 0, added: $a, nonhcl_cap: $cap} | ladder | .rule == 4 and .verdict == "approve with nits" ]
     | all' > /dev/null; }
-t_bx_never8; check "binary: the yes outcome is approve with nits at rule 4 with or without a rule 7 cause, never rule 8" $?
+ordinary_case "binary: the yes outcome is approve with nits at rule 4 with or without a rule 7 cause, never rule 8" t_bx_never8
 mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/\.complete != true and \(rule7_trigger \| not\)/.complete != true and (rule7_trigger | not) and .category != "resource-added-or-removed"/' t_bx_added_u
 mutate_hp "accept reading a rule 7 trigger as no class" 's/\.complete != true and \(rule7_trigger \| not\)/.complete != true/' t_bx_nonhcl_acc
 
@@ -4039,42 +4311,42 @@ t_od_match() { render "$FB" "" "" "$(od match "$D1")"
   [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block COMMENT" ] && cmp -s "$O/comment.md" "$TMP/od-want.md" &&
   printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
   jq -e '.[0].rule_id == "scope.boundary" and .[0].suggested_fix == "Remove the block from this change."' "$O/findings.json" > /dev/null; }
-t_od_match; check "owner decisions: a decided finding alone blocks, the verdict stays block, the event is COMMENT, the body byte for byte" $?
+ordinary_case "owner decisions: a decided finding alone blocks, the verdict stays block, the event is COMMENT, the body byte for byte" t_od_match
 t_od_nofile() { render "$FB"; [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided &&
   ! printf '%s\n' "$MSG" | grep -q '^owner decisions:' && grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:12`.' "$O/comment.md"; }
-t_od_nofile; check "owner decisions: the same finding with no decisions blocks with REQUEST_CHANGES and its checklist item" $?
+ordinary_case "owner decisions: the same finding with no decisions blocks with REQUEST_CHANGES and its checklist item" t_od_nofile
 t_od_accept() { render "$FB" "" "" "$(od accept "$D1")"; [ "$ST" = 0 ] && [ "$(accept "$O/result.json")" = "findings accepted: full" ] &&
   jq '.verdict = "approve with nits"' "$O/result.json" > "$O/forged.json" &&
   [ "$(accept "$O/forged.json")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_od_accept; check "owner decisions: host-pass.sh accept takes the block and refuses an approval over the decided finding" $?
+ordinary_case "owner decisions: host-pass.sh accept takes the block and refuses an approval over the decided finding" t_od_accept
 # A near miss of each kind renders as the run with no decisions does.
 od_miss() { # name, findings file, decisions JSON -> 0 when nothing matched and the event is REQUEST_CHANGES
   render "$2" "" "" "$(od "$1" "$3")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided && grep -qxF '**Changes requested before merge.**' "$O/comment.md" &&
   printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 0 matched a finding'; }
 t_od_file() { od_miss file "$FB" "[$(dj scope.boundary other.tf "$ADDR")]"; }
-t_od_file; check "owner decisions: a decision for another file matches nothing" $?
+ordinary_case "owner decisions: a decision for another file matches nothing" t_od_file
 t_od_addr() { od_miss addr "$FB" "[$(dj scope.boundary main.tf "$ADDR2")]"; }
-t_od_addr; check "owner decisions: a decision for another block of the same rule and file matches nothing" $?
+ordinary_case "owner decisions: a decision for another block of the same rule and file matches nothing" t_od_addr
 t_od_rule() { od_miss rule "$FB" "[$(dj scope.composition main.tf "$ADDR")]"; }
-t_od_rule; check "owner decisions: a decision for another rule matches nothing" $?
+ordinary_case "owner decisions: a decision for another rule matches nothing" t_od_rule
 F2SAME="$({ df scope.boundary HIGH main.tf "$ADDR"; df scope.boundary HIGH main.tf "$ADDR" 30; } | list od-2same)"
 t_od_twofindings() { od_miss twof "$F2SAME" "$D1"; }
-t_od_twofindings; check "owner decisions: two findings of one rule, file and block against one decision match nothing" $?
+ordinary_case "owner decisions: two findings of one rule, file and block against one decision match nothing" t_od_twofindings
 t_od_twodecisions() { od_miss twod "$FB" "[$(dj scope.boundary main.tf "$ADDR"), $(dj scope.boundary main.tf "$ADDR" "second")]"; }
-t_od_twodecisions; check "owner decisions: two decisions for one rule, file and block match nothing" $?
+ordinary_case "owner decisions: two decisions for one rule, file and block match nothing" t_od_twodecisions
 F2DIFF="$({ df scope.boundary HIGH main.tf "$ADDR"; df scope.boundary HIGH main.tf "$ADDR2" 30; } | list od-2diff)"
 t_od_fallback_two() { od_miss fb2 "$F2DIFF" "[$(dj scope.boundary main.tf "")]"; }
-t_od_fallback_two; check "owner decisions: a decision with no block against two findings of its rule and file matches nothing" $?
+ordinary_case "owner decisions: a decision with no block against two findings of its rule and file matches nothing" t_od_fallback_two
 t_od_fallback_twodec() { od_miss fb2d "$FB" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "" "second")]"; }
-t_od_fallback_twodec; check "owner decisions: two decisions with no block for one rule and file match nothing" $?
+ordinary_case "owner decisions: two decisions with no block for one rule and file match nothing" t_od_fallback_twodec
 # Two sides that name no block are no exact match: a second decision or finding of the rule and file leaves nothing matched.
 FNOADDR="$(df scope.boundary HIGH main.tf "" | list od-noaddr1)"
 t_od_empty_twodec() { od_miss e2d "$FNOADDR" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "$ADDR")]"; }
-t_od_empty_twodec; check "owner decisions: a finding with no block against a decision with none and one naming a block matches nothing" $?
+ordinary_case "owner decisions: a finding with no block against a decision with none and one naming a block matches nothing" t_od_empty_twodec
 F2MIX="$({ df scope.boundary HIGH main.tf ""; df scope.boundary HIGH main.tf "$ADDR" 30; } | list od-2mix)"
 t_od_empty_twofind() { od_miss e2f "$F2MIX" "[$(dj scope.boundary main.tf "")]"; }
-t_od_empty_twofind; check "owner decisions: a decision with no block against a finding with none and one naming a block matches nothing" $?
+ordinary_case "owner decisions: a decision with no block against a finding with none and one naming a block matches nothing" t_od_empty_twofind
 # The matcher, row by row: a block named or not on each side, one or several findings and decisions, one rule in two files.
 t_od_matcher() {
   jq -L "$(dirname "$RCU")" -e -n 'include "render-comment";
@@ -4116,38 +4388,38 @@ t_od_matcher() {
       row("a rule off the list"; [["scope.provider", "m.tf", $A]]; [["scope.provider", "m.tf", $A]]; []),
       row("no decision"; [[$r, "m.tf", $A]]; []; []) ]
     | if . == [] then true else (.[] | stderr | empty), false end' > /dev/null; }
-t_od_matcher; check "owner decisions: the matcher, 31 rows over a block named or not on each side, several findings, several decisions and two files" $?
+ordinary_case "owner decisions: the matcher, 31 rows over a block named or not on each side, several findings, several decisions and two files" t_od_matcher
 # The fallback: one finding and one decision of a rule and file, one of them naming no block.
 t_od_fallback() { render "$FB" "" "" "$(od fb "[$(dj scope.boundary main.tf "")]")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided || return 1
   render "$(df scope.boundary HIGH main.tf "" | list od-noaddr)" "" "" "$(od fbr "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided; }
-t_od_fallback; check "owner decisions: one finding and one decision of a rule and file match when either names no block" $?
+ordinary_case "owner decisions: one finding and one decision of a rule and file match when either names no block" t_od_fallback
 t_od_exact_beside() { render "$F2DIFF" "" "" "$(od exb "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
   printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
   grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:30`.' "$O/comment.md" && ! grep -qF 'apply the Fix at `main.tf:12`' "$O/comment.md"; }
-t_od_exact_beside; check "owner decisions: of two blocks of one rule and file only the decided one is decided, the other still blocks" $?
+ordinary_case "owner decisions: of two blocks of one rule and file only the decided one is decided, the other still blocks" t_od_exact_beside
 t_od_medium() { render "$(df scope.composition MEDIUM main.tf "$ADDR" | list od-med)" "" "" "$(od med "[$(dj scope.composition main.tf "$ADDR")]")"
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block COMMENT" ] &&
   grep -qxF "A MEDIUM finding is open. Any MEDIUM finding blocks merge (ladder rule 6). $DECIDED_WHY" "$O/comment.md" &&
   grep -qxF '  - Decided by the owner: kept as is. The rule still applies and no record clears it; merging the change accepts the exception.' "$O/comment.md"; }
-t_od_medium; check "owner decisions: a decided maintainer decision at MEDIUM blocks at rule 6 with COMMENT and its own fixed line" $?
+ordinary_case "owner decisions: a decided maintainer decision at MEDIUM blocks at rule 6 with COMMENT and its own fixed line" t_od_medium
 # The rules and severities that never match: CRITICAL of any rule, and every rule outside the list.
 t_od_critical() { render "$(df scope.boundary CRITICAL main.tf "$ADDR" | list od-crit)" "" "" "$(od crit "$D1")"
   [ "$ST" = 0 ] && [ "$(rule)" = 1 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
-t_od_critical; check "owner decisions: a CRITICAL finding is never matched" $?
+ordinary_case "owner decisions: a CRITICAL finding is never matched" t_od_critical
 t_od_excluded() { local r
   for r in compat.type-narrowed review.untrusted-instruction scope.provider scope.module-call scope.tooling \
       structure.arn-partition-hardcoded structure.non-hcl-unsafe-subprocess structure.create-flag-ignored coverage.deprecated-argument profile.release-config-changed; do
     render "$(df "$r" HIGH main.tf "$ADDR" | list "od-ex")" "" "" "$(od ex "[$(dj "$r" main.tf "$ADDR")]")"
     [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided || { echo "matched: $r"; return 1; }
   done; }
-t_od_excluded; check "owner decisions: a compat, review, security or any other rule outside the list is never matched" $?
+ordinary_case "owner decisions: a compat, review, security or any other rule outside the list is never matched" t_od_excluded
 # The same case, failing only when a render succeeded and showed a rule off the list as decided: a copy that stops on an error does not count.
 t_od_excluded_decided() { local r
   for r in compat.type-narrowed review.untrusted-instruction scope.provider structure.arn-partition-hardcoded; do
     render "$(df "$r" HIGH main.tf "$ADDR" | list "od-exd")" "" "" "$(od exd "[$(dj "$r" main.tf "$ADDR")]")"
     [ "$ST" = 0 ] && has_decided && return 1
   done; return 0; }
-t_od_excluded_decided; check "owner decisions: no render shows a rule outside the list as decided" $?
+ordinary_case "owner decisions: no render shows a rule outside the list as decided" t_od_excluded_decided
 # The hidden Fix of a decided finding brings no generated documentation item, alone or beside another blocker.
 STALEFIX='Remove the block from this change. Generated content made stale: the inputs table of README.md.'
 GENITEM='Documentation tables are generated. After the edits above, run `pre-commit run -a` and commit the result. Do not edit them by hand.'
@@ -4161,14 +4433,14 @@ t_od_stale() { render "$FSTALE"; [ "$ST" = 0 ] && grep -qxF -- "- [ ] $GENITEM" 
   # The Fix of a finding that is not decided still brings the item.
   render "$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "Move it. Generated content made stale: the inputs table."; } | list od-stale3)" "" "" "$(od stale3 "$D1")"
   [ "$ST" = 0 ] && todo | grep -qxF -- "- [ ] $GENITEM"; }
-t_od_stale; check "owner decisions: the Fix of a decided finding brings no generated documentation item, that of another finding still does" $?
+ordinary_case "owner decisions: the Fix of a decided finding brings no generated documentation item, that of another finding still does" t_od_stale
 t_od_claim() { render "$(df claim.refuted HIGH main.tf "$ADDR" | list od-claim)" "" "" \
     "$(od claim "[$(dj claim.refuted main.tf "$ADDR")]" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
-t_od_claim; check "owner decisions: a claim finding is never matched" $?
+ordinary_case "owner decisions: a claim finding is never matched" t_od_claim
 t_od_refuted() { render "$FB" "" "" "$(od refuted "$D1" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided && grep -qxF '**Changes requested before merge.**' "$O/comment.md"; }
-t_od_refuted; check "owner decisions: a refuted state beside a decided finding keeps REQUEST_CHANGES" $?
+ordinary_case "owner decisions: a refuted state beside a decided finding keeps REQUEST_CHANGES" t_od_refuted
 # The closed list against the registry: each rule a scope.* row whose severities hold no CRITICAL.
 t_od_list() {
   awk -F'|' '/^\| `/ { gsub(/[ `]/, "", $2); gsub(/ /, "", $13); print $2 "\t" $13 }' "$RF" |
@@ -4177,7 +4449,7 @@ t_od_list() {
       | (decidable | keys) as $k | ($k | length) >= 1 and ($k | length) <= 4
       and all($k[]; startswith("scope.") and ($sev[.] != null) and ($sev[.] | index("CRITICAL") | not) and ($sev[.] | length) > 0)
       and all(decidable[]; . as $t | texts | has($t))' > /dev/null; }
-t_od_list; check "owner decisions: every rule on the closed list is a scope rule of the registry that is never CRITICAL" $?
+ordinary_case "owner decisions: every rule on the closed list is a scope rule of the registry that is never CRITICAL" t_od_list
 # A decided finding beside one that is not: the block asks for the other alone.
 FBESIDE="$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "F."; } | list od-beside)"
 t_od_beside() { render "$FBESIDE" "" "" "$(od beside "$D1")"
@@ -4186,30 +4458,30 @@ t_od_beside() { render "$FBESIDE" "" "" "$(od beside "$D1")"
   [ "$(todo | grep -c '^- ')" = 1 ] && todo | grep -qxF -- '- [ ] `structure.wrong-file`: apply the Fix at `variables.tf:4`.' &&
   [ "$(awk '/^### Findings$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" | grep -c 'scope.boundary')" = 0 ] &&
   jq -e 'map(.rule_id) == ["scope.boundary", "structure.wrong-file"]' "$O/findings.json" > /dev/null; }
-t_od_beside; check "owner decisions: beside an undecided blocker the event stays REQUEST_CHANGES and only the other finding is asked for" $?
+ordinary_case "owner decisions: beside an undecided blocker the event stays REQUEST_CHANGES and only the other finding is asked for" t_od_beside
 FLOW="$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.grouping LOW variables.tf 8 "S." "F."; } | list od-low)"
 t_od_low() { render "$FLOW" "" "" "$(od low "$D1")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$DECIDED_V" "$O/comment.md" &&
   todo | cmp -s - <(printf '%s\n' '### What to do' '' 'No change is requested. The items below are optional.' '' '- Optional: `structure.grouping` at `variables.tf:8`.'); }
-t_od_low; check "owner decisions: beside a LOW finding the event is COMMENT and What to do holds the optional item alone" $?
+ordinary_case "owner decisions: beside a LOW finding the event is COMMENT and What to do holds the optional item alone" t_od_low
 # Any other blocker, unknown, open thread or job-less workflow leaves the event as it was; the verdict is never lifted.
 od_keeps() { # name, host, checks, run update -> 0 when the verdict and event are the block of the run with no decisions
   render "$FB" "$2" "$3" "$(od "$1" "$D1" "${4:-.}")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided; }
 t_od_checks() { od_keeps checks "" "$(checks odfail fail)"; }
-t_od_checks; check "owner decisions: a failing check beside a decided finding keeps REQUEST_CHANGES" $?
+ordinary_case "owner decisions: a failing check beside a decided finding keeps REQUEST_CHANGES" t_od_checks
 t_od_unknown() { od_keeps unknown "$(host od-unk '.signals.threads = "unknown"')" "" && grep -qF 'Thread resolution: unknown.' "$O/comment.md" &&
   ! grep -q '^### What to do$' "$O/comment.md"; }
-t_od_unknown; check "owner decisions: an unknown beside a decided finding keeps REQUEST_CHANGES and stays listed, with no empty What to do section" $?
+ordinary_case "owner decisions: an unknown beside a decided finding keeps REQUEST_CHANGES and stays listed, with no empty What to do section" t_od_unknown
 t_od_thread() { od_keeps thread "$(host od-thr '.unresolved_threads = [{path: "main.tf", line: 3}]')" ""; }
-t_od_thread; check "owner decisions: an unresolved thread beside a decided finding keeps REQUEST_CHANGES" $?
+ordinary_case "owner decisions: an unresolved thread beside a decided finding keeps REQUEST_CHANGES" t_od_thread
 t_od_jobless() { od_keeps jobless "" "$(checks odjl unknown "$JL"' | .check_runs = []')"; }
-t_od_jobless; check "owner decisions: a workflow that started no job beside a decided finding keeps REQUEST_CHANGES" $?
+ordinary_case "owner decisions: a workflow that started no job beside a decided finding keeps REQUEST_CHANGES" t_od_jobless
 t_od_triage() { od_keeps triage "" "" '.triage = true | del(.behaviour)'; }
-t_od_triage; check "owner decisions: a triage run with a decided finding keeps REQUEST_CHANGES" $?
+ordinary_case "owner decisions: a triage run with a decided finding keeps REQUEST_CHANGES" t_od_triage
 t_od_gap() { render "$(df scope.composition MEDIUM main.tf "$ADDR" | list od-gap)" "$(host od-gap '.signals.mergeability = "unknown"')" "" \
     "$(od gap "[$(dj scope.composition main.tf "$ADDR")]")"
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && grep -qF 'Mergeability: unknown.' "$O/comment.md"; }
-t_od_gap; check "owner decisions: a decided MEDIUM beside an unknown still blocks with REQUEST_CHANGES, the unknown kept" $?
+ordinary_case "owner decisions: a decided MEDIUM beside an unknown still blocks with REQUEST_CHANGES, the unknown kept" t_od_gap
 t_od_witnessed() { # the residual ladder at rule 4 by a witnessed example is still an unknown: no COMMENT by a decision
   jq -L "$(dirname "$RCU")" -e -n 'include "render-comment";
     {findings: [{id: "F-001", rule_id: "scope.boundary", severity: "HIGH"}], decided_ids: ["F-001"],
@@ -4217,7 +4489,7 @@ t_od_witnessed() { # the residual ladder at rule 4 by a witnessed example is sti
      unresolved: 0, triage: false, gaps: 0, refuted: 0, unplanned_open: 1, binary_yes: true, covered: 0,
      undemonstrated: 0, identical: 0, added: 0, nonhcl_cap: false}
     | (decided_only | not) and ladder.verdict == "block" and ((.unplanned_open = 0 | .binary_yes = false) | decided_only)' > /dev/null; }
-t_od_witnessed; check "owner decisions: a witnessed example not planned beside a decided finding is no decided-only block" $?
+ordinary_case "owner decisions: a witnessed example not planned beside a decided finding is no decided-only block" t_od_witnessed
 # The verdict and the ladder rule are the same with and without the decisions, whatever the ledger.
 t_od_same() { local x v0 r0
   for x in "$FB" "$FBESIDE" "$FLOW" "$F2DIFF" "$F2SAME"; do
@@ -4227,49 +4499,49 @@ t_od_same() { local x v0 r0
     render "$x" "$(host od-same '.signals.threads = "unknown"')" "" "$(od same "$D1")"
     [ "$(jq -r .verdict "$O/result.json")" = "$v0" ] && [ "$(rule)" = "$r0" ] || return 1
   done; }
-t_od_same; check "owner decisions: the verdict and the ladder rule equal those of the run with no decisions" $?
+ordinary_case "owner decisions: the verdict and the ladder rule equal those of the run with no decisions" t_od_same
 t_od_own() { render "$FB" "$HOWN" "" "$(od own "$D1" ".earlier = {review_id: 41, commit_id: \"$BASE\", record: \"ok\", items: [$(eitem F-001 not-resolved)]}")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md" &&
   grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; it stays in effect until this account replaces it or it is dismissed." "$O/comment.md"; }
-t_od_own; check "owner decisions: over our earlier block the COMMENT replaces nothing and says the block stands" $?
+ordinary_case "owner decisions: over our earlier block the COMMENT replaces nothing and says the block stands" t_od_own
 t_od_confirmed() { render "$FB" "" "" "$(od conf "$D1")" "" --event REQUEST_CHANGES
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF '**Changes requested before merge.**' "$O/comment.md" &&
   ! grep -qF "$DECIDED_WHY" "$O/comment.md" && has_decided && ! grep -q '^### What to do$' "$O/comment.md"; }
-t_od_confirmed; check "owner decisions: a confirmed REQUEST_CHANGES drops the no-change wording, result.json keeps COMMENT" $?
+ordinary_case "owner decisions: a confirmed REQUEST_CHANGES drops the no-change wording, result.json keeps COMMENT" t_od_confirmed
 t_od_prefix() { render "$FB" "$(host od-pre '.prefix = "modules/x"')" "" "$(od pre "$D1")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qF -- '- `scope.boundary` - `modules/x/main.tf:12` - HIGH - ' "$O/comment.md"; }
-t_od_prefix; check "owner decisions: a decision's file is relative to the module root, the location carries the prefix" $?
+ordinary_case "owner decisions: a decision's file is relative to the module root, the location carries the prefix" t_od_prefix
 t_od_compact() { local r; r="$(runf od-cmp '.examples = {count: 1, skipped: 0, validated: 1}')"
   render "$(df scope.boundary LOW main.tf "$ADDR" | list od-cmp)" "" "" "$r"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] || return 1
   render "$TMP/od-cmp.json" "" "" "$(od cmp2 "$D1" '.examples = {count: 1, skipped: 0, validated: 1}')"
   [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && [ "$(verdict)" = "approve with nits COMMENT" ] && has_decided && ! grep -qF 'Fix: Remove the block' "$O/comment.md"; }
-t_od_compact; check "owner decisions: a decided finding forces STANDARD where COMPACT would fit, and its Fix is not shown" $?
+ordinary_case "owner decisions: a decided finding forces STANDARD where COMPACT would fit, and its Fix is not shown" t_od_compact
 # The owner's wording: absent by default, in a code span under the opt-in, through the leak scan.
 WORDS='keep the alarm, ask @org/team first'
 t_od_words_off() { render "$FB" "" "" "$(od woff "$D1")"; [ "$ST" = 0 ] && grep -qF 'Decided by the owner: kept as is. ' "$O/comment.md"; }
-t_od_words_off; check "owner decisions: with no wording handed over the fixed line says kept as is" $?
+ordinary_case "owner decisions: with no wording handed over the fixed line says kept as is" t_od_words_off
 t_od_words() { render "$FB" "" "" "$(od won "[$(dj scope.boundary main.tf "$ADDR" "$WORDS")]")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] &&
   grep -qxF "  - Decided by the owner: \`$WORDS\`. The rule still applies; record the exception in \`docs/SCOPE.md\` on the base branch, or change the code." "$O/comment.md"; }
-t_od_words; check "owner decisions: the wording handed over renders in one code span, an at-mention inside it left unwrapped" $?
+ordinary_case "owner decisions: the wording handed over renders in one code span, an at-mention inside it left unwrapped" t_od_words
 t_od_leak() { local w
   for w in "see $TMP/rundir/notes" "token ghp_abcdefghijklmnop" "in /Users/someone/notes.txt"; do
     render "$FB" "" "" "$(od leak "[$(dj scope.boundary main.tf "$ADDR" "$w")]")"
     [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF "in the owner's decision on finding F-001; nothing written" || return 1
   done; }
-t_od_leak; check "owner decisions: wording that holds a path or a token shape is a leak scan match, nothing written" $?
+ordinary_case "owner decisions: wording that holds a path or a token shape is a leak scan match, nothing written" t_od_leak
 od_refused() { render "$FB" "" "" "$(od "$1" "$2")"; [ "$ST" = 2 ] && empty_out; } # name, decisions JSON
 t_od_bad_choice() { od_refused tick "[$(dj scope.boundary main.tf "$ADDR" 'a `b` c')]" &&
   od_refused long "[$(dj scope.boundary main.tf "$ADDR" "$(printf 'x%.0s' $(seq 1 201))")]" &&
   od_refused nl "[$(dj scope.boundary main.tf "$ADDR" | jq -c '.choice = "a\nb"')]" &&
   od_refused utf "[$(dj scope.boundary main.tf "$ADDR" | jq -c '.choice = "caf\u00e9"')]"; }
-t_od_bad_choice; check "owner decisions: wording with a backtick, a line break, a non-ASCII character or over 200 characters is refused" $?
+ordinary_case "owner decisions: wording with a backtick, a line break, a non-ASCII character or over 200 characters is refused" t_od_bad_choice
 t_od_bad_shape() { od_refused empty '[]' && od_refused extra "[$(dj scope.boundary main.tf "$ADDR" | jq -c '. + {severity: "HIGH"}')]" &&
   od_refused climb "[$(dj scope.boundary ../main.tf "$ADDR")]" && od_refused badrule "[$(dj other.rule main.tf "$ADDR")]" &&
   od_refused tickaddr "[$(dj scope.boundary main.tf 'a`b')]" && od_refused notlist '{}'; }
-t_od_bad_shape; check "owner decisions: an empty list, an unknown key, a climbing file, a rule outside the grammar or a backtick in the block is refused" $?
+ordinary_case "owner decisions: an empty list, an unknown key, a climbing file, a rule outside the grammar or a backtick in the block is refused" t_od_bad_shape
 t_od_cap() { od_refused cap "$(jq -nc '[range(21) | {rule_id: "scope.boundary", file: "f\(.).tf", address: "", choice: null}]')"; }
-t_od_cap; check "owner decisions: more than 20 decisions are refused" $?
+ordinary_case "owner decisions: more than 20 decisions are refused" t_od_cap
 mutate "a decision matched whatever its block" 's/\| \[\$d2\[\] \| select\(\.address == \$f\.addr\)\] as \$d3/| \$d2 as \$d3/' t_od_addr
 mutate "the fallback taken beside two blocks that differ" 's/ and \(\$d2\[0\]\.address == "" or \$f\.addr == ""\) then \$d2\[0\]/ then \$d2[0]/' t_od_addr
 mutate "two findings of one block both decided" 's/and \(\$d3 \| length\) == 1 and \(\$f3 \| length\) == 1 then/and (\$d3 | length) == 1 then/' t_od_twofindings

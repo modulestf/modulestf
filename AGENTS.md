@@ -33,9 +33,10 @@ These tests make no network calls.
   remaining and exhausted capacity, command failure status, non-regular or
   oversized destinations, and complete or oversized multi-example records.
 
-The render comment suite runs in three jobs. With `RENDER_TEST_SHARD=i/N`, each
-job runs every ordinary case and the mutations whose index modulo N is i,
-including their controls. With no shard value, the suite runs all mutations.
+The render comment suite runs in three jobs. With `RENDER_TEST_SHARD=i/N`,
+shard 0 runs the ordinary cases and each shard runs the mutations whose index
+modulo N is i, including their controls. With no shard value, the suite runs
+every case and mutation.
 
 The facts engine oracle and merge fixtures, and the checks that hold them to the facts
 schemas, to this repository's `rule-facts.md` and to their own trees, are in the facts
