@@ -285,15 +285,18 @@ def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) "
 # review up to this one, itself included, those that are not to edit for among them, $round its round. The carry records to
 # add: a finding is an answered one come again with the same rule, file and named block, whatever its words and severity;
 # when one of the reviews holds two such findings, only with the words the answer was given on or went on to, and never
-# when a review holds those words there twice. One answer for one finding: when two could take it, none does.
+# when a review holds those words there twice. One answer for one finding: when two of the whole review could take it, none
+# does, also when a round may edit for one of them alone. Which ones are to edit for is asked last, of the records to write.
 def carries($f; $reviews; $round):
   def twice(g): [$reviews[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
   def worded: . as $i | .fingerprint | block_of // empty | [., $i.text];
   twice(.fingerprint | block_of // empty) as $two | twice(worded) as $same
-  | [.[] | . as $x | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
+  | [.[].id] as $edit
+  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
+     # Other words go on by the first half of this "or" alone; the second half is the same words.
      | [$f.decisions[] | select((.replaced | not) and (.fingerprint | block_of) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
      | select(length == 1) | {$x, d: .[0]}] as $m
-  | [$m[] | .d as $d | select([$m[] | select(.d.finding == $d.finding)] | length == 1) | .x
+  | [$m[] | .d as $d | select([$m[] | select(.d.finding == $d.finding)] | length == 1) | .x | select(.id | IN($edit[]))
      | {kind: "carry", $round, item: .id, from: $d.last.id, file, line, text, fingerprint}];
 # Input: a round's items; $f the output of in_force. decided: the decision that stands on the item, with earlier, the id it
 # was made on, when the finding had another, and before, that text, when its words were others. answered: the last answer
@@ -315,10 +318,15 @@ def carried_out: "this run has carried it out already, so nothing is recorded: d
 # Input: a round's items. Whether the decision $o takes no other answer in this run: carried out, and its finding did not
 # come again in words the user has not answered.
 def settled($f; $o): $o.held == true and (current($f; $o.item) | length == 0 or any(.[]; .text == $o.text));
+# Input: a round's items. The ids of those an answer on which can take the place of $o, on the same block, with --replaces.
+def replacers($f; $o): . as $now | ($o.fingerprint | block_of) as $b
+  | .[] | select($b != null and (.fingerprint | block_of) == $b) | .id | select(. as $i | $now | settled($f; $f | stands_on($i)) | not);
 # Input: a round's items. Why no answer on $id is taken, whatever its addresses, or null: the one test for decide and for
 # the gate, which says how to give another answer.
 def no_answer($f; $id): ($f | stands_on($id)) as $o | current($f; $id) as $c
   | if settled($f; $o) then carried_out
+    elif $o != null and ($c | length == 0) and ([replacers($f; $o)] | length > 0)
+    then "the last review does not have \($id), so nothing is recorded for it alone; its answer stands, and a new answer on \([replacers($f; $o)] | join(" or ")) can take its place: name that --item, with --replaces \($id)"
     elif $c | length != 1
     then "no open item \($id), so nothing is recorded; for another answer on an item this run has closed, do not push, start a new run and give the answer there"
     elif $c[0].id != $id and $o.held

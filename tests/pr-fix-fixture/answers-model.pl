@@ -44,6 +44,10 @@ for my $run (1 .. $runs) {
         : {rule => rnd(6) ? 'r.x' : 'r.y', file => rnd(8) ? 'main.tf' : 'b.tf', block => $BLOCK[(0, 1, 1, 1, 2, 2)[rnd(6)]]};
       $x->{text} = "w$w" . ($w == 2 ? "\nFix: needs decision: a or b" : '') if !$like || rnd(2);
       +{%$x, id => "F$n", edit => ($first || rnd(5)) ? JSON::PP::true : JSON::PP::false, removes => rnd(8) ? undef : 'a.x'} } 1 .. ($few ? 1 + rnd(2) : rnd(4) + ($first ? 1 : 0));
+    # Now and then the words an answer was given on and those it went on to come back together, one of them not to edit for.
+    my @two = $first ? () : grep { keys %{$_->{words}} > 1 } map { $stands->($_) } sort keys %{{map { $_->{on} => 1 } @answers}};
+    if (@two && rnd(2)) { my $a = $two[rnd(scalar @two)]; my $no = rnd(3); my $of = $find{$a->{item}}; my $j = 0; @f = ();
+      for my $w ((sort keys %{$a->{words}})[0, 1]) { $n++; push @f, {(map { $_ => $of->{$_} } qw(rule file block)), text => $w, id => "F$n", edit => $j++ == $no ? JSON::PP::false : JSON::PP::true, removes => undef} } }
     $find{$_->{id}} = $_ for @f; \@f };
   my $twice = sub { my ($k) = @_; for my $r (@reviews) { my $c = grep { $key->($_->{id}) eq $k } @$r; return 1 if $c > 1 } 0 };
   my $words_twice = sub { my ($k, $w) = @_; for my $r (@reviews) { return 1 if 1 < grep { $key->($_->{id}) eq $k && $_->{text} eq $w } @$r } 0 };
@@ -75,11 +79,12 @@ for my $run (1 .. $runs) {
       # Come again: an answered finding with this rule, file and block; once a review held two there, only with words the
       # answer was given on or went on to, and never when a review held those words there twice. One answer, one finding.
       my (%by, %to);
-      for my $x (grep { $_->{edit} } @$f) { my $k = $key->($x->{id}); next if !$named->($x->{id}) || $words_twice->($k, $x->{text});
+      # The whole review competes; an answer that found its one finding goes on only when a round may edit for that one.
+      for my $x (@$f) { my $k = $key->($x->{id}); next if !$named->($x->{id}) || $words_twice->($k, $x->{text});
         my %on = map { $_->{on} => 1 } @answers; my @a = grep { $key->($_->{item}) eq $k } map { $stands->($_) } sort keys %on;
         @a = grep { $_->{words}{$x->{text}} } @a if $twice->($k);
         if (@a == 1) { $by{$x->{id}} = $a[0]; $to{$a[0]{on}}++ } }
-      for my $x (sort keys %by) { my $a = $by{$x}; next if $to{$a->{on}} > 1; $first{$x} = $a->{on}; $a->{words}{$find{$x}{text}} = 1; $a->{last} = $x }
+      for my $x (sort keys %by) { my $a = $by{$x}; next if $to{$a->{on}} > 1 || !$find{$x}{edit}; $first{$x} = $a->{on}; $a->{words}{$find{$x}{text}} = 1; $a->{last} = $x }
       @now = ((grep { $_->{edit} } @$f), sort { $a->{id} cmp $b->{id} } @c); $check->('review');
     } elsif ($open_round && $e == 5) {        # a stop: what it wrote speaks of nothing
       $emit->(do => 'stop', round => $open_round + 0.5, findings => $review->(0)); $check->('stop');
