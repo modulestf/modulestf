@@ -4140,7 +4140,7 @@ mutate "the gate counting a surfaced-late finding as introduced" 's/\[\.late\[\]
 mutate "a clean loop that asks for no final review" 's/echo "final review: needed; next: final \$RUN"/:/' t_final
 mutate "the texts of the fix not named to the final reviewer" 's/  \[ ! -f "\$RD\/final\.txt" \] \|\| t=[^\n]*\n//' t_final
 mutate "a final review that edits" 's/\n  \[ "\$CMD" = compare \] \|\| ! there "\$RD\/final\.txt" \|\| fail[^\n]*//' t_final
-mutate "a second final review" 's/    \[ ! -f "\$RUN\/rounds\/\$f\/review\.json" \] \|\| fail "this run had[^\n]*\n//' t_final
+mutate "a second final review" 's/    \[ ! -f "\$RUN\/rounds\/\$f\/review\.json" \] \|\| fail "this run had[^\n]*\n/    :\n/' t_final
 mutate "the final review counted as a round that edits" 's/\[ -z "\$\(final_round\)" \] \|\| n=\$\(\(n - 1\)\); echo "\$n"; \}\nlast_fix/echo "\$n"; }\nlast_fix/' t_final_extra
 mutate "a final review of a loop with something open" 's/\n    jq -e \x27\.decision\.finished_review\x27 [^\n]*so no final review is due"//' t_final_open
 mutate "a final review of another tree" 's/ && \[ "\$\(G rev-parse "\$c\^\{tree\}"\)" = [^\n]* \|\| fail "the tree is not the last reviewed tree"/ || fail "no tree"/' t_final_open
@@ -4276,7 +4276,7 @@ mutate "verify allowed after a host write" 's/(case "\$CMD" in [^)]*?)\bverify\b
 mutate "apply allowed after a host write" 's/(case "\$CMD" in [^)]*?)\bapply\b( \| )?/$1zzz | /' t_hw_push
 mutate "commit allowed after a host write" 's/(case "\$CMD" in [^)]*?)\bcommit\b( \| )?/$1zzz | /' t_hw_push
 mutate "compare allowed after a host write" 's/(case "\$CMD" in [^)]*?)\bcompare\b( \| )?/$1zzz | /' t_hw_push
-mutate "generate allowed after a host write" 's/ \| generate\) no_host/) no_host/' t_hw_push
+mutate "generate allowed after a host write" 's/ \| generate \| final \| reword\) no_host/ | final | reword) no_host/' t_hw_push
 mutate "the reply thread not compared with the confirmed drafts" 's/\|\| fail "the reply to \$id goes to another thread/|| true "/' t_reply_thread
 mutate "a draft without an endpoint accepted" 's/\(\.endpoint \| type == "string"\) and //' t_reply_thread
 mutate "the posted comments not read" 's/\[ -z "\$bad" \] \|\| fail "on the pull request already/true || fail "on the pull request already/' t_reply_twice
@@ -4310,7 +4310,7 @@ mutate "the declarations not checked at the commit" 's/; decl_check "\$t"; \} > 
 mutate "any address let go by name" 's/jq -e --arg x "\$x" .index\(\$x\) != null. "\$RUN\/added\.tmp"/true/' t_pilot1_remove
 mutate "an address of several lines taken" 's/ \| address_ok. > \/dev\/null \|\| die/ | true\x27 > \/dev\/null || die/' t_pilot1_remove
 mutate "an earlier decision kept beside a new one" 's/\.replaced = \(\$next != null\)/.replaced = false/' t_latest
-mutate "a question after the last round" 's/  elif \[ "\$\(rounds_started\)" -ge "\$LIMIT" \]; then echo[^\n]*?; fi/  fi/' t_remove
+mutate "a question after the last round" 's/  elif \[ "\$\(fix_rounds\)" -ge "\$\(round_limit\)" \]; then echo[^\n]*?; fi/  fi/' t_remove
 mutate "a move within a directory taken as a removal" 's/elif \.status == "removed" then -1 else 0 end\)\}\]\n  \| group_by\(\.a\)/elif .status == "removed" then -1 else 0 end)}]\n  | group_by([.a, .n])/' t_engine
 mutate "a file the engine did not read ignored" 's/if \.parsed \| not then "\\\(\.path/if false then "\\(.path/' t_engine
 mutate "an unread file of any directory refused" 's/ \| select\(\$d \| IN\(\$dirs\[\]\)\)//' t_engine
@@ -4331,7 +4331,7 @@ mutate "decisions empty before round 1" 's/  \[ "\$n" != 0 \] \|\| J -r/  true |
 mutate "the gate silent on what became of a choice" 's/else "  round \\\(\.row\.round\): \\\(\.row\.decision\)" end\)/else empty end)/' t_pilot1_keep
 mutate "the gate silent on the wrappers not validated" 's/    wrapper_dirs HEAD \| awk[^\n]*\n//' t_pilot1_keep
 mutate "an input change handed to the next round again" 's/\| if \.person then \.apply = false else \. end/| ./' t_person
-mutate "the refused inputs not told to the next round" 's/    for k in 1 2 3; do \[ ! -s "\$RUN\/rounds\/\$k\/inputs\.txt" \][^\n]*\n//' t_person
+mutate "the refused inputs not told to the next round" 's/    for k in \$ROUNDS; do \[ ! -s "\$RUN\/rounds\/\$k\/inputs\.txt" \][^\n]*\n//' t_person
 mutate "a choice for a person shown as carried out" 's/ or \.row\.reason == "wrapper-inputs" or \(\.row\.decision \| closing \| not\)//' t_person
 mutate "keep-inputs ignored" 's/\.decided\.keep_inputs != true/true/' t_person
 mutate "a finding whose file is unchanged introduced" 's/\| late_rules\[\$r\] \/\/ "whole"/| late_rules[\$r] \/\/ "file"/' t_held
@@ -4349,7 +4349,7 @@ mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | sel
 mutate "a question of an earlier finding lost beside the item's own row" 's/\+ \[\$f\.said\[\] \| \(\.fingerprint \| block_of\) as \$sb/+ [\$f.said[] | select([\$f.said[] | select(.finding == \$g)] == []) | (.fingerprint | block_of) as \$sb/' t_prop
 mutate "a decision taken for a twin" 's/\(\$b \| IN\(\$two\[\]\) \| not\) or/true or/' t_force
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
-mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
+mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis >= \$l\)/false/' t_held
 mutate "a decision not handed to the round" 's/ \| with_decisions\(\$force\[0\]\) \| with_state/ | with_decisions(\$force[0] | .decisions = []) | with_state/' t_held
 mutate "a decision on an item that is drafted only" 's/any\(\.\[\]; \.id == \$id and \(\.apply or \.person\)\)/true/' t_held
 mutate "a choice of several lines" 's/ and length <= 500 and \. == shown/ and length <= 500/' t_held
@@ -4381,7 +4381,7 @@ mutate "decisions asking after a push" 's/  if there "\$RUN\/host-write\.txt" \|
 mutate "the gate silent on a replaced choice" 's/if \.state == "replaced" then "  replaced by a later decision"/if .state == "replaced" then empty/' t_latest
 mutate "the mark of a refused round not read" 's/round_done\(\) \{ ! there "\$RUN\/rounds\/\$1\/refused\.txt" && round_work "\$1"; \}/round_done() { round_work "\$1"; }/' t_counts_b
 mutate "a docs step on the restored tree clearing the mark" 's/ \|\| \[ "\$\(wt_tree\)" = "\$\(baseline_tree\)" \] \|\| fresh=1/ || fresh=1/' t_counts_b
-mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt; do ! there[^\n]*? done/:/' t_marks
+mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt final\.txt seen\.json; do ! there[^\n]*? done/:/' t_marks
 mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_carried
 mutate "an emptied test file taken as there" 's/M \| T\) blank_at "\$1" "\$p" \|\| continue ;;/M | T) continue ;;/' t_kinds
 mutate "drafts of an earlier state offered" 's/if \[ "\$\(cat "\$d\/key"\)" != "\$\(drafts_key\)" \]; then/if false; then/' t_drafts
