@@ -41,10 +41,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # reviewer-index-test.sh compares sentences with a recorded base commit
       - name: Install test tools
+        # A mirror that hangs costs one attempt of 2 minutes, not the job: two attempts, each only
+        # while a tool is missing.
         run: |
+          missing() { ! command -v rg > /dev/null || ! command -v zsh > /dev/null; }
           # The runner image's packages.microsoft.com source can fail apt-get update; no test needs it.
-          grep -rlZF packages.microsoft.com /etc/apt/sources.list.d | xargs -0r sudo rm -f
-          sudo apt-get update -q && sudo apt-get install -y -q ripgrep zsh
+          # No such source is no failure.
+          if missing; then { grep -rlZF packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -0r sudo rm -f; fi
+          for attempt in 1 2; do
+            missing || break
+            sudo timeout -k 10 120 sh -c 'dpkg --configure -a && apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -q &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -q ripgrep zsh' || echo "attempt $attempt failed: status $?"
+          done
+          if missing; then echo "::error::ripgrep or zsh could not be installed"; exit 1; fi
       # The suites that run the real mtf-facts get the pinned release, its hash checked;
       # a wrong hash fails the job. No other suite sees it.
       - name: Install the pinned mtf-facts

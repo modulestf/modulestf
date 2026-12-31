@@ -375,7 +375,7 @@ drop_saved() { # example number, phase
   local name="$saved-$1-$2"
   [ -f "$TMPRUN/volume.$name" ] || return 0
   # Keep the registration for the exit trap if removal failed.
-  docker volume rm "$name" > /dev/null || return 0
+  docker volume rm -f "$name" > /dev/null || return 0
   rm -f "$TMPRUN/volume.$name" || true
 }
 

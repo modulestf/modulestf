@@ -1,3 +1,21 @@
+## [0.27.1](https://github.com/modulestf/modulestf/compare/v0.27.0...v0.27.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Close the minor points left over from reviews ([#422](https://github.com/modulestf/modulestf/issues/422)) ([b75cf39](https://github.com/modulestf/modulestf/commit/b75cf39e66b9e80d00cf32ad6085ea8a60cddaef))
+
+
+
+# [0.27.0](https://github.com/modulestf/modulestf/compare/v0.26.7...v0.27.0) (2026-12-31)
+
+
+### Features
+
+* **reviewer:** Keep what the reviewer saw and did not file in a notes file ([#423](https://github.com/modulestf/modulestf/issues/423)) ([0b93c72](https://github.com/modulestf/modulestf/commit/0b93c72c43b14d08cd46ebf4a71230973e6283e2))
+
+
+
 ## [0.26.7](https://github.com/modulestf/modulestf/compare/v0.26.6...v0.26.7) (2026-12-31)
 
 

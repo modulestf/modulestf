@@ -3622,6 +3622,28 @@ t_ux_compat_med() { render "$(cmpx compat.default-changed MEDIUM main.tf)" "" ""
 ordinary_case "undemonstrated: a compat MEDIUM keeps the triggers in section 5" t_ux_compat_med
 t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf '.behaviour.triggers += [(.behaviour.triggers[0] | .id = "T-003" | .file = "modules/a/main.tf" | .state = "inert" | del(.unexercised))]')"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
 ordinary_case "undemonstrated: a compat finding in another module directory does not stop the clearing" t_ux_compat_far
+# Under the prefix modules/a, "modules/a/main.tf" is the root's main.tf as the repository names it or a nested
+# file of the module: it stops the clearing everywhere, while modules/b/main.tf is known and far.
+t_ux_compat_prefix() {
+  local p r; r="$(RUX cp '.behaviour.triggers += [("a", "b") as $d | (.behaviour.triggers[0] | .id = (if $d == "a" then "T-003" else "T-004" end) | .file = "modules/\($d)/main.tf" | .state = "inert" | del(.unexercised))]')"
+  for p in "b 7" "a 4"; do
+    render "$(cmpx compat.expression-behaviour-changed LOW "modules/${p% *}/main.tf")" "$(host uxcp '.prefix = "modules/a"')" "" "$r"
+    [ "$ST" = 0 ] && [ "$(rule)" = "${p#* }" ] || return 1
+  done
+}
+ordinary_case "undemonstrated: a compat path that starts with the module root prefix stops the clearing everywhere" t_ux_compat_prefix
+mutate "a path under the prefix read as the nested file" 's/if \$root != "" and [^\n]* then \{\}\n\s+elif/if/' t_ux_compat_prefix
+# The prefix itself and a directory above it name the root too, or a nested directory of the module.
+t_ux_compat_prefix_dir() {
+  local p r; r="$(RUX cq '.behaviour.triggers += [("a", "b") as $d | (.behaviour.triggers[0] | .id = (if $d == "a" then "T-003" else "T-004" end) | .file = "modules/\($d)/main.tf" | .state = "inert" | del(.unexercised))]')"
+  for p in "modules/b 7" "modules/a 4" "modules 4"; do
+    render "$(cmpx compat.expression-behaviour-changed LOW "${p% *}")" "$(host uxcq '.prefix = "modules/a"')" "" "$r"
+    [ "$ST" = 0 ] && [ "$(rule)" = "${p#* }" ] || return 1
+  done
+}
+ordinary_case "undemonstrated: a compat path that is the module root prefix or a directory above it stops the clearing everywhere" t_ux_compat_prefix_dir
+mutate "the prefix itself read as a nested directory" 's/ or \(\$root \| startswith\(\$path \+ "\/"\)\)//' t_ux_compat_prefix_dir
+mutate "a directory above the prefix read as a nested directory" 's/\(\$root \| startswith\(\$path \+ "\/"\)\)/(\$root == \$path + "\/")/' t_ux_compat_prefix_dir
 t_ux_one() { render "$NONE" "" "" "$(RUX o '.behaviour.triggers[1] |= del(.unexercised)')"; [ "$(rule)" = 4 ] && grep -qF 'Not demonstrated: `main.tf:266`' "$O/comment.md" && grep -qE '^- Behaviour change at `main\.tf:267`' "$O/comment.md"; }
 if ordinary_cases; then
   t_ux_one; check "undemonstrated: each trigger is read alone; an unmarked one beside a marked one stays an unknown" $?
@@ -3916,7 +3938,7 @@ ordinary_case "a compatibility finding at the module root keeps submodule marks 
 mutate "the module root protects only root marks" 's/else \{\} end\] as \$scopes/elif \$path == "." then {file, dir:"."} else {} end] as \$scopes/' t_compat_root
 ordinary_case "only host files and their directory trees confine compatibility findings for all three marks" t_compat_paths
 ordinary_case "only bound versions files under the module root confine compatibility findings" t_compat_floors
-mutate "an unknown path confined to its apparent directory" 's/else \{\} end\] as \$scopes/else {file, dir:(.file | file_dir)} end] as \$scopes/' t_amb_prefix
+mutate "an unknown path confined to its apparent directory" 's/else \{\} end\] as \$scopes/else {file, dir:(.file | file_dir)} end] as \$scopes/' t_compat_paths
 mutate "known trigger files ignored" 's/\[\$files\[\] \| select\(canon_path\)\]/[]/' t_compat_paths
 mutate "a file finding counts in every directory" 's/then \.dir == \$d\n/then true\n/' t_compat_paths
 mutate "a directory without known files trusted" 's/elif any\(\$known\[\]; startswith\(\$path \+ "\/"\)\)/elif true/' t_compat_paths
@@ -4484,16 +4506,16 @@ ordinary_case "binary: a yes unknown never improves the verdict of any ledger wi
 t_bx_pathmissing() { render "$(one review.path-missing MEDIUM main.tf 2 "S." "F.")" "" "$BXCHK" "$(brx pm "[$BXCI]" "$BXWIT")"
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
 ordinary_case "binary: a review.path-missing MEDIUM beside a witnessed example still blocks at rule 6" t_bx_pathmissing
-mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
-mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
-mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
-mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
+mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
+mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
+mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
+mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
 module_gap_approves_with_nits() {
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] &&
     grep -Fq 'Behaviour change at `main.tf:3` (unclassified-change): not verified.' "$O/comment.md"
 }
 no_plan_approves_with_nits() { [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "approve with nits COMMENT" ]; }
-mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/  or \(\$b != null and \(\$b\.status != "ran"/  or (false and (\$b.status != "ran"/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module module_gap_approves_with_nits
+mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module module_gap_approves_with_nits
 mutate "the plan pass run dropped from the yes class" 's/(  \| \(\$run\.triage \| not\)) and \$run\.plan_ran\n/$1\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan no_plan_approves_with_nits
 mutate "an unknown host signal read as yes" 's/\n  and \(any\(\$l\.signals\[\]; \. == "unknown"\) \| not\)//' t_bx_signal
 mutate "an unverified claim read as yes" 's/\n  and all\(\$b\.claims\[\]; \.state != "unverifiable"\)//; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_claim
