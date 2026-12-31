@@ -32,7 +32,9 @@ docker() {
   case "$1 $2" in
     # In a Bash 5.2 EXIT trap, a bare return can report the pre-trap
     # status instead of the simulated Docker failure.
-    "volume create"|"volume rm") volume_op "$2" "$ex"; return "$?" ;;
+    # Every removal is forced: a volume that is gone is no failure to report or retry.
+    "volume rm") [ "$3" = -f ] || { echo "unforced $ex" >> "$trace"; return 1; }; volume_op rm "$ex"; return "$?" ;;
+    "volume create") volume_op create "$ex"; return "$?" ;;
     "rm -f")
       if [ -f "$trace.$3.pending" ]; then
         mv "$trace.$3.pending" "$trace.$3.taken"
@@ -206,7 +208,8 @@ mutate failed-addresses '/^  \[ "$runner_status" -eq 0 \] || { drop_saved/d'
 mutate failed-init '/^    \[ "$runner_status" -eq 0 \] || : > "$TMPRUN\/decision/d'
 mutate ignored-create '/docker volume create "$name"/s/ || return 1$//' create
 mutate ignored-chmod 's|1777 /saved$|1777 /saved \|\| true|' chmod
-mutate lost-mark '/docker volume rm "$name"/s/ || return 0$/ || true/' rm
+mutate unforced 's/docker volume rm -f "$name"/docker volume rm "$name"/'
+mutate lost-mark '/docker volume rm -f "$name"/s/ || return 0$/ || true/' rm
 mutate reused-volume 's/"$saved-$n-head-show":/"$saved-7-head-show":/' rm
 mutate missing-plan '/if ! new_saved "$next" plan/,/^      fi/s/output unrecognised/planned/' create
 mutate missing-base '/if ! new_saved "$n" base-plan/s/not available/planned/' chmod
