@@ -202,7 +202,7 @@ The findings are the merged list the render takes: module-relative, with `source
 
 `accept` checks for itself only what the render cannot see:
 
-- every option is there, each input file is a regular file within the size cap, checked before it is read, and each JSON input, the prior's and the checks file among them, holds exactly one JSON value; the render checks the rest;
+- every option is there, each input file is a regular file within its size cap, 64 KiB for the run file and 1 MiB for the others, checked before it is read, and each JSON input, the prior's and the checks file among them, holds exactly one JSON value; the render checks the rest;
 - the host record is valid for `--head` and is the one of `--repo`, `--pr` and `--base`;
 - the prior passes `check-prior` for that head;
 - after an incremental prior, the rules below.

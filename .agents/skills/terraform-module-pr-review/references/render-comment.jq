@@ -532,16 +532,20 @@ def valid_run:
 # a backslash alone does not stop: a bare URL becomes a link that swallows the characters after it,
 # backslashes and backticks included, so its "://" or "www." is broken with one, and GitHub looks for
 # math after it has dropped the backslashes, so a "$" stands in an element of its own. An at-mention
-# becomes a code span here, as wrap_mentions makes it in the rest of the body.
+# becomes a code span here, as wrap_mentions makes it in the rest of the body, and one with the code
+# span it touches, since two in a row would show the backticks between them.
 def mention_re: "@[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)?";
 def prose: . as $s
   | reduce match("(?<code>(?<!`)`[^`\n]+`(?!`))|(?<mention>" + mention_re + ")|(?<math>\\$)"
       + "|[\\\\`*_{}\\[\\]<>~|&]|:(?=//)|(?<=[wW]{3})\\.|(?:\\A|(?<=\n))(?:[#=:+-]|[0-9]+[.)])"; "g") as $m ({at: 0, out: ""};
       ([$m.captures[] | select(.name != null and .length > 0) | .name][0]) as $k
+      | (.span == $m.offset) as $touch
       | .out += $s[.at:$m.offset]
-          + ($m.string | if $k == "code" then . elif $k == "mention" then "`" + . + "`"
-             elif $k == "math" then "<span>$</span>" else .[:-1] + "\\" + .[-1:] end)
-      | .at = $m.offset + $m.length)
+      | .at = $m.offset + $m.length
+      | if $k == "code" or $k == "mention" then
+          (if $touch then .out |= .[:-1] else .out += "`" end)
+          | .out += ($m.string | if $k == "code" then .[1:-1] else . end) + "`" | .span = .at
+        else .out += ($m.string | if $k == "math" then "<span>$</span>" else .[:-1] + "\\" + .[-1:] end) end)
   | .out + $s[.at:];
 
 # The assessment without white space at the start or end of a line, one blank line between paragraphs.

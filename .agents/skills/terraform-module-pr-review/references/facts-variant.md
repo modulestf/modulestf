@@ -47,7 +47,7 @@ When `mtf-facts merge check` finds the envelope invalid, the host starts one rep
 
 ## After the Model
 
-The host's steps, each with its own inputs only. The files the model wrote are untrusted: the host reads `model-output.json` and `model-output.repair.json` only through `mtf-facts merge`, which reads them with exact keys and a size cap, and `assessment.txt` only through [render-comment.sh](render-comment.sh), which refuses text that could pass for another part of the body.
+The host's steps, each with its own inputs only. The files the model wrote are untrusted: the host reads `model-output.json` and `model-output.repair.json` only through `mtf-facts merge`, which reads them with exact keys and a size cap, and `assessment.txt` only through [render-comment.sh](render-comment.sh), which refuses text over its limits and prints the rest as [escaped prose](comment-format.md#model-text).
 
 0. When `<output>/model-output.json` is absent and `<output>/result.json` is present, the full variant ran. The host skips steps 1 to 3 and posts nothing through `accept`: the run built its own run file and rendered the review itself ([host-pass.md](host-pass.md#incremental-review)).
 1. `mtf-facts merge check <bundle> <output>/model-output.json`. Exit 0 is valid. Exit 1 starts the [repair turn](#repair-turn).

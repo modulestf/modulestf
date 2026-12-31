@@ -56,6 +56,7 @@ set -f
 
 CAP=1048576
 CAP_RECORDS=8388608 # task.md and files.json carry the diff
+CAP_RUN=65536 # the run file, as render-comment.sh caps it
 sha_re='^[0-9a-f]{40}$'
 repo_re='^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
 pairs_re='^[1-9][0-9]*:[1-9][0-9]*( [1-9][0-9]*:[1-9][0-9]*)*$'
@@ -1056,12 +1057,13 @@ cmd_accept() { # the review to post, rendered from the host's inputs; a full pri
   case "$out" in /?*) ;; *) die "--out must be an absolute path" ;; esac
   [ ! -e "$out" ] && [ ! -L "$out" ] || die "the output directory already exists"
   reject() { echo "findings rejected: $1"; exit 1; }
-  local rules="$HERE/../../terraform-module-reviewer/references/rule-facts.md" w stage mode carry msg
+  local rules="$HERE/../../terraform-module-reviewer/references/rule-facts.md" w stage mode carry msg cap
   ACC_W="" ACC_STAGE="" # read by the trap, which runs when this function's own variables are gone
   # The host record is the one of the request; the render holds it to the head alone.
   # Every input's type and size before its first read: a named pipe would hold the read for ever.
   for k in "$host" "$findings" "$run" "$checks/checks.json" "$assessment"; do
-    [ -f "$k" ] && [ ! -L "$k" ] && [ "$(wc -c < "$k")" -le "$CAP" ] || reject "the host record, the findings, the run file, the checks file or the assessment is not a regular file within the size cap"
+    cap="$CAP"; [ "$k" != "$run" ] || cap="$CAP_RUN"
+    [ -f "$k" ] && [ ! -L "$k" ] && [ "$(wc -c < "$k")" -le "$cap" ] || reject "the host record, the findings, the run file, the checks file or the assessment is not a regular file within the size cap"
   done
   for k in "$host" "$findings" "$run" "$checks/checks.json"; do one_json "$k" || reject "the host record, the findings, the run file or the checks file is not one JSON value"; done
   IJ -e -s --arg head "$head" 'include "host-records"; length == 1 and (.[0] | valid_host($head))' "$host" > /dev/null 2>&1 ||

@@ -434,7 +434,7 @@ The assessment and each finding's summary and `suggested_fix` are written by a m
 - Outside code spans a backslash goes before each of `` \ ` * _ { } [ ] < > ~ | & ``, and before the character that would start a block at the start of a line: `#`, `=`, `:`, `+`, `-`, or the mark after a list number.
 - A bare URL is printed as text, not as a link, with a backslash in its `://` or after its `www`. GitHub's link would take in the characters after it, backslashes and backticks too, and what follows could then open a tag.
 - A `$` stands in a `<span>` of its own, since GitHub looks for math after it has dropped the backslashes.
-- An at-mention becomes a code span, as in [At-mentions](#at-mentions).
+- An at-mention becomes a code span, as in [At-mentions](#at-mentions), and one with a code span it touches.
 
 `findings.json`, the leak scan and the length limits use the text as it was written. Paths, `rule_id` values and the owner's wording render in code spans, which hold no backtick. A pull request title is never printed.
 

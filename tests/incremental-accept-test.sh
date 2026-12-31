@@ -143,9 +143,9 @@ t_pipe() { # each input; the prior's files are read by check_prior, which has it
   P="$TMP/checks-pipe/checks.json"; pipe "$NOF" "" "" "" --checks "$TMP/checks-pipe" || s=1
   return "$s"
 }
-t_big() { # over the cap, valid JSON before it
+t_big() { # over the cap, valid JSON before it; the run file's cap is 64 KiB, as the render's
   { cat "$NOF"; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$TMP/big.json"; acc "$TMP/big.json"; no "$NOTFILE" || return 1
-  { cat "$RUN"; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$TMP/big-run.json"; acc "$NOF" "" "$TMP/big-run.json"; no "$NOTFILE"
+  { cat "$RUN"; head -c 65536 /dev/zero | tr '\0' ' '; } > "$TMP/big-run.json"; acc "$NOF" "" "$TMP/big-run.json"; no "$NOTFILE"
 }
 t_prior() { local p="$TMP/prior-extra"; rm -rf "$p"; cp -R "$FULL" "$p"; echo x > "$p/extra"; acc "$NOF" "" "" "$p"; no "the prior directory did not pass its check"; }
 t_repo; check "binding: a host record of another repository is refused" $?
@@ -306,9 +306,10 @@ mutate "the repository not compared" $HS 's/\.repo == \$repo and \.number/.numbe
 mutate "the pull request not compared" $HS 's/ and \.number == \$pr and/ and/' t_pr
 mutate "the base not compared" $HS 's/ and \.base_sha == \$base\x27/\x27/' t_base
 mutate "the host record not checked" $HS 's/ \|\|\n    reject "the host record is not valid for this head"/ || true/' t_hostkey
-mutate "an input read before its type is known" $HS 's/(  for k in "\$host" "\$findings" "\$run" "\$checks\/checks\.json" "\$assessment"; do\n[^\n]*\n  done\n)(  for k in [^\n]*\n)/$2$1/' t_pipe
+mutate "an input read before its type is known" $HS 's/(  for k in "\$host" "\$findings" "\$run" "\$checks\/checks\.json" "\$assessment"; do\n[^\n]*\n[^\n]*\n  done\n)(  for k in [^\n]*\n)/$2$1/' t_pipe
 mutate "the type of the assessment not checked" $HS 's/ "\$assessment"; do\n/; do\n/' t_pipe
-mutate "an input over the cap taken" $HS 's/ && \[ "\$\(wc -c < "\$k"\)" -le "\$CAP" \] \|\| reject "the host record, the/ || reject "the host record, the/' t_big
+mutate "an input over the cap taken" $HS 's/ && \[ "\$\(wc -c < "\$k"\)" -le "\$cap" \] \|\| reject "the host record, the/ || reject "the host record, the/' t_big
+mutate "the run file read under the general cap" $HS 's/ \|\| cap="\$CAP_RUN"/ || :/' t_big
 mutate "a linked input taken" $HS 's/\[ -f "\$k" \] && \[ ! -L "\$k" \]/[ -f "\$k" ]/' t_link
 mutate "the prior not checked" $HS 's/ \|\| reject "the prior directory did not pass its check"/ || true/' t_prior
 mutate "the prior check run in the same shell" $HS 's/\( check_prior "\$prior" "\$head" \)/check_prior "\$prior" "\$head"/' t_scope

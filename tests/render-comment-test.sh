@@ -729,6 +729,7 @@ TEXT=(
   'www.a.b/`<b>x</b>` WWW.a.b' 'www\.a.b/`<b>x</b>` WWW\.a.b'
   'costs $5, $x$ $`x`$ `$x$`' 'costs <span>$</span>5, <span>$</span>x<span>$</span> <span>$</span>`x`<span>$</span> `$x$`'
   'It sets **bold**, <placeholder>, __dunder__ and ~> 6.0.' 'It sets \*\*bold\*\*, \<placeholder\>, \_\_dunder\_\_ and \~\> 6.0.'
+  '`actions/checkout`@v4, @a`b` @c@d `e` @f' '`actions/checkout@v4`, `@ab` `@c@d` `e` `@f`'
   'Ask @a_b/c and `@d`, \`@e` f' 'Ask `@a_b/c` and `@d`, \\`@e` f')
 # A block's start, at the first line and at a later one: the backslash stands before its last character.
 STARTS=('[a] list' '~> 6.0 is new' '#' '# Findings' '====' '-' '---' '+ item' '- item' ':--|--' '-|-' '=x' '1.' '1. item' '12) item' '> quote' '***' '* * *' '___' '~~~' '~~~ text' '```' '| a | b |' '[x]: /url' '[^1]: note' '<details>' '</details>')
@@ -742,7 +743,7 @@ t_starts() {
 # What a reader sees: outside code spans a backslash before punctuation goes, and so does the element round a "$".
 seen() { perl -0pe 's/(\\[[:punct:]])|(`[^`\n]+`)|<span>\$<\/span>/defined $1 ? substr($1, 1) : defined $2 ? $2 : "\$"/ge'; }
 t_seen() { # the words stay, but for the backticks an at-mention gets
-  local x i; for ((i = 0; i < ${#TEXT[@]} - 2; i += 2)); do [ "$(prosed "${TEXT[i]}" | seen)" = "${TEXT[i]}" ] || return 1; done
+  local x i; for ((i = 0; i < ${#TEXT[@]} - 4; i += 2)); do [ "$(prosed "${TEXT[i]}" | seen)" = "${TEXT[i]}" ] || return 1; done
   for x in "${STARTS[@]}"; do [ "$(prosed "$x" | seen)" = "$x" ] || return 1; done
 }
 t_as_fake() { # the texts that showed a false approval and hid the block
@@ -4309,6 +4310,8 @@ mutate "an example floor with a merged category accepted" 's/and \(has\("also_ca
 
 mutate "a code span taken across a run of backticks" 's/`\[\^`\\n\]\+`\(\?!`\)/`[^`\\n]+`/' t_text
 mutate "a code span started inside a run of backticks" 's/\(\?<code>\(\?<!`\)/(?<code>/' t_text
+mutate "two code spans in a row left apart" 's/\(\.span == \$m\.offset\) as \$touch/false as \$touch/' t_text
+mutate "a code span joined over the text between" 's/\(\.span == \$m\.offset\) as \$touch/(.span != null) as \$touch/' t_text
 mutate "a dollar sign left to the math" 's/else "<span>\$<\/span>"|"<span>\$<\/span>"/"\\\\\$"/' t_text
 mutate "a bare URL left a link" 's/\|:\(\?=\/\/\)//' t_text
 mutate "a www address left a link" 's/\|\(\?<=\[wW\]\{3\}\)\\\\\.//' t_text
