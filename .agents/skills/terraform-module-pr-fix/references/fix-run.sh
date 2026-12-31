@@ -1222,21 +1222,17 @@ fix_facts() { # tree
     J -c --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; touched($b[0])' "$RUN/facts/head-new.c" > "$RUN/facts/touched.json" &&
     fix_calls && FIXCODE="$(J 'include "fix-run"; code_changed' "$RUN/facts/head-new.b")" || { FACTS_NO="the fix's changed declarations cannot be read"; return 1; }
 }
-# Which kind of declaration the fix may have added with what a caller can break on, as "<var or output>\x1f<directory>". The engine
-# does not say what an added block holds, so this reads the lines each directory has more often than before: one that holds the word
-# anywhere, in a comment too, is enough. A line that only moved within the directory is none.
-STRICT_PL='my ($old, $new) = @ARGV; my %c; while (my $p = <STDIN>) { chomp $p; my $d = $p =~ m{\A(.*)/}s ? $1 : "";
-  for ([$new, 1], [$old, -1]) { my $f = "$_->[0]/$p"; next unless -e $f; open(my $h, "<", $f) or exit 1; while (my $l = <$h>) { $l =~ s/\A\s+|\s+\z//g; $l =~ s/\s+/ /g; $c{$d}{$l} += $_->[1] } close($h) or exit 1 } }
-  for my $d (sort keys %c) { my @l = grep { $c{$d}{$_} > 0 } keys %{$c{$d}};
-    print "output\x1f$d\n" if grep { /\b(?:sensitive|ephemeral)\b/ } @l; print "var\x1f$d\n" if grep { /\bvalidation\b/ } @l }
-  close(STDOUT) or exit 1'
 # Who calls a directory whose variables or outputs the fix changed, into $RUN/facts/calls.json: {<directory>: <reason>}. For an
 # example the engine says so, through other modules of the repository too; for any other directory it says whether the directory
 # has a module block at all, and one that has none calls nothing. The engine lists every example, so one it leaves out is not told.
 fix_calls() {
-  local f="$RUN/facts" d what of rel ex
+  local f="$RUN/facts" d what of rel ex p r
   echo '{}' > "$f/calls.json"
-  perl -e "$STRICT_PL" "$f/head" "$f/new" < "$RUN/fix-tf" | jq -R -s -c '[split("\n")[] | select(. != "") | split("\u001f") | {k: .[0], d: .[1]}]' > "$f/strict.json" || return 1
+  # The engine does not say what an added block holds, nor where it ends: the word anywhere in its file is enough.
+  while IFS= read -r p; do
+    r=0; grep -aqwE 'sensitive|ephemeral' "$f/new/$p" 2> /dev/null || r=$?; [ "$r" = 1 ] || printf 'output %s\n' "$p"
+    r=0; grep -aqw validation "$f/new/$p" 2> /dev/null || r=$?; [ "$r" = 1 ] || printf 'variable %s\n' "$p"
+  done < "$RUN/fix-tf" | jq -R -s -c 'split("\n") | map(select(. != ""))' > "$f/strict.json" || return 1
   J -r --slurpfile b "$f/head-new.b" --slurpfile t "$f/strict.json" 'include "fix-run"; faces($b[0]; $t[0])[] | [.d, .what] | join("\u001f")' "$f/head-new.c" > "$f/faces" || return 1
   while IFS=$'\037' read -r d what; do
     rel="${d#"$PREFIX"}"; rel="${rel#/}"; of="the fix changed $what${rel:+ of $rel}"
