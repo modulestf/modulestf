@@ -3029,6 +3029,12 @@ TABLE
       | .reviews = [{round: 0, findings: [f("F-2"; "B" | b), f("F-3"; ""), f("F-4"; "D" | b)]}, {round: 1, findings: [f("R1-2"; "B" | b), f("R1-3"; "D" | b)]}] | in_force) as $g
     | "\([([f("R1-1"; "")] | with_decisions($f) | with_state[] | st), ([f("R2-1"; "")] | (with_decisions($f) | with_state[] | st), (take($f; "R2-1"; []; []) | .id))]) \([[f("R1-2"; ""), f("R1-3"; "")] | take($g; "F-2", "F-3", "F-4", "F-9"; []; []), take($g; "R1-2"; ["g"]; ["g"]) | .id // .refuse[0:16]])"')"
   [ "$got" = "$want" ] || { echo "$got"; return 1; }
+  # A round's question on a finding that is gone from the next review is not lost beside the item's own row, which comes last.
+  got="$(JL -n -r 'include "fix-run"; def f($id; $a): {id: $id, text: "w", source: "finding", apply: true, removes: null, fingerprint: (["r.x", "main.tf", $a, "LOW"] | tojson)}; def b: "variable \"A\"";
+    def said($id; $d; $q): {round: 1, done: true, counted: true, basis: 0, id: $id, decision: $d, reason: null, question: $q};
+    {reviews: [{round: 0, findings: [f("F-1"; b), f("F-2"; "")]}, {round: 1, findings: [f("R1-1"; b)]}], said: [said("F-2"; "needs-decision"; "Which?"), said("F-1"; "apply"; null)], refused: [], gone: [], decisions: []} | in_force as $f
+    | [f("R1-1"; b)] | with_decisions($f) | with_state[0] | "\(.open) \(.question)"')"
+  [ "$got" = 'the last round left it to the user Which?' ] || { echo "$got"; return 1; }
   # What a later decision does to an earlier one: the first one, "<item> <remove> <keep>", then the later one, and what the
   # first one is after it: its state, what it lets go, what it keeps, and the words every task shows. F-1 and F-2 are two
   # findings of one rule in one file. Only a decision that names the address takes it back.
@@ -3522,7 +3528,7 @@ mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mm
 mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/g' t_late_r2
 mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
 mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | select/; s/, \(\$un\[\] \| "unattributed[^\n]*?\\\(\.severity\)"\)\x27/\x27/' t_cross
-mutate "one disposition per fingerprint" 's/map\(select\(\.round == \$l\)\)/(map(select(.round == \$l)) | .[-1:])/' t_twins
+mutate "a question of the last round lost beside the item's own row" 's/map\(select\(\.round == \$l\)\)/(map(select(.round == \$l)) | .[-1:])/' t_force
 mutate "a decision taken for a twin" 's/ or \(\$k \| IN\(\$twice\[\]\)\)//' t_force
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
 mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis == \$l\)/false/' t_held
