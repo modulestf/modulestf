@@ -837,7 +837,7 @@ run t_rounds "loop: a commit needs the docs step, a failed attempt counts, a fou
 t_loop_e2e() { # round 1 leaves the finding open and adds one: no progress stops the loop, introduced blocks the gate
   fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
     fr round "$RUN" > /dev/null || return 1
-  printf '\n' >> "$RUN/clone/variables.tf"; printf 'try\n' > "$RUN/rounds/1/commit-message.txt"
+  printf '\nvariable "late" {\n  type = string\n}\n' >> "$RUN/clone/variables.tf"; printf 'try\n' > "$RUN/rounds/1/commit-message.txt"
   printf '[{"item": "F-001", "decision": "apply"}]\n' > "$RUN/rounds/1/dispositions.json"
   fr docs "$RUN" --round 1 > /dev/null && fr commit "$RUN" --round 1 > /dev/null || return 1
   jq --argjson f "$ROUND0" '$f + [$f[0] | .id = "F-009" | .line = 9 | .summary = "Another." | .suggested_fix = "x"]' -n > "$TMP/f1.json"
@@ -864,15 +864,12 @@ t_unattr() { # the cloudfront case: a finding on the title, which the fix did no
   fr cleanup "$RUN" > /dev/null
 }
 run t_unattr "attribution end to end: a title finding the fix did not cause is listed at compare and gate, the loop finishes and the gate passes"
-t_intro_attr() { # a new file-level MEDIUM on an unchanged main.tf beside the changed variables.tf is introduced and blocks the gate
+t_intro_attr() { # a new file-level MEDIUM on an unchanged main.tf beside the changed variables.tf is attributed, and the user is asked about it
   fx_default; fnd structure.x MEDIUM main.tf | jq -s '.[0].line = null' > "$TMP/fi.json"
   reviewed_run "$ROUND0" "$TMP/fi.json" || { cat "$TMP/compare.out"; return 1; }
-  grep -qx '  new or rated higher, and the fix may be the cause: structure.x main.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^unattributed:' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
-  GATE && return 1
-  grep -qx 'new or rated higher, and the fix may be the cause: structure.x main.tf MEDIUM' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
-  fr cleanup "$RUN" > /dev/null
+  sq_has "$TMP/compare.out" 'the fix may be the cause: structure.x main.tf MEDIUM' "  may be the fix's: it cites no line of its file" && sq_not "$TMP/compare.out" 'unattributed:' 'new or rated higher, and' && GATE && sq_has "$TMP/gate.last" 'confirm by id before a push: R1-F-100 structure.x main.tf MEDIUM' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
 }
-run t_intro_attr "attribution end to end: a new file-level MEDIUM on an unchanged main.tf beside a changed variables.tf is introduced"
+run t_intro_attr "attribution end to end: a new file-level MEDIUM on an unchanged main.tf beside a changed variables.tf is asked about by its id"
 LATEU="$(for k in a b c d e f g; do jq -n -c --arg k "$k" '{id: "F-02\($k)", rule_id: "prose.\($k)", severity: "LOW", file: ".", line: 1, summary: "s", suggested_fix: "f"}'; done | jq -s -c .)"
 t_late_e2e() { # identical spans: allowlisted findings surface late, pass the gate and are all shown past the information cap
   fx_default
@@ -2900,7 +2897,7 @@ t_beside() { # a new finding on the author's block of a file the fix changed: th
   done
   PUSH --confirm-findings R1-F-042,R1-F-040 > "$TMP/p.out" 2>&1 && n="$(CG rev-parse HEAD)" && sq_has "$TMP/p.out" "remote ref: $n" 'not mergeable: pushed with R1-F-040, R1-F-042 open, as the user confirmed' || { cat "$TMP/p.out"; return 1; }
   pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
-  fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not mergeable: R1-F-040, R1-F-042 still open, on code the fix did not change; the cause may be the fix' && grep -q '^not finished: verdict open' "$TMP/k.out" && sq_not "$TMP/k.out" 'finished: clean' || { cat "$TMP/k.out"; return 1; }
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not mergeable: R1-F-040, R1-F-042 still open, and the fix may be the cause' && grep -q '^not finished: verdict open' "$TMP/k.out" && sq_not "$TMP/k.out" 'finished: clean' || { cat "$TMP/k.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
   # With nothing to confirm an id is one too many.
   reviewed_run && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && ! PUSH --confirm-findings R1-F-040 > "$TMP/p.out" 2>&1 && grep -q 'to confirm by id (none); nothing pushed$' "$TMP/p.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/p.out"; return 1; }
@@ -2925,7 +2922,7 @@ rows() { # stop, ask or free, then rows "<rule or ->;<file>;<line>;<summary>;<re
   fx_default; new_run; round0 "$OUT"
   fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null || return 1
   # Another argument, a block out of its comment and one on one line, a type and a description, a floor, two locals, a module and a provider.
-  fix_edit; perl -0pi -e "$ONX" "$RUN/clone/extra.tf"; perl -0pi -e 's{/\*\n(resource.*?\n)\*/\n}{$1}s; s/\z/\noutput "one" { value = 1 }\n/' "$RUN/clone/cold.tf"
+  fix_edit; perl -0pi -e "$ONX" "$RUN/clone/extra.tf"; perl -0pi -e 's{/\*\n(resource.*?\n)\*/\n}{$1}s; s/\z/\noutput "single_line" { value = 1 }\n/' "$RUN/clone/cold.tf"
   perl -0pi -e 's/type        = number/type        = string/; s/(variable "name" \{\n)/$1  description = "Name."\n/' "$RUN/clone/variables.tf"
   perl -0pi -e 's/>= 1\.5/>= 1.5.7/; s/\z/\nlocals {\n  instances = 0\n  name      = "x"\n}\n\nmodule "this" {\n  source = ".\/x"\n}\n\nprovider "aws" {\n  region = "x"\n}\n/' "$RUN/clone/versions.tf"
   fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
