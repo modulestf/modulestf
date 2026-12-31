@@ -240,16 +240,35 @@ t_hang() {
 RS="$TMP/quick.sh"; t_hang; check "a manager that hangs is ended with its child and asked once" $?; RS=
 # A resolver that is killed with its own process group, as verify-pass.sh does when it is stopped or its
 # budget is spent, leaves no manager behind.
-t_killed() {
+t_killed() { # a directory of PATH
   local p n=0; mkdir -p "$TMP/k"; rm -f "$TMP/k/"* ; : > "$TMP/asked"
-  PATH="$TMP/hang/bin:$SYS" perl -e 'setpgrp(0, 0); exec @ARGV' bash "${RS:-$TR}" "$TMP/k" > /dev/null 2>&1 & p=$!
+  PATH="$1:$SYS" perl -e 'setpgrp(0, 0); exec @ARGV' bash "${RS:-$TR}" "$TMP/k" > /dev/null 2>&1 & p=$!
   while [ -z "$(left_alive)" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
   [ -n "$(left_alive)" ] || return 2 # it never started: the case proves nothing
   kill -KILL -- "-$p"; wait "$p" 2> /dev/null; n=0
   while [ -n "$(left_alive)" ] && [ $n -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
   [ -z "$(left_alive)" ]
 }
-t_killed 2> /dev/null; check "a resolver that is killed leaves no manager behind" $?
+t_killed "$TMP/hang/bin" 2> /dev/null; check "a resolver that is killed leaves no manager behind" $?
+printf '#include <unistd.h>\nint main(void) { execl("/bin/sleep", "sleep", "23.%s", (char *)0); return 1; }\n' "$$" > "$TMP/sleeps.c"
+mkdir -p "$TMP/hangtf"; cc -o "$TMP/hangtf/terraform" "$TMP/sleeps.c"
+t_killed "$TMP/hangtf" 2> /dev/null; check "a resolver that is killed leaves no terraform it asked for its version behind" $?
+# A capture that fails is no answer, whatever it holds: facts_run with status 126 after a whole one.
+sed 's/^LIMIT=10$/LIMIT=10; eval "real_$(declare -f facts_run)"; facts_run() { real_facts_run "$@"; case "$*" in *"$FAILS"*) return 126 ;; esac; }/' "$TR" > "$TMP/fails.sh"
+t_failed() {
+  res "$TMP/n/1.17.0:$SYS" "" "FAILS=version -json"; isno no-version "prints no terraform version" || return 1
+  res "$TMP/tfenv/bin:$SYS" "" "FAILS=version-name" ANSWER=1.17.0; isno no-default "" || return 1
+  res "$TMP/n/1.17.0:$SYS" "" "FAILS=nothing"; is 1.17.0 "$TMP/n/1.17.0/terraform"
+}
+RS="$TMP/fails.sh"; t_failed; check "an answer whose capture failed is none, from terraform and from a manager" $?; RS=
+# Two answers are none, and an answer that cannot be written is no exit 0.
+script "$TMP/two.sh" <<'EOF'
+#!/bin/sh
+echo '{"terraform_version":"1.16.3"}'; echo '{"terraform_version":"1.17.0"}'
+EOF
+mkdir -p "$TMP/two"; bash "$SRC/tests/native-stub/make.sh" "$TMP/two.sh" "$TMP/two/terraform"
+res "$TMP/two:$SYS"; check "a terraform that prints two answers has no version" "$(isno no-version ""; echo $?)"
+mkdir -p "$TMP/w"; check "an answer that cannot be written is status 2" "$(PATH="$TMP/n/1.17.0:$SYS" bash "$TR" "$TMP/w" 2> /dev/null >&-; [ $? = 2 ]; echo $?)"
 # The usual case starts no manager, with every one of them on PATH.
 t_main() {
   res "$TMP/l2:$TMP/tfenv/bin:$TMP/asdf/bin:$TMP/mise/bin:$TMP/tenv/bin:$SYS" "$TMP/pin" ANSWER=1.16.3
@@ -281,7 +300,8 @@ mut() { # name, perl substitution, case...
   check "self-check: $n is caught" "$(! cmp -s "$TR" "$TMP/mut.sh" && bash -n "$TMP/mut.sh" && [ "$s" != 0 ]; echo $?)"
 }
 mut "a limit that ends the manager alone" 's/^LIMIT=10$/LIMIT=2/m; s/FACTS_RUN_NOERR=1 facts_run "\$LIMIT" 65536 perl -e "\$WATCH_PL" \$\$ "\$C" "\$\@"/perl -e "alarm 2; exec \\\@ARGV" "\$C" "\$\@"/' t_hang
-mut "a manager that outlives the resolver" 's/perl -e "\$WATCH_PL" \$\$ "\$C"/"\$C"/' t_killed; pkill_own
+mut "a manager that outlives the resolver" 's/perl -e "\$WATCH_PL" \$\$ "\$C"/"\$C"/' t_killed "$TMP/hang/bin"; pkill_own
+mut "a terraform that outlives the resolver" 's/perl -e "\$WATCH_PL" \$\$ env -i/env -i/' t_killed "$TMP/hangtf"; pkill_own
 mut "a script beside tfenv taken as its shim" 's/^own \|\| no ambiguous[^\n]*\n//m' t_nottfenv
 mut "a shim of tfenv known by its place alone" 's/\*" \$d "\*\) ;; \*\) false ;; esac/*) ;; esac/' t_nottfenv
 mut "a script known as asdf's by its last line" 's/  d="\$\(grep -vE [^\n]*\n/  d="\$(tail -n 1 "\$R")"\n/' t_notasdf
@@ -289,7 +309,7 @@ mut "any file named mise taken as mise" 's/marked "\$C" .https[^\n]* ;;/: ;;/' t
 mut "a program that names tenv taken as its proxy" 's/gopath "\$R" [^&]*&& //' t_nottenv
 mut "any tenv taken as tenv" 's/ && gopath "\$\(real "\$C"\)" [^;]*;;/ ;;/' t_nottenv
 mut "a script taken in MTF_TERRAFORM" 's/  native "\$R" \|\| no setting-unusable[^\n]*\n//' t_setwrap
-mut "a path cleaned like a message" 's/"\$1" "\$2" "\$3"; exit 0/"\$1" "\$2" "\$(printf %s "\$3" | LC_ALL=C tr -c " -~" "?")"; exit 0/' t_bytes
+mut "a path cleaned like a message" 's/"\$1" "\$2" "\$3" \|\| exit 2;/"\$1" "\$2" "\$(printf %s "\$3" | LC_ALL=C tr -c " -~" "?")";/' t_bytes
 mut "a delimiter kept in a path" 's/ && \$r !~ [^;]*?\]\/(?=\x27)//' t_delim
 mut "a script taken as the binary" 's/  native "\$R" \|\| no unknown-file[^\n]*\n//' t_wrap
 mut "a relative entry not looked at" 's/\|\| REL=\$\{p:-an empty entry\}/|| :/' t_rel
