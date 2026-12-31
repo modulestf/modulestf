@@ -2213,7 +2213,7 @@ RP="${PP%/*}/plan-runner/run-pass.sh"
 ploop() { # script
   printf '%s\n' 'slots=${slots:-1} job_pid=() job_ex=() job_poll=0.05 stalled="$TMPRUN/stalled" pass_env="$TMPRUN/pass.env"' \
     'record="$TMPRUN" runner_log="$TMPRUN/runner.log"; bounded_append() { cat >> "$1"; }; die() { echo "die: $*" >&2; exit 2; }'
-  sed -n '/^use_slot() {/,/^}/p' "$1"; sed -n '/^plan_example() {/,/^done$/p' "$1"
+  sed -n '/^use_slot() {/,/^}/p; /^job_running() /p' "$1"; sed -n '/^plan_example() {/,/^done$/p' "$1"
 }
 swpl() { sed -n '/^refused_targets() {/,/^plan_container() {/p' "$1" | sed '$d'; }
 SW="$TMP/stall"; mkdir -p "$SW"
@@ -2449,7 +2449,7 @@ pjrun() { # script, scenario (order, stall, budget, cred), slots
   { cat <<EOF
 set -uo pipefail
 TMPRUN="$d" W="$d"; RUN=/run SEED=/seed net_int=n volume=v saved=s runner_image=i pname=p load_creds=:
-common=() proxy_env=() base=0000000000000000000000000000000000000000 base_args=() proxy_plan=p runner=r slots=$3
+common=() proxy_env=() base=0000000000000000000000000000000000000000 base_args=() proxy_plan=p runner=r slots=$3 scenario=$2
 EOF
     cat <<'EOF'
 issue_session() { echo "session $runner" >> "$W/sessions"; }
@@ -2465,6 +2465,11 @@ in_runner() { # output file, docker arguments; the last is the example
   echo "$runner $ex" >> "$W/names"
   touch "$W/live/$t" "$W/running.$runner"; rm -f "$W/killed.$runner"
   ls "$W/live" | wc -l | tr -d ' ' >> "$W/conc"
+  # Let the first plan write its output before the other two finish. Bound the
+  # waits so a broken scheduler fails the check instead of hanging.
+  if [ "$scenario" = order ] && [ "$slots" = 3 ] && { [ "$t" = a1 ] || [ "$t" = err1 ]; }; then
+    for ((i = 0; i < 300; i++)); do [ -e "$W/first-ready" ] && break; sleep 0.05; done
+  fi
   case "$t" in
     stall)
       for i in 1 2 3 4; do printf 'NOTICE    Nov 23 22:33:12.%03d [1]: Proxying refused on filtered url "es.eu-west-1.amazonaws.com:443"\n' "$i" >> "$W/proxy.$proxy_plan.log"; done
@@ -2478,6 +2483,14 @@ in_runner() { # output file, docker arguments; the last is the example
     err*) sleep 0.4; printf 'example: %s\nplan: code-error\nbase: deferred\nplan summary: forged\n' "$ex" >> "$outf" ;;
     *) sleep "$(awk -v t="${t#a}" 'BEGIN { print t / 10 }')"; printf 'example: %s\nplan: planned | Plan: %s to add, 0 to change, 0 to destroy.\n' "$ex" "${t#a}" >> "$outf" ;;
   esac
+  # Keep the first slot busy until a free slot has taken and finished example four.
+  if [ "$scenario" = order ] && [ "$t" = a9 ]; then
+    touch "$W/first-ready"
+    if [ "$slots" = 3 ]; then
+      for ((i = 0; i < 300; i++)); do [ -s "$W/block.4" ] && break; sleep 0.05; done
+    fi
+    [ ! -s "$W/block.4" ] || touch "$W/four-before-one"
+  fi
   rm -f "$W/live/$t" "$W/running.$runner"
 }
 EOF
@@ -2497,9 +2510,7 @@ EOF
     echo 'echo "planned $planned exc $exc deferred ${deferred[*]:-}"; for i in $(seq 1 $#); do echo "== $i"; cat "$TMPRUN/block.$i" 2> /dev/null || echo none; done'
   } > "$d/run.sh"
   : > "$d/conc"; : > "$d/names"
-  local t0=$SECONDS
   bash "$d/run.sh" > "$d/out" 2> "$d/err"
-  echo $((SECONDS - t0)) > "$d/secs"
 }
 pjout() { cat "$PJ/$1/out"; }
 pjrun "$RP" order 1; pjrun "$RP" order 3
@@ -2509,7 +2520,8 @@ check "parallel plans: a slow first example keeps its place, though the next one
   "$(sed -n '2,4p' "$PJ/order-3/out" | tr '\n' ' ' | grep -qx '== 1 example: ex/a9 plan: planned | Plan: 9 to add, 0 to change, 0 to destroy. ' && echo 0 || echo 1)"
 check "parallel plans: no more plan containers run at once than the job cap, and the cap is used" \
   "$([ "$(sort -n "$PJ/order-3/conc" | tail -n 1)" = 3 ] && [ "$(sort -n "$PJ/order-1/conc" | tail -n 1)" = 1 ] && echo 0 || echo 1)"
-check "parallel plans: three slots end sooner than one" "$([ "$(cat "$PJ/order-3/secs")" -lt "$(cat "$PJ/order-1/secs")" ] && echo 0 || echo 1)"
+check "parallel plans: only three slots finish the fourth example while the first still runs" \
+  "$([ -e "$PJ/order-3/four-before-one" ] && [ ! -e "$PJ/order-1/four-before-one" ] && echo 0 || echo 1)"
 check "parallel plans: containers that run at once have their own names" \
   "$([ "$(cut -d' ' -f1 "$PJ/order-3/names" | sort -u | tr '\n' ' ')" = 'r r-2 r-3 ' ] && echo 0 || echo 1)"
 check "parallel plans: each container's session is issued for its own slot" \
@@ -2558,6 +2570,7 @@ pjmut() { # name, perl program, scenario, slots, check (a shell test on $PJ/<sce
   check "mutation $1 is caught" "$(D="$PJ/$3-$4"; eval "$5" && echo 1 || echo 0)"
 }
 pjmut parallel-shared-output 's/"\$TMPRUN\/example\.out\.\$n"/"\$TMPRUN\/example.out"/g' order 3 '[ "$(cat "$D/out")" = "$(pjout order-1)" ]'
+pjmut parallel-serial 's/^plan_jobs\(\) \{/plan_jobs() { local slots=1/m' order 3 '[ -e "$D/four-before-one" ]'
 pjmut parallel-no-cap 's/while \[ "\$k" -le "\$slots" \] && /while /' order 3 '[ "$(sort -n "$D/conc" | tail -n 1)" -le 3 ]'
 pjmut parallel-shared-runner 's/  runner="\$runner-\$1" /  /' order 3 '[ "$(cut -d" " -f1 "$D/names" | sort -u | wc -l | tr -d " ")" = 3 ]'
 pjmut parallel-shared-stall-flag 's/ stalled="\$TMPRUN\/stalled\.\$1"//' stall 3 '[ "$(cat "$D/out")" = "$(pjout stall-1)" ]'
