@@ -742,7 +742,7 @@ t_left() { # script, INT, TERM or none (the socket directory cannot be made)
     bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; rc=$?; [ "$rc" = 1 ] && [ ! -e "$TMP/nested" ] && grep -q '^sandbox unproven: provider profile: no directory' "$TMP/p.out" || return 2
   else # signals as a terminal gives them: to the whole group, not ignored as in a background job
     perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1 & p=$!
-    while [ ! -e "$TMP/nested" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
+    while [ ! -s "$TMP/nested" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
     [ -s "$TMP/nested" ] || return 2 # it never got there: the case proves nothing
     cat "$TMP/nested" >> "$TMP/socks"
     kill "-$2" -- "-$p"; wait "$p" 2> /dev/null; rc=$?; [ "$rc" != 0 ] && ! grep -q '^sandbox proven' "$TMP/p.out" || return 2
