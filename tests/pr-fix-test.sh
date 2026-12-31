@@ -649,7 +649,7 @@ t_e2e() {
   pages "repos/o/r/commits/$new/check-runs" '[{"total_count": 2, "check_runs": [{"id": 3, "name": "ci", "status": "completed", "conclusion": "failure"}]},
     {"total_count": 2, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'
   pages "repos/o/r/commits/$new/statuses" '[[{"id": 11, "context": "lint", "state": "pending"}], [{"id": 12, "context": "lint", "state": "success"}]]'
-  fr checks "$RUN" > "$TMP/checks.out" && grep -q '^checks: passing' "$TMP/checks.out" && grep -qx 'finished: clean, checks passing; checked: the last round review and the checks; not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable' "$TMP/checks.out" ||
+  fr checks "$RUN" > "$TMP/checks.out" && grep -q '^checks: passing' "$TMP/checks.out" && grep -qx 'finished: clean, checks passing; checked: the last round review and the checks, and no final review ran; not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable' "$TMP/checks.out" ||
     { cat "$TMP/checks.out"; return 1; }
   rm "$FX/api/repos/o/r/commits/$new/statuses.json"
   fr checks "$RUN" | grep -q '^checks: not finished, a checks read failed' || return 1
