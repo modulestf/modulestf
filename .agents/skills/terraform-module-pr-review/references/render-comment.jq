@@ -1008,7 +1008,9 @@ def loc_at($f): loc_span($f) as $s
      else $s end) as $l
   # a link can hold what the name alone does not: then the span stands without it
   | if $l | leak_prone then $s | printed else $l end;
-def loc($p): loc_at(.file | repo_path($p));
+# A finding's location that is withheld carries the finding's id, so it can be found.
+def named($ids): if . == tx("name-withheld") then "\(.) (\($ids))" else . end;
+def loc($p): .id as $id | loc_at(.file | repo_path($p)) | named($id);
 def trigger_at($p): {category, location: loc_at(.file | repo_path($p))};
 
 # The rationale states the fact and the rule that fired, in words and by number. Rule 4 names its first unknown in
@@ -1146,8 +1148,12 @@ def stale_live: # a "Generated content made stale:" whose rest does not start " 
   | any(range(1; $s | length); $s[.:] | join($m) | test("^ none(\\.|,|\\z)") | not);
 
 def loc_list($p): # the first eight locations, then the count of the rest
-  # two findings at one place name it once
-  (map(loc($p)) | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end)) as $l
+  # two findings at one place name it once: places are told apart before they are printed,
+  # since two withheld ones print alike
+  (reduce .[] as $f ([];
+     (pos(.[0].file == $f.file and .[0].line == $f.line)) as $i
+     | if $i == null then . + [[$f]] else .[$i] += [$f] end)
+   | map((map(.id) | join(", ")) as $ids | .[0] | loc_at(.file | repo_path($p)) | named($ids))) as $l
   | ($l[:8] | join(", ")) + (if ($l | length) > 8 then tx("todo-more"; {count: (($l | length) - 8)}) else "" end);
 
 # $gaps: the section 5 entries less the thread resolution one, which has its own item.
@@ -1605,7 +1611,7 @@ def compact_body($in; $l; $v; $c; $b; $p; $cov):
           | tx("evidence-reported"; {location: safe_loc($p), findings: (.judged_by | and_join), count: (.outstanding | length)})),
          ($b.claims | length | select(. > 0) | if . == 1 then tx("evidence-claims-one") else tx("evidence-claims-many"; {count: .}) end)]
         | if . == [] then [] else ["- " + join(" ")] end)
-     + [$o[] | select(routed) | tx("evidence-predates"; {rule_id, location: safe_loc($p), summary: (.summary | prose)})]
+     + [$o[] | select(routed) | tx("evidence-predates"; {rule_id, location: (.id as $id | safe_loc($p) | named($id)), summary: (.summary | prose)})]
      + [(depth_lines($run)[], profile_lines($run)[], state_lines($h; $in.checks; $in.event; earlier_of($in))[], conversation_lines($h.conversation; $run.counts)[]) | "- " + .]) as $notes
   | {body: ([($in.assessment | prose), $verdict] + (if is_closed($h) then [tx("clamp-closed")] else [] end) + reopen_line($h) + $action + (if $bullets == [] then [] else [$bullets | join("\n")] end)
             + (if $notes == [] then [] else ["<details><summary>\(tx("evidence-summary"))</summary>\n\n" + ($notes | join("\n")) + "\n</details>"] end)

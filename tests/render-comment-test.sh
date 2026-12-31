@@ -1600,6 +1600,14 @@ t_name_finding() {
   render "$(f structure.grouping LOW scripts/tmp/package.py 3 "S." "F." | list nf)"
   named_out && grep -qF 'structure.grouping' "$O/comment.md"
 }
+t_name_places() { # two withheld places stay two, each named by its finding
+  render "$({ f structure.grouping HIGH a/tmp/x.tf 3 "S." "F."; f structure.grouping HIGH b/tmp/x.tf 3 "S." "F."; } | list npl)"
+  named_out && todo | grep -xF -- '- [ ] `structure.grouping` (2): apply the Fix at name withheld (F-001), name withheld (F-002).' > /dev/null
+}
+t_name_place() { # one withheld place is named once, with both findings
+  render "$({ f structure.grouping HIGH a/tmp/x.tf 3 "S." "F."; f structure.grouping HIGH a/tmp/x.tf 3 "T." "G."; } | list npo)"
+  named_out && todo | grep -xF -- '- [ ] `structure.grouping` (2): apply the Fix at name withheld (F-001, F-002).' > /dev/null
+}
 t_name_link() { # a root directory tmp/: the link would hold /tmp/, the name alone does not
   render "$NONE" "" "$(checks nl pass)" "$(brun nl "[$(nht tmp/x.py)]" '[]')" "" --links
   [ "$ST" = 0 ] && grep -qF -- '- Behaviour change at `tmp/x.py:1` (non-hcl-dependency)' "$O/comment.md"
@@ -1625,6 +1633,8 @@ ordinary_case "names: a gated change the leak scan would match is withheld, and 
 ordinary_case "names: an open change the leak scan would match is withheld in section 5" t_name_open
 ordinary_case "names: a finding at a file the leak scan would match renders" t_name_finding
 ordinary_case "names: a link that alone would match leaves the plain name" t_name_link
+ordinary_case "names: two withheld places are two, each with its finding id" t_name_places
+ordinary_case "names: one withheld place is named once, with both finding ids" t_name_place
 ordinary_case "names: a skipped file the leak scan would match is withheld" t_name_skipped
 ordinary_case "names: an unverified and an unplanned directory are withheld" t_name_gaps
 ordinary_case "names: a thread path and a workflow name are withheld" t_name_host
@@ -2408,7 +2418,7 @@ fi
 t_predloc() {
   rc "$(printf '%s\n' "$(f structure.argument-order LOW 'my mod/x.tf' 4 'T.' 'M.' "$PRE")" | list predloc)" \
     "$(R556 predloc '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"
-  [ "$(tier)" = COMPACT ] && grep -qxF -- '- Predates this change: `structure.argument-order` at name withheld - T.' "$O/comment.md"
+  [ "$(tier)" = COMPACT ] && grep -qxF -- '- Predates this change: `structure.argument-order` at name withheld (F-001) - T.' "$O/comment.md"
 }
 ordinary_case "tiers: a predates location outside the charset is withheld" t_predloc
 # The examples jq of SKILL.md, Step 10, on verify-pass.sh output of the shape verify-pass.md gives:
@@ -2448,7 +2458,8 @@ mutate "gate advice after a runner-mode pass" 's/or \(\$run\.plan_mode != "lapto
 mutate "the one form of an action clause dropped" 's/\(if \.count == 1 then "-one" else "-many" end\)/"-many"/' t_g0
 mutate "a passing trigger with differences accepted" 's/\(\$pass and \(\(\.outstanding \/\/ \[\]\) != \[\] or has\("evidence_digest"\)\)\) \| not\)/true)/' t_passdiff
 mutate "explains without a digest accepted" 's/and \(has\("explains"\) == has\("evidence_digest"\)\)//' t_nodig
-mutate "the predates location not allowlisted" 's/tx\("evidence-predates"; \{rule_id, location: safe_loc\(\$p\)/tx("evidence-predates"; {rule_id, location: loc(\$p)/' t_predloc
+mutate "the predates location not allowlisted" 's/location: \(\.id as \$id \| safe_loc\(\$p\) \| named\(\$id\)\)/location: loc(\$p)/' t_predloc
+mutate "a predates location with no finding id" 's/safe_loc\(\$p\) \| named\(\$id\)/safe_loc(\$p)/' t_predloc
 mutate "the finding cap dropped" 's/and \(\$counted \| length\) <= 3/and true/' t_four
 mutate "the group condition dropped" 's/and all\(\$counted \| groups\[\]; \(\.items \| length\) < 3\)/and true/' t_g3
 mutate "routing ignores predates_change" 's/and \.predates_change == true;/and false;/' t_routed
@@ -4780,6 +4791,10 @@ mutate "an evidence name the leak scan would match printed" 's/map\(if allowed t
 mutate "a gap directory the leak scan would match printed" 's/\{dir: \(\.dir \| printed\), reason:/{dir, reason:/' t_name_gaps
 mutate "an unplanned directory the leak scan would match printed" 's/\{dir: \(\.dir \| printed\)\}\)/{dir})/' t_name_gaps
 mutate "a workflow name the leak scan would match printed" 's/else "`\\\(\.workflow\)`" \| printed end;/else "`\\(.workflow)`" end;/' t_name_host
+mutate "places told apart by their line alone" 's/pos\(\.\[0\]\.file == \$f\.file and /pos(/' t_name_places
+mutate "a withheld location with no finding id" 's/then "\\\(\.\) \(\\\(\$ids\)\)" else/then . else/' t_name_places
+mutate "one finding named for a shared place" 's/\(map\(\.id\) \| join\(", "\)\) as \$ids/.[0].id as \$ids/' t_name_place
+mutate "one place listed for each of its findings" 's/pos\(\.\[0\]\.file == \$f\.file and \.\[0\]\.line == \$f\.line\)/pos(false)/' t_name_place
 mutate "the credential shapes not read for names" 's/--argjson res "\$res" /--argjson res "[]" /' t_name_shape
 
 echo

@@ -444,7 +444,7 @@ A finding location renders as a code span of the path and line, such as `main.tf
 
 ## Leak Scan
 
-A name from the pull request that this scan would match, as it prints, is shown as `name withheld`: a location, a file, a directory, an example, a thread path, a workflow or a witness. So a file name never ends a review with no comment. Text the reviewer or the owner wrote is scanned as it is and still blocks.
+A name from the pull request that this scan would match, as it prints, is shown as `name withheld`: a location, a file, a directory, an example, a thread path, a workflow or a witness. So a file name never ends a review with no comment. A finding's location that is withheld carries the finding's id, `name withheld (F-001)`, so it can be found, and `{locations}` of What to Do tells places apart by file and line, never by how they print. Text the reviewer or the owner wrote is scanned as it is and still blocks.
 
 Run this over the body **before it is shown**, not merely before it is posted. Once a path is on the screen it is one copy and paste from being public. A match blocks both: the body is not shown and not sent.
 
