@@ -3700,6 +3700,10 @@ acc_mutate() { # name, perl substitution on incremental.jq, case function that h
   HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$REF/host-pass.sh"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
+t_acc_vi_def() { # the run file's own rule 4 reading refuses this one too, so host_verdict is held by itself
+  jq -L "$(dirname "$HPA")" -e -n --argjson reg "$REGISTRY" 'include "incremental";
+    [{rule_id: "review.verification-incomplete", severity: "MEDIUM"}] | host_verdict("changes suggested"; $reg) == "not approved"' > /dev/null; }
+t_acc_vi_def; check "accept: host_verdict alone reads review.verification-incomplete as not approved" $?
 acc_mutate "accept without the known MEDIUM rung" 's/\n    elif \$m then "block"//' t_acc_forged
 acc_mutate "accept counting a review.* MEDIUM as a known blocker" 's/ and \(\.rule_id \| startswith\("review\."\) \| not\)\) as \$m/) as \$m/' t_acc_pm
 t_acc_unreg() { t_unreg_alone > /dev/null 2>&1 && acc; }
@@ -3709,7 +3713,7 @@ t_acc_d() { t_acc_disputed > /dev/null 2>&1 && acc; }
 t_acc_cr() { t_acc_crit_ref > /dev/null 2>&1 && acc; }
 acc_mutate "accept reading the disputed note" 's/map\(select\(\.rule_id != "review\.tool-disputed"\)\) as \$f/. as \$f/' t_acc_d
 acc_mutate "accept holding over a model's block" 's/then \(if \$model == "block" then "block" else "hold for the next major" end\)/then "hold for the next major"/' t_acc_cr
-acc_mutate "accept without review.verification-incomplete" 's/, "review\.verification-incomplete"\)\)/))/' t_acc_vi
+acc_mutate "accept without review.verification-incomplete" 's/, "review\.verification-incomplete"\)\)/))/' t_acc_vi_def
 
 # --- Our earlier review (verdict.md, Our Earlier Block; comment-format.md, section 6): the posting
 # login's own CHANGES_REQUESTED, the record of it the run read back and the reviewer's judgment of
