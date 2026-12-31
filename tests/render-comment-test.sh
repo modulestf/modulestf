@@ -3620,7 +3620,7 @@ fi
 t_id_state() { render "$NONE" "" "" "$(RID r5 '.behaviour.triggers[0].state = "covered"')"; [ "$ST" != 0 ]; }
 t_id_beside() { render "$NONE" "" "" "$(RID r6 '.behaviour.triggers[0].unexercised = true')"; [ "$ST" != 0 ]; }
 mutate "an unmarked identical trigger cleared" 's/and \(\.identical \| type == "array"\)/and true/' t_id_mark
-mutate "any category read as identical" 's/and \(\(\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - same_categories == \[\]\)\n[^\n]*\n[^\n]*\n(             and \$nocompat)/and true\n$1/' t_id_cat
+mutate "any category read as identical" 's/and \(\(\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - same_categories == \[\]\)\n[^\n]*\n[^\n]*/and true/' t_id_cat
 mutate "a new resource not read as identical" 's/\n                  # A managed resource the change adds, gated on new variables alone, never merged\.\n                  or \(\.category == "resource-added-or-removed" and \(\(\.also_categories \/\/ \[\]\) == \[\]\)\)\)/)/' t_id_res
 mutate "a merged new resource read as identical" 's/or \(\.category == "resource-added-or-removed" and \(\(\.also_categories \/\/ \[\]\) == \[\]\)\)/or (.category == "resource-added-or-removed")/' t_id_resalso
 mutate "identical triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or demo_ok) | not)), .claims/' t_id
@@ -3630,6 +3630,114 @@ mutate "the identical and outside-Terraform rationale dropped" 's/\n    elif \$r
 mutate "the identical rationale dropped" 's/\n    elif \$r == 7 and \(any\(\$f\[\]; \.severity == "LOW"\) \| not\) and \$in\.identical > 0 then tx\("rationale-7-identical"\)//' t_id
 mutate "an identical mark on a trigger that passed accepted" 's/and \. == unique\) and \.state == "unverifiable"/and . == unique)/' t_id_state
 mutate "an identical mark beside unexercised accepted" 's/ or has\("evidence_digest"\) or has\("unexercised"\) \| not\)/ or has("evidence_digest") | not)/' t_id_beside
+
+# A LOW provider floor raise beside identical or unexercised changes. Check the
+# mark itself too: a second gap or a blocker can hide a wrongly cleared trigger.
+EQUAL_FLOOR='The plans were equal with the same provider version on both sides, so they would miss a default changed by the newer provider.'
+UNEX_FLOOR='Even equal plans with the same provider version on both sides would miss a default changed by the newer provider.'
+pair_run() {
+  RID "pair-$oc" ".floors = $FLR | .behaviour.triggers += [($FT | .id = \"T-003\")] | $1"
+}
+t_pair() {
+  render "$FLF" "" "" "$(pair_run .)"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(rule)" = 7 ] &&
+    rg -Fqx "$IDL" "$O/comment.md" && rg -Fq '`compat.provider-floor-raised`' "$O/comment.md" &&
+    [ "$(rg -Fc 'same provider version' "$O/comment.md")" = 1 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_unex() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers[:2] |= map(del(.identical) | .unexercised = true)')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$UNDEMO" "$O/comment.md" && rg -Fqx "$UNEX_FLOOR" "$O/comment.md" &&
+    ! rg -Fq "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_prefix() {
+  render "$FLF" "$(host pair '.prefix = "modules/x"')" "" "$(pair_run '.prefix = "modules/x" | .floors.dirs[0].dir = .prefix
+    | .floors.dirs += [(.floors.dirs[0] | .dir = "." | .read = false)]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_wrapper() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers += [(.behaviour.triggers[0] | del(.identical) | .id = "T-004" | .file = "wrappers/main.tf" | .line = 9)]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fqx "$IDL" "$O/comment.md" && rg -Fq '`wrappers/main.tf:9` (unclassified-change): not verified.' "$O/comment.md"
+}
+pair_gap() { # run update [, findings update]
+  jq "${2:-.}" "$FLF" > "$TMP/pair-f.json"
+  render "$TMP/pair-f.json" "" "" "$(pair_run "$1")"
+  [ "$ST" = 0 ] && [[ "$(rule)" = 4 || "$(rule)" = 6 ]] &&
+    rg -Fq '`variables.tf:40` (unclassified-change): not verified.' "$O/comment.md" &&
+    ! rg -Fq 'same provider version' "$O/comment.md"
+}
+t_pair_rule() { pair_gap . '.[0].rule_id = "compat.default-changed"'; }
+t_pair_sev() { pair_gap . '.[0].severity = "MEDIUM"'; }
+t_pair_extra() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "compat.default-changed" | .file = "main.tf")]'; }
+t_pair_file() { pair_gap . '.[0].file = "other.tf"'; }
+t_pair_a() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "review.check-not-run" | .source = "host" | .subject = "compat.provider-floor-raised@.")]'; }
+t_pair_b() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "review.check-not-run" | .source = "host" | .subject = "coverage.argument-unexposed@.")]'; }
+t_pair_scope() { pair_gap ".depth = $(dep focused '.examples_out_of_scope = []')"; }
+t_pair_unread() { pair_gap '.floors.dirs[0].read = false'; }
+t_pair_orphan() { pair_gap '.floors.dirs += [(.floors.dirs[0] | .provider = "hashicorp/random")]'; }
+t_pair_move() { pair_gap '.behaviour.triggers[2].floor_move = "other"'; }
+t_pair_major() { pair_gap '.floors.dirs[0].floor = "7.0.0"'; }
+t_pair_merged() { pair_gap '.behaviour.triggers += [(.behaviour.triggers[0] | del(.identical) | .id = "T-004" | .also_categories = ["provider-version-floor-change"])]'; }
+# Another provider may move too, but both must have been read. A move in
+# another directory has no bearing on the root.
+pair_second='.floors.dirs += [(.floors.dirs[0] | .provider = "hashicorp/random")]
+  | .behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .constraint = "hashicorp/random" | .file = "providers.tf")]'
+t_pair_two() {
+  render "$FLF" "" "" "$(pair_run "$pair_second")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_second() { pair_gap "$pair_second | .floors.dirs[1].read = false"; }
+t_pair_other_dir() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .file = "modules/a/versions.tf" | .floor_move = "other")]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_none() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers |= .[2:]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && ! rg -Fq 'same provider version' "$O/comment.md"
+}
+ordinary_case "two read raises count" t_pair_two
+ordinary_case "one unread provider of two keeps the gap" t_pair_second
+ordinary_case "a changed bound in a different directory leaves the root marks alone" t_pair_other_dir
+ordinary_case "a floor raise alone gives no plan warning" t_pair_none
+ordinary_case "equal plans beside a read minor raise keep the LOW, one warning and the rule 7 ceiling" t_pair
+ordinary_case "unexercised alone beside a read minor raise makes no claim of a comparison" t_pair_unex
+ordinary_case "the exception checks only the directory under the module prefix" t_pair_prefix
+ordinary_case "a wrapper argument takes no mark from the added variable" t_pair_wrapper
+ordinary_case "another compatibility rule keeps the gap" t_pair_rule
+ordinary_case "a floor above LOW keeps the gap" t_pair_sev
+ordinary_case "a second compatibility finding keeps the gap" t_pair_extra
+ordinary_case "the finding must name a changed floor file" t_pair_file
+ordinary_case "Check A missing keeps the gap" t_pair_a
+ordinary_case "Check B missing keeps the gap" t_pair_b
+ordinary_case "Check B out of scope keeps the gap" t_pair_scope
+ordinary_case "a finding cannot replace an unread schema for equal plans" t_pair_unread
+ordinary_case "a read floor without a matching trigger keeps the gap" t_pair_orphan
+ordinary_case "a changed upper bound keeps the gap" t_pair_move
+ordinary_case "a resolved major raise keeps the gap" t_pair_major
+ordinary_case "a merged version change keeps the gap" t_pair_merged
+ordinary_case "a new minimum keeps the gap" pair_gap '.floors.dirs[0] |= (.old_floor = null | .old_floor_none = "no_lower_bound")'
+ordinary_case "a removed provider keeps the gap" pair_gap '.behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .constraint = "hashicorp/random" | .floor_move = "other")]'
+ordinary_case "a finding without a floor trigger keeps the gap" pair_gap '.behaviour.triggers |= .[:2]'
+ordinary_case "an unread floor also keeps unexercised changes open" pair_gap '.floors.dirs[0].read = false | .behaviour.triggers[:2] |= map(del(.identical) | .unexercised = true)'
+mutate "equal plans never count beside a raise" 's/elif beside_raise\([^\n]+/elif false/' t_pair
+mutate "any compatibility rule beside equal plans" 's/ and \$compat\[0\]\.rule_id == "compat.provider-floor-raised"//' t_pair_rule
+mutate "any severity beside equal plans" 's/ and \$compat\[0\]\.severity == "LOW"//' t_pair_sev
+mutate "a second compatibility finding ignored" 's/\(\$compat \| length\) == 1/true/' t_pair_extra
+mutate "a finding on another file taken" 's/any\(\$moves\[\]; .file == \$compat\[0\].file\)/true/' t_pair_file
+mutate "equal plans without Check A" 's/and check_a_ran\(\$findings; \$run\) and check_ran/and check_ran/' t_pair_a
+mutate "equal plans without Check B" 's/ and check_ran\(\$findings; \$run; "B"; "coverage."\)//' t_pair_b
+mutate "an out of scope check counted" 's/; \. == \$check\) \| not/; false) | not/' t_pair_scope
+mutate "the finding replaces a schema read for equal plans" 's/\.read and \(\.provider \| IN\(\$moves/(.provider | IN(\$moves/' t_pair_unread
+mutate "a floor without a matching move taken" 's/ and \(\.provider \| IN\(\$moves\[\]\.constraint\)\)//' t_pair_orphan
+mutate "the prefix ignored for a raise beside equal plans" 's/\$dir \| repo_path\(\$h.prefix\)/\$dir/' t_pair_prefix
+mutate "an unjudged version change beside equal plans" 's/and all\(\$moves\[\]; \.floor == true\)/and true/' t_pair_move
+mutate "a major change beside equal plans" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_pair_major
+mutate "a merged version change ignored beside equal plans" 's/and any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "provider-version-floor-change"\)\)\] as \$moves/and .category == "provider-version-floor-change")] as \$moves/' t_pair_merged
+mutate "the warning for equal plans dropped" 's/then \[tx\("behaviour-equal-floor"\)\]/then []/' t_pair
+mutate "an unexercised change said to have equal plans" 's/\.beside_raise and same_ok/.beside_raise/' t_pair_unex
+mutate "only one provider allowed" 's/and all\(\$moves\[\]; .floor == true\)/and (\$moves | length) == 1/' t_pair_two
+mutate "one matching floor suffices" 's/and all\(\$run.floors.dirs/and any(\$run.floors.dirs/' t_pair_orphan
+mutate "checking version moves of every directory" 's/\(\.file \| file_dir\) == \$dir\n          and any/true and any/' t_pair_other_dir
+mutate "a warning from the floor trigger itself" 's/if \. == \{\} or \$compat/if \$compat/' t_pair_none
 
 # --- Added resources (verdict.md, Added resources): a covered resource-added-or-removed trigger
 # shows the new resource plans, not that existing callers keep what they had: approve with nits at
@@ -4917,6 +5025,12 @@ mutate_hp "accept reading a run file outside its grammar" 's/\n    jq -e -L "\$H
 mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
 mutate_hp "accept not reading the prefix" 's/prefix: \(\.prefix \/\/ ""\)/prefix: ""/' t_ag_prefix
 mutate_hp "accept not reading the depth's merge base" 's/\.depth\.binding\.merge_base\? \/\/ //' t_ag_base
+
+t_ag_pair() {
+  ag yes "$FLF" "" "$(pair_run .)" && ag no "$FLF" "" "$(pair_run '.floors.dirs[0].read = false')"
+}
+ordinary_case "accept agrees on equal plans with a read and an unread provider floor raise" t_ag_pair
+mutate_hp "accept ignores the exception" 's/elif beside_raise\([^\n]+/elif false/' t_ag_pair
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi

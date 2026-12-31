@@ -545,10 +545,11 @@ def allowed: test("^[A-Za-z0-9._/-]+$");
 def repo_path($p): if $p == "" then . elif . == "." then $p else $p + "/" + . end;
 
 # Provider floor changes, continued: Check A ran, and the marking (behaviour evidence above).
-def check_a_ran($findings; $run): ($run.triage | not)
-  and (any(($run.depth.checks_out_of_scope // [])[]; . == "A") | not)
+def check_ran($findings; $run; $check; $prefix): ($run.triage | not)
+  and (any(($run.depth.checks_out_of_scope // [])[]; . == $check) | not)
   # a reviewer-written check-not-run has no subject and names its check only in prose, so any one counts
-  and (any($findings[]; .rule_id == "review.check-not-run" and ((.subject // null) == null or (.subject | startswith("compat.")))) | not);
+  and (any($findings[]; .rule_id == "review.check-not-run" and ((.subject // null) == null or (.subject | startswith($prefix)))) | not);
+def check_a_ran($findings; $run): check_ran($findings; $run; "A"; "compat.");
 def file_dir: split("/") | .[:-1] | join("/") | if . == "" then "." else . end;
 # The published versions the floors resolve to go up inside one major version. The constraints alone do
 # not say it: ">= 5.90" to ">= 5.96" is 5.90.0 to 6.0.0 when no 5.96 was published.
@@ -588,38 +589,49 @@ def mark_example_floors($findings; $run; $h):
   end;
 def example_floor_count: if . == null then 0 else [.triggers[] | select(example_floor_ok)] | length end;
 
-# Undemonstrated coverage (verdict.md, Undemonstrated features), as covered skips are: a total
-# function of the engine's output, with no finding read but compat.*. behaviour-pass.sh marked the
-# trigger unexercised: an argument or dynamic block the change adds to a managed resource that no
-# planned example can create. It leaves the gaps for rule 7 at best when the whole selection was
-# planned, it is no triage run, its categories are on the list, and no compat.* finding, at any
-# severity, sits in its directory.
-# A trigger behaviour-pass.sh marked identical (verdict.md, Identical plans) reads the same way,
-# under the same conditions, on its own categories, and on resource-added-or-removed alone.
+# The one exception to the directory guard (verdict.md, Undemonstrated features).
+# mark_floors already checked the binding, the provider, floor_move and the published
+# versions for each judged trigger. Require the converse too: every entry was read and
+# has a judged trigger, even when a finding would have sufficed for mark_floors alone.
+def beside_raise($compat; $findings; $run; $h; $dir; $triggers):
+  ($compat | length) == 1 and $compat[0].rule_id == "compat.provider-floor-raised" and $compat[0].severity == "LOW"
+  and check_a_ran($findings; $run) and check_ran($findings; $run; "B"; "coverage.")
+  and ([$triggers[] | select((.file | file_dir) == $dir
+          and any(.category, (.also_categories // [])[]; . == "provider-version-floor-change"))] as $moves
+       | any($moves[]; .file == $compat[0].file)
+         and all($moves[]; .floor == true)
+         and all($run.floors.dirs[] | select(.dir == ($dir | repo_path($h.prefix)));
+                 .read and (.provider | IN($moves[].constraint))));
+
+# Both marks require the whole selection and the same compatibility check. Only
+# identical can also cover an added resource, and only on its own.
 def demo_categories: ["dynamic-block-change", "unclassified-change"];
 def same_categories: ["dynamic-block-change", "unclassified-change"];
-def mark_undemonstrated($findings; $run):
+def mark_undemonstrated($findings; $run; $h):
   if . == null or .status != "ran" then . else
     (($run.triage | not) and $run.plan_ran and $run.coverage.class == "complete"
      and (($run.depth.examples_out_of_scope // []) == [])) as $whole
+    | .triggers as $triggers
     | .triggers |= map(. as $t
-        | (any($findings[]; (.rule_id | startswith("compat.")) and (.file | file_dir) == ($t.file | file_dir)) | not) as $nocompat
+        | [$findings[] | select((.rule_id | startswith("compat.")) and (.file | file_dir) == ($t.file | file_dir))] as $compat
         | if $whole and .state == "unverifiable" and .unexercised == true
-             and ([.category, (.also_categories // [])[]] - demo_categories == []) and $nocompat
-          then . + {demo: true}
+             and ([.category, (.also_categories // [])[]] - demo_categories == [])
+          then {demo: true}
           elif $whole and .state == "unverifiable" and (.identical | type == "array")
              and (([.category, (.also_categories // [])[]] - same_categories == [])
                   # A managed resource the change adds, gated on new variables alone, never merged.
                   or (.category == "resource-added-or-removed" and ((.also_categories // []) == [])))
-             and $nocompat
-          then . + {same: true} else . end)
+          then {same: true} else {} end
+        | if . == {} or $compat == [] then $t + .
+          elif beside_raise($compat; $findings; $run; $h; ($t.file | file_dir); $triggers)
+          then $t + . + {beside_raise: true} else $t end)
   end;
 # Every reading that clears or refutes a trigger, in the render's order, on the module-relative
 # findings. The render calls it with the host file and the checks; host-pass.sh accept, through
 # run_no_unknown, with what the run file says of them, so the two never read a trigger by two rules.
 def judge($findings; $run; $h; $checks):
   behaviour_of($run) | with_reported($findings) | mark_tests($run.tests) | mark_ci($checks)
-  | mark_floors($findings; $run; $h) | mark_example_floors($findings; $run; $h) | mark_undemonstrated($findings; $run);
+  | mark_floors($findings; $run; $h) | mark_example_floors($findings; $run; $h) | mark_undemonstrated($findings; $run; $h);
 def demo_count: if . == null then 0 else [.triggers[] | select(demo_ok)] | length end;
 def same_count: if . == null then 0 else [.triggers[] | select(same_ok)] | length end;
 # A covered trigger that adds or removes a resource (verdict.md, Added resources): the plan shows the
@@ -851,6 +863,8 @@ def texts: {
   "undemonstrated-trigger": "- Not demonstrated: {location} ({category}): no planned example creates this resource, so no plan shows the change.",
   "added-trigger": "- Added or removed: {location} ({category}): an example plans it; existing callers that reach it get the change on their next apply.",
   "behaviour-identical": "Added inputs the existing examples plan the same as before, on their default only: {count}.",
+  "behaviour-equal-floor": "The plans were equal with the same provider version on both sides, so they would miss a default changed by the newer provider.",
+  "behaviour-unexercised-floor": "Even equal plans with the same provider version on both sides would miss a default changed by the newer provider.",
   "identical-trigger": "- Same plan: {location} ({category}): {examples}, as at the merge base, planned the same with the base and the head module, from empty state; the new path is not shown.",
   "behaviour-evidence": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
   "thread-match": "- {location}: this review has a finding at the same path and line.",
@@ -1329,6 +1343,9 @@ def evidence_lines($b):
     + ([$b.triggers[] | select(.floor == true)] | length | if . > 0 then [tx("behaviour-floor-judged"; {count: .})] else [] end)
     + ([$b.triggers[] | select(demo_ok)] | length | if . > 0 then [tx("behaviour-undemonstrated"; {count: .})] else [] end)
     + ([$b.triggers[] | select(same_ok)] | length | if . > 0 then [tx("behaviour-identical"; {count: .})] else [] end)
+    + (if any($b.triggers[]; .beside_raise and same_ok) then [tx("behaviour-equal-floor")]
+       elif any($b.triggers[]; .beside_raise) then [tx("behaviour-unexercised-floor")]
+       else [] end)
   end;
 
 # The test pass's line under the evidence line, when it marked a trigger tested or refuted.
