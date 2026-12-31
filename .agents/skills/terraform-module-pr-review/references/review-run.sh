@@ -1564,10 +1564,10 @@ cmd_handover() {
     if [[ "$es" =~ ^[0-9a-f]{12}$ ]] && jq -e '.record == "ok"' "$RUN/earlier.json" > /dev/null 2>&1 &&
         { printf 'UNTRUSTED-%s BEGIN\n' "$es"; jq '.findings' "$RUN/earlier.json" && printf 'UNTRUSTED-%s END\n' "$es"; } > "$out/earlier-task.txt"; then
       printf 'Earlier review: %s\n' "$out/earlier-task.txt"
-      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s, the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to %s and the earlier review judgments as JSON to %s, and nothing else. A confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a doubt that a check not run would settle.\n' \
+      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s, the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to %s and the earlier review judgments as JSON to %s, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run.\n' \
         "$RUN/review/findings.json" "$RUN/review/summary.txt" "$RUN/review/facts-comparison.txt" "$RUN/review/notes.json" "$RUN/review/earlier.json"
     else
-      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to %s, and nothing else. A confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a doubt that a check not run would settle.\n' \
+      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to %s, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run.\n' \
         "$RUN/review/findings.json" "$RUN/review/summary.txt" "$RUN/review/facts-comparison.txt" "$RUN/review/notes.json"
     fi
     [ ! -f "$out/reviewer-references.md" ] || printf 'References: %s\n' "$out/reviewer-references.md"

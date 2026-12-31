@@ -134,8 +134,12 @@ index_check() {
     printf 'offered text\treferences/findings-schema.md\tno check of an offered text against the code\n'
   # A note never stands in for a finding.
   awk '/^## / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
-    grep -F 'A confirmed defect is always a finding, never a note: under its rule, or under `review.check-not-run`, MEDIUM, naming the fact, when no registered rule rates it; a provider page a rule needs that was not read, or could not be, is a `review.check-not-run` finding too, by [Rule 4](../SKILL.md#rule-4-a-check-that-cannot-run-is-a-finding), while a page that was read and states nothing on the point may leave a note.' > /dev/null ||
+    grep -F 'A confirmed defect in scope is always a finding, never a note: under its rule, or under `review.check-not-run`, MEDIUM, naming the fact, when no registered rule rates it; a provider page a rule needs that was not read, or could not be, is a `review.check-not-run` finding too, by [Rule 4](../SKILL.md#rule-4-a-check-that-cannot-run-is-a-finding), while a page that was read and states nothing on the point may leave a note.' > /dev/null ||
     printf 'defect in a note\treferences/findings-schema.md\ta confirmed defect may be left in the notes\n'
+  # Only a defect the rules already leave out for its age may be noted.
+  awk '/^## / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
+    grep -F 'A note may hold a confirmed defect only when the rules already leave it out because it was there before the change. A defect the change introduces, copies, makes reachable or worsens, and one a check files although it was there before, stays a finding.' > /dev/null ||
+    printf 'old defect in a note\treferences/findings-schema.md\ta defect the rules file may be left in the notes\n'
   heads "$d" > "$TMP/ix-heads"
   IDS=1 heads "$d" > "$TMP/ix-named"
   (cd "$d" && find . -type f | sed 's|^\./||') > "$TMP/ix-files"
@@ -505,7 +509,8 @@ while IFS='~' read -r name inv target script; do
   esac
   cut -f1 "$TMP/mut-out" | grep -F -x -q "$inv" || fail "self-check" "$target" "$name is not reported as $inv"
 done <<'EOF'
-a confirmed defect left to a note~defect in a note~references/findings-schema.md~s/defect is always a finding, never a note/defect may be a note/
+a confirmed defect left to a note~defect in a note~references/findings-schema.md~s/is always a finding, never a note/may be a note/
+a filed old defect left to a note~old defect in a note~references/findings-schema.md~s/, and one a check files although it was there before, stays a finding/, stays a finding/
 an unread page left to a note~defect in a note~references/findings-schema.md~s/that was not read, or could not be, is/that was not read may be/
 an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
 a row deleted~missing row~references/run/check-c.md~/^| `structure.grouping` /d

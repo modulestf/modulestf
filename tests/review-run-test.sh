@@ -625,7 +625,7 @@ check "handover: Workspace first, Depth line before the block, record inside it"
      awk '/^Depth: /{d=NR} /^UNTRUSTED-[0-9a-f]{12} BEGIN$/{b=NR} /^RECORD-[0-9a-f]{12}$/{r=NR} END{exit !(d < b && b < r)}' "$T"; echo $?)"
 check "handover: the merge base line names the bound merge base, the output line the review directory" \
   "$(grep -qx "Merge base: $(jq -r .binding.merge_base "$RUN/depth.json")" "$T" &&
-     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt, the facts comparison note to $RUN/review/facts-comparison.txt and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to $RUN/review/notes.json, and nothing else. A confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a doubt that a check not run would settle." "$T" &&
+     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt, the facts comparison note to $RUN/review/facts-comparison.txt and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to $RUN/review/notes.json, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run." "$T" &&
      [ -d "$RUN/review" ]; echo $?)"
 check "handover: the base tree line names the merge base worktree after the merge base line" \
   "$(grep -qx "Base tree: $RUN/base" "$T" && awk '/^Merge base: /{m=NR} /^Base tree: /{t=NR} END{exit !(m && m + 1 == t)}' "$T"; echo $?)"
@@ -715,9 +715,9 @@ sn_mut() { # name, Perl substitution, case taking the script path
 sn_mut "a render that says nothing of the notes" 's/^  seen_notes$/  :/m' seen_render
 sn_mut "eleven notes counted" 's/type == "array" and length <= 10\)/type == "array")/' seen_notes_case
 sn_mut "two documents of notes counted" 's/if length == 1 and \(\.\[0\] \| type == "array"/if length >= 1 and (.[0] | type == "array"/' seen_notes_case
-sn_mut "a linked notes file read" 's/ && \[ ! -L "\$f" \]//' seen_notes_case
+sn_mut "a linked notes file read" 's/\[ -f "\$f" \] && \[ ! -L "\$f" \] && \[ -r "\$f" \]/[ -f "\$f" ] && [ -r "\$f" ]/' seen_notes_case
 sn_mut "an unreadable notes file opened" 's/ && \[ -r "\$f" \]//' seen_notes_case
-sn_mut "a notes file over the size cap read" 's/-le 1048576/-le 99999999/' seen_notes_case
+sn_mut "a notes file over the size cap read" 's/-le 1048576 \] \|\| \{ echo "seen/-le 99999999 ] || { echo "seen/' seen_notes_case
 sn_mut "an empty list of notes reported" 's/\[ "\$n" = 0 \] \|\| echo "seen/echo "seen/' seen_notes_case
 printf '{"id": "no-such-profile", "dir": ""}\n' > "$RUN/state/module-profile-args.json"
 PROFILE_STUB=1 run_rr handover "$RUN" > "$TMP/rp.out" 2>&1
