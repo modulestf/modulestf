@@ -130,7 +130,23 @@ t_pr() { acc "$NOF" "" "" "" --pr 8; no "$OTHER"; }
 t_base() { acc "$NOF" "" "" "" --base "$MB"; no "$OTHER"; }
 t_head() { acc "$NOF" "" "" "" --head "$BASE"; no "the host record is not valid for this head"; }
 t_hostkey() { acc "$NOF" "$(host key '.extra = 1')"; no "the host record is not valid for this head"; }
-t_link() { ln -sf "$H" "$TMP/host-link.json"; acc "$NOF" "$TMP/host-link.json"; no "the host record or the findings are not a regular file within the size cap"; }
+NOTFILE="the host record, the findings, the run file, the checks file or the assessment is not a regular file within the size cap"
+t_link() { ln -sf "$H" "$TMP/host-link.json"; acc "$NOF" "$TMP/host-link.json"; no "$NOTFILE"; }
+pipe() { # accept refuses the named pipe $P handed as one input, and does not wait on it: a reader is let go after some seconds
+  local pid; ( while sleep 3; do : > "$P"; done ) 2> /dev/null & pid=$!
+  acc "$@"; kill "$pid" 2> /dev/null && wait "$pid" 2> /dev/null; no "$NOTFILE"
+}
+t_pipe() { # each input; the prior's files are read by check_prior, which has its own reason
+  local s=0 c="$CHK"; P="$TMP/pipe"; rm -f "$P"; mkfifo "$P" || return 1
+  pipe "$P" && pipe "$NOF" "$P" && pipe "$NOF" "" "$P" && pipe "$NOF" "" "" "" --assessment "$P" || s=1
+  mkdir -p "$TMP/checks-pipe"; rm -f "$TMP/checks-pipe/checks.json"; mkfifo "$TMP/checks-pipe/checks.json"
+  P="$TMP/checks-pipe/checks.json"; pipe "$NOF" "" "" "" --checks "$TMP/checks-pipe" || s=1
+  return "$s"
+}
+t_big() { # over the cap, valid JSON before it
+  { cat "$NOF"; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$TMP/big.json"; acc "$TMP/big.json"; no "$NOTFILE" || return 1
+  { cat "$RUN"; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$TMP/big-run.json"; acc "$NOF" "" "$TMP/big-run.json"; no "$NOTFILE"
+}
 t_prior() { local p="$TMP/prior-extra"; rm -rf "$p"; cp -R "$FULL" "$p"; echo x > "$p/extra"; acc "$NOF" "" "" "$p"; no "the prior directory did not pass its check"; }
 t_repo; check "binding: a host record of another repository is refused" $?
 t_pr; check "binding: one of another pull request is refused" $?
@@ -138,6 +154,8 @@ t_base; check "binding: one of another base is refused" $?
 t_head; check "binding: one of another head is refused" $?
 t_hostkey; check "binding: one outside its grammar is refused" $?
 t_link; check "binding: a linked host record is refused" $?
+t_pipe; check "input: a named pipe is refused before it is read, each of the five files" $?
+t_big; check "input: a file over the size cap is refused" $?
 t_prior; check "prior: one that fails its check is refused" $?
 t_twice() { # each JSON input written twice; a prior's meta file read as two modes would drop the carried findings
   local f d m="the host record, the findings, the run file or the checks file is not one JSON value"
@@ -202,6 +220,11 @@ t_norow() { inc "$NOROW"; yes incremental; }
 t_kind() { # a carried set holds only file rules
   local x; for x in "$NEVER" "$NOROW"; do acc "$NOF" "" "" "$(prior kind . "[$(six "$x")]" '["main.tf"]')"; no "a carried finding is not of a file rule" || return 1; done
 }
+t_modroot() {
+  acc "$NOF" "" "" "$(prior mr1 '.scope = ["."]' "[$(six "$CARRIED")]" '["."]')"; no "$UNFIT" || return 1
+  acc "$NOF" "" "" "$(prior mr2 . "[$(six "$CARRIED" | jq -c '.file = "."')]" '["main.tf"]')"; no "$UNFIT" || return 1
+  acc "$NOF" "$(host mr '.prefix = "modules/x"')" "" "$(prior mr3 '.scope = ["modules/x"]' "[$(six "$CARRIED" | jq -c '.file = "modules/x/outside.tf"')]" '["."]')"; no "$UNFIT"
+}
 t_mb() { acc "$NOF" "" "" "$(prior mb '.previous_merge_base = $b' "[$(six "$CARRIED")]" '["main.tf"]')"; no "$UNFIT"; }
 t_pfx() { # the prior is repository-relative, the findings module-relative
   local h p; h="$(host pfx '.prefix = "modules/x"')"
@@ -224,6 +247,7 @@ t_norow; check "scope: a rule the table does not name is never, and taken" $?
 t_kind; check "carried: a prior that carries a never rule or a rule with no row is refused" $?
 t_mb; check "carried: a prior of another merge base is refused" $?
 t_pfx; check "carried: under a module root prefix the paths meet" $?
+t_modroot; check "carried: the module root itself as a carried file or in the scope is refused, with a prefix and without" $?
 t_pfxout; check "carried: a carried file outside the module root is refused" $?
 t_schema; check "carried: findings outside the merged schema are refused" $?
 t_fullscope; check "scope: a full prior sets none and adds nothing" $?
@@ -282,6 +306,9 @@ mutate "the repository not compared" $HS 's/\.repo == \$repo and \.number/.numbe
 mutate "the pull request not compared" $HS 's/ and \.number == \$pr and/ and/' t_pr
 mutate "the base not compared" $HS 's/ and \.base_sha == \$base\x27/\x27/' t_base
 mutate "the host record not checked" $HS 's/ \|\|\n    reject "the host record is not valid for this head"/ || true/' t_hostkey
+mutate "an input read before its type is known" $HS 's/(  for k in "\$host" "\$findings" "\$run" "\$checks\/checks\.json" "\$assessment"; do\n[^\n]*\n  done\n)(  for k in [^\n]*\n)/$2$1/' t_pipe
+mutate "the type of the assessment not checked" $HS 's/ "\$assessment"; do\n/; do\n/' t_pipe
+mutate "an input over the cap taken" $HS 's/ && \[ "\$\(wc -c < "\$k"\)" -le "\$CAP" \] \|\| reject "the host record, the/ || reject "the host record, the/' t_big
 mutate "a linked input taken" $HS 's/\[ -f "\$k" \] && \[ ! -L "\$k" \]/[ -f "\$k" ]/' t_link
 mutate "the prior not checked" $HS 's/ \|\| reject "the prior directory did not pass its check"/ || true/' t_prior
 mutate "the prior check run in the same shell" $HS 's/\( check_prior "\$prior" "\$head" \)/check_prior "\$prior" "\$head"/' t_scope
@@ -292,6 +319,7 @@ mutate "a prior file of two values taken" $HS 's/\n    one_json "\$dir\/\$f" [^\
 mutate "an input of two values taken" $HS 's/do one_json "\$k" \|\| reject [^\n]*; done/do :; done/' t_twice
 mutate "the carried rule kind not checked" $HS 's/ \|\|\n      reject "a carried finding is not of a file rule"/ || true/' t_kind
 mutate "the scope not checked" $HS 's/ \|\| reject "a finding outside the scope of an incremental review"/ || true/' t_scope
+mutate "the module root taken as a file" $HS 's/\. == null or \. == "\."\) then error\("prefix"\)/. == null) then error("prefix")/' t_modroot
 mutate "the merge base not compared" $HS 's/if \$h\[0\]\.merge_base != \$m\[0\]\.previous_merge_base then/if false then/' t_mb
 mutate "the findings schema not checked" $HS 's/ \|\|\n      reject "the findings do not fit the merged findings schema"/ || true/' t_schema
 mutate "an empty carry column taken" $HS 's/ && \[ "\$carry" != "\{\}" \] \|\| reject "no carry column"//' t_nocarry

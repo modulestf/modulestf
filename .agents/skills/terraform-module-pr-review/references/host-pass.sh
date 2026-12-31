@@ -1059,8 +1059,9 @@ cmd_accept() { # the review to post, rendered from the host's inputs; a full pri
   local rules="$HERE/../../terraform-module-reviewer/references/rule-facts.md" w stage mode carry msg
   ACC_W="" ACC_STAGE="" # read by the trap, which runs when this function's own variables are gone
   # The host record is the one of the request; the render holds it to the head alone.
-  for k in "$host" "$findings"; do
-    [ -f "$k" ] && [ ! -L "$k" ] && [ "$(wc -c < "$k")" -le "$CAP" ] || reject "the host record or the findings are not a regular file within the size cap"
+  # Every input's type and size before its first read: a named pipe would hold the read for ever.
+  for k in "$host" "$findings" "$run" "$checks/checks.json" "$assessment"; do
+    [ -f "$k" ] && [ ! -L "$k" ] && [ "$(wc -c < "$k")" -le "$CAP" ] || reject "the host record, the findings, the run file, the checks file or the assessment is not a regular file within the size cap"
   done
   for k in "$host" "$findings" "$run" "$checks/checks.json"; do one_json "$k" || reject "the host record, the findings, the run file or the checks file is not one JSON value"; done
   IJ -e -s --arg head "$head" 'include "host-records"; length == 1 and (.[0] | valid_host($head))' "$host" > /dev/null 2>&1 ||
@@ -1083,7 +1084,7 @@ cmd_accept() { # the review to post, rendered from the host's inputs; a full pri
       include "incremental";
       $h[0].prefix as $p | if $h[0].merge_base != $m[0].previous_merge_base then error("merge base") else . end
       | ($c[0] | map(.file |= rel($p))) as $carried | [$m[0].scope[] | rel($p)] as $scope
-      | if any($carried[].file, $scope[]; . == null) then error("prefix") else . end
+      | if any($carried[].file, $scope[]; . == null or . == ".") then error("prefix") else . end
       | with_carried($carried; $carry; $scope)' "$findings" > "$w/merged.json" 2> /dev/null || reject "the prior does not fit the host record"
     jq -e '.outside | not' "$w/merged.json" > /dev/null || reject "a finding outside the scope of an incremental review"
     jq '.findings' "$w/merged.json" > "$w/findings.json" || die "cannot write the findings"
