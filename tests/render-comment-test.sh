@@ -3032,20 +3032,22 @@ mutate "the jobless lead dropped" 's/elif \$rule == 7 and any\(\$items\[\]; \.jo
 # trigger leaves rule 4 when a compat.provider-floor-raised finding names its file, or when Check A
 # ran and the run file's floors, bound to the head and the merge base, read both floors in its
 # directory; otherwise it stays an unknown.
-FT='{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}'
+FT='{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws", floor_move: "raised"}'
 RFL() { runf "fl-$1" '.behaviour.triggers = ['"$FT"'] | '"${2:-.}"; }
 FLR='{head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: ".", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true}]}'
+# Resolved and not read: only a finding clears beside it.
+FLQ="$(jq -nc "$FLR | .dirs[0].read = false")"
 FLF="$(f compat.provider-floor-raised LOW versions.tf 7 "The AWS provider floor moves from 6.42 to 6.44." "no code change: state the new floor in the description." | list flf)"
 FLX="$(f compat.provider-floor-raised LOW modules/a/versions.tf 7 "The AWS provider floor moves from 6.42 to 6.44." "no code change: state the new floor in the description." | list flx)"
 JUDGED='Provider floor changes judged by Check A, which no behaviour level verifies: 1.'
 t_fl_finding() {
-  render "$FLF" "" "" "$(RFL f)"
+  render "$FLF" "" "" "$(RFL f ".floors = $FLQ")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$JUDGED" "$O/comment.md" \
     && grep -qxF 'Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 1 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified.' "$O/comment.md" \
     && ! grep -qF '### Checks that could not run' "$O/comment.md"
 }
 t_fl_finding; check "floor: a compat.provider-floor-raised finding naming the file clears the trigger, approve with nits" $?
-t_fl_other() { render "$FLX" "" "" "$(RFL o)"; [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF "$JUDGED" "$O/comment.md"; }
+t_fl_other() { render "$FLX" "" "" "$(RFL o ".floors = $FLQ")"; [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF "$JUDGED" "$O/comment.md"; }
 t_fl_other; check "floor: a finding at another file leaves the trigger an unknown at rule 4" $?
 t_fl_read() { render "$NONE" "" "" "$(RFL r ".floors = $FLR")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] && grep -qxF "$JUDGED" "$O/comment.md"; }
 t_fl_read; check "floor: Check A ran and both floors read clears the trigger" $?
@@ -3080,12 +3082,106 @@ refused "a floors directory that climbs" "$NONE" "" "" "$(RFL b5 ".floors = $FLR
 refused "a floors read that is not a boolean" "$NONE" "" "" "$(RFL b6 ".floors = $FLR | .floors.dirs[0].read = \"yes\"")"
 refused "a floors directory and provider listed twice" "$NONE" "" "" "$(RFL b7 ".floors = $FLR | .floors.dirs += .floors.dirs")"
 mutate "the finding that names the file ignored" 's/any\(\$findings\[\]; \.rule_id == "compat\.provider-floor-raised" and \.file == \$t\.file\)/false/' t_fl_finding
-mutate "the floors read ignored" 's/\$e != \[\] and all\(\$e\[\]; \.read\)/false/' t_fl_read
-mutate "an unread floor accepted" 's/\$e != \[\] and all\(\$e\[\]; \.read\)/\$e != []/' t_fl_unread_one
+mutate "the floors read ignored" 's/check_a_ran\(\$findings; \$run\) and all\(\$e\[\]; \.read\)/false/' t_fl_read
+mutate "an unread floor accepted" 's/ and all\(\$e\[\]; \.read\)//' t_fl_unread_one
 mutate "floors of another head accepted" 's/\$fl\.head_sha == \$h\.head_sha\n       and/true and/' t_fl_head
 mutate "another category cleared" 's/\n             and \(\(\(\.also_categories \/\/ \[\]\) - \["provider-version-floor-change"\]\) == \[\]\)//' t_fl_also
-mutate "Check A not run ignored" 's/check_a_ran\(\$findings; \$run\) and \$fl != null/\$fl != null/' t_fl_cnr
+mutate "Check A not run ignored" 's/check_a_ran\(\$findings; \$run\) and all/all/' t_fl_cnr
 mutate "judged triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or demo_ok or same_ok) | not)), .claims/' t_fl_read
+
+# Check A's reading of a provider floor speaks of that provider alone: it clears no trigger on
+# required_version, on another provider or with no constraint, and a finding, which names a file and
+# no provider, clears only the one provider trigger of its file.
+FTT='{id: "T-002", file: "versions.tf", line: 2, category: "provider-version-floor-change", state: "unverifiable", constraint: "terraform"}'
+FTR='{id: "T-002", file: "versions.tf", line: 11, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/random", floor_move: "raised"}'
+fl_gap() { [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] && grep -qxF -- "- Behaviour change at \`versions.tf:$1\` (provider-version-floor-change): not verified." "$O/comment.md"; }
+fl_no_gap() { ! grep -qF -- "- Behaviour change at \`versions.tf:$1\`" "$O/comment.md"; }
+t_fl_core() { # beside a provider floor that was read, only the provider's trigger is judged
+  render "$NONE" "" "" "$(RFL core ".behaviour.triggers += [$FTT] | .floors = $FLR")"; fl_gap 2 && fl_no_gap 7 && grep -qxF "$JUDGED" "$O/comment.md"
+}
+t_fl_core_places() { # a submodule and an example alike, with the trigger's own directory read
+  local d
+  for d in modules/a examples/one; do
+    render "$NONE" "" "" "$(RFL "cp$oc" ".behaviour.triggers = [$FTT | .file = \"$d/versions.tf\"] | .floors = $FLR | .floors.dirs[0].dir = \"$d\"")"
+    [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF "$d/versions.tf:2\` (provider-version-floor-change): not verified." "$O/comment.md" || return 1
+  done
+}
+t_fl_core_finding() { render "$FLF" "" "" "$(RFL coref ".floors = $FLQ | .behaviour.triggers += [$FTT]")"; fl_gap 2 && fl_no_gap 7; }
+t_fl_noconstraint() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0] |= del(.constraint, .floor_move)"; }
+t_fl_noconstraint_finding() { render "$FLF" "" "" "$(RFL ncf ".floors = $FLQ | .behaviour.triggers[0] |= del(.constraint, .floor_move)")"; fl_gap 7; }
+t_fl_otherprov() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].constraint = \"hashicorp/random\""; }
+t_fl_unnamed() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].constraint = \"provider\""; }
+t_fl_unnamed_finding() { render "$FLF" "" "" "$(RFL unf ".floors = $FLQ | .behaviour.triggers[0].constraint = \"provider\"")"; fl_gap 7; }
+t_fl_two_finding() { render "$FLF" "" "" "$(RFL two ".floors = $FLQ | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: false}] | .behaviour.triggers += [$FTR]")"; fl_gap 7 && fl_gap 11; }
+t_fl_two_floors() { # with both providers read, both are judged
+  render "$NONE" "" "" "$(RFL two2 ".behaviour.triggers += [$FTR] | .floors = $FLR | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: true}]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && grep -qxF "${JUDGED/%1./2.}" "$O/comment.md"
+}
+t_fl_core; check "floor: a provider floor that was read clears no required_version trigger beside it" $?
+t_fl_core_places; check "floor: nor one in a submodule or an example" $?
+t_fl_core_finding; check "floor: a provider floor finding clears the provider's trigger and not the required_version one of its file" $?
+t_fl_noconstraint; check "floor: a trigger with no constraint is not cleared by floors" $?
+t_fl_noconstraint_finding; check "floor: a trigger with no constraint is not cleared by a finding" $?
+t_fl_otherprov; check "floor: the floors of another provider do not clear a trigger" $?
+t_fl_unnamed; check "floor: a provider the step could not name is not cleared by floors" $?
+t_fl_unnamed_finding; check "floor: nor by a finding, since no resolved floor is known to be its own" $?
+t_fl_two_finding; check "floor: a finding clears neither of two provider triggers of its file" $?
+t_fl_two_floors; check "floor: two providers, each read, are both judged" $?
+t_fl_bad_cat() { render "$NONE" "" "" "$(RFL bc1 '.behaviour.triggers[0] |= (.category = "literal-argument-change" | del(.floor_move))')"; [ "$ST" = 2 ]; }
+t_fl_bad_val() { render "$NONE" "" "" "$(RFL bc2 '.behaviour.triggers[0].constraint = "aws"')"; [ "$ST" = 2 ]; }
+t_fl_bad_cat; check "refused: a constraint on a trigger of another category" $?
+t_fl_bad_val; check "refused: a constraint outside its grammar" $?
+mutate "a required_version trigger judged by a provider's floor" 's/ and \.floor_move == "raised"//; s/\.provider == \$t\.constraint and //' t_fl_core
+mutate "a required_version trigger judged by a provider floor finding" 's/ and \.floor_move == "raised"//; s/\.provider == \$t\.constraint and //' t_fl_core_finding
+mutate "a trigger with no constraint judged" 's/ and \.floor_move == "raised"//; s/\.provider == \$t\.constraint and //' t_fl_noconstraint_finding
+mutate "the floors of another provider accepted" 's/\.provider == \$t\.constraint and //' t_fl_otherprov
+mutate "a finding clearing two provider triggers" 's/\n                       and \(\[\$pf\[\] \| select\(\. == \$t\.file\)\] \| length\) == 1\)/)/' t_fl_two_finding
+mutate "a required_version trigger counted beside the provider's" 's/ and \.constraint != "terraform"\) \| \.file\] as \$pf/) | .file] as \$pf/' t_fl_core_finding
+# A trigger is a whole required_providers entry: only a floor raised inside its major version, and
+# nothing else, is what Check A's reading speaks of.
+t_fl_move() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].floor_move = \"other\""; }
+t_fl_move_finding() { render "$FLF" "" "" "$(RFL mvf ".floors = $FLQ | .behaviour.triggers[0].floor_move = \"other\"")"; fl_gap 7; }
+t_fl_nomove() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0] |= del(.floor_move)"; }
+t_fl_bump() { # an ordinary bump: the root, a submodule and their wrappers, with a finding for the first two
+  { f compat.provider-floor-raised LOW versions.tf 7 "The AWS floor moves from 6.42 to 6.44." "no code change: state the new floor."
+    f compat.provider-floor-raised LOW modules/a/versions.tf 7 "The AWS floor moves from 6.42 to 6.44." "no code change: state the new floor."; } | list bump > /dev/null
+  render "$TMP/bump.json" "" "" "$(RFL bump ".behaviour.triggers[0] as \$t
+    | .behaviour.triggers = ([\"\", \"modules/a/\", \"wrappers/\", \"wrappers/a/\"] | to_entries | map(.key as \$k | .value as \$d | \$t | .id = \"T-00\\(\$k + 1)\" | .file = \$d + .file))
+    | .floors = $FLR | .floors.dirs = [(\".\", \"modules/a\", \"wrappers\", \"wrappers/a\") as \$d | .floors.dirs[0] | .dir = \$d]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "${JUDGED/%1./4.}" "$O/comment.md"
+}
+t_fl_move; check "floor: an entry that changes in another way is not cleared by floors" $?
+t_fl_move_finding; check "floor: nor by a finding" $?
+t_fl_nomove; check "floor: a trigger that does not say how it moves is not cleared" $?
+t_fl_bump; check "floor: an ordinary bump of the root, a submodule and their wrappers stays approve with nits" $?
+# The published versions decide too: a constraint raised inside its major version can resolve to the next.
+FLM="$(jq -nc "$FLR | .dirs[0] |= (.old_floor = \"5.90.0\" | .floor = \"6.0.0\")")"
+t_fl_major() { t_fl_unread ".floors = $FLM"; }
+t_fl_major_finding() { render "$FLF" "" "" "$(RFL mjf ".floors = $FLM")"; fl_gap 7; }
+t_fl_down() { t_fl_unread ".floors = $FLR | .floors.dirs[0].floor = \"6.41.9\"" && t_fl_unread ".floors = $FLR | .floors.dirs[0].floor = \"6.42.0\""; }
+t_fl_tens() { render "$NONE" "" "" "$(RFL tens ".floors = $FLR | .floors.dirs[0].old_floor = \"6.9.0\"")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ]; }
+t_fl_finding_alone() { render "$FLF" "" "" "$(RFL fa)"; fl_gap 7; }
+t_fl_finding_stale() { render "$FLF" "" "" "$(RFL fs ".floors = $FLQ | .floors.base_sha = \"$HEAD\"")"; fl_gap 7; }
+t_fl_major; check "floor: resolved floors that cross a major version are not cleared by floors" $?
+t_fl_major_finding; check "floor: nor by a finding" $?
+t_fl_down; check "floor: a resolved floor that falls or stays is not cleared" $?
+t_fl_tens; check "floor: resolved floors compare as numbers" $?
+t_fl_finding_alone; check "floor: a finding with no resolved floors clears nothing" $?
+t_fl_finding_stale; check "floor: nor one beside floors of another merge base" $?
+mutate "resolved floors across a major version cleared" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_fl_major
+mutate "a finding clearing resolved floors across a major version" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_fl_major_finding
+mutate "a resolved floor that falls cleared" 's/ and \.\[0\] < \.\[1\]\)/)/' t_fl_down
+mutate "resolved floors compared as text" 's/map\(split\("\."\) \| map\(tonumber\)\)/map(split("."))/' t_fl_tens
+mutate "a finding clearing with no resolved floors" 's/\| any\(\$e\[\]; \.provider == \$t\.constraint and floor_in_major\)\n                 and/|/; s/and \$bound and \(\[\$fl\.dirs\[\]/and ([(\$fl.dirs \/\/ [])[]/' t_fl_finding_alone
+t_fl_bad_move() { render "$NONE" "" "" "$(RFL bm1 '.behaviour.triggers[0].floor_move = "lowered"')"; [ "$ST" = 2 ]; }
+t_fl_bad_move_core() { render "$NONE" "" "" "$(RFL bm2 ".behaviour.triggers = [$FTT | .floor_move = \"raised\"]")"; [ "$ST" = 2 ]; }
+t_fl_bad_move; check "refused: a floor_move outside its set" $?
+t_fl_bad_move_core; check "refused: a floor_move on required_version" $?
+mutate "an entry that changes in another way cleared" 's/ and \.floor_move == "raised"//' t_fl_move
+mutate "a floor_move outside its set accepted" 's/\(\.floor_move \| IN\("raised", "other"\)\) and //' t_fl_bad_move
+mutate "a floor_move on required_version accepted" 's/ and has\("constraint"\) and \.constraint != "terraform"\)\)/))/' t_fl_bad_move_core
+mutate "a constraint of another category accepted" 's/\(\.category == "provider-version-floor-change" and \(\.constraint \| type == "string"/((.constraint | type == "string"/' t_fl_bad_cat
+mutate "a constraint outside its grammar accepted" 's/\n              and \(IN\("terraform", "provider"\) or test\([^\n]*/)))/' t_fl_bad_val
 
 # --- Undemonstrated features (verdict.md, Undemonstrated features): a trigger behaviour-pass.sh
 # marked unexercised is undemonstrated coverage, as a covered skip is: approve with nits at best,
@@ -3302,7 +3398,8 @@ acc7() { # run file, verdict -> ACC, the accept line for no finding and that ver
 }
 REJ='findings rejected: the verdict does not follow from the findings'
 acc7_caps() { acc7 "$1" approve; [ "$ACC" = "$REJ" ] || return 1; acc7 "$1" "approve with nits"; [ "$ACC" = "findings accepted: full" ]; }
-ACS='.coverage.covered_skips = [{dir: "examples/x", gate: "G1", path: "main.tf", witnesses: []}]'
+ACS='.coverage += {covered_skips: [{dir: "examples/x", gate: "G1", path: "main.tf", witnesses: [{attribute: "x", example: "examples/y", address: "aws_x.this"}]}],
+  skip_head_sha: "'"$HEAD"'", skip_base_sha: "'"$BASE"'"}'
 t_acc7_added() { acc7_caps "$(RAD acc)"; }
 t_acc7_added; check "accept --run: a forged approve over a covered added resource is refused, approve with nits taken" $?
 t_acc7_ux() { acc7_caps "$(RUX acc)"; }
@@ -3365,7 +3462,7 @@ t_cov_exc_reason() { unch x "$(F556C)" "$(R556X xr '.coverage.covered_skips[0].g
 t_cov_exc_reason; check "covered: an exception entry under another exception is ignored" $?
 t_cov_exc_part() { unch x "$(F556C)" "$(R556X xp '.coverage.unplanned += [{dir: "examples/b", reason: "exception: example assumes a role in another account"}]')"; }
 t_cov_exc_part; check "covered: one exception not covered leaves every exception an unknown" $?
-t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
+t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws", floor_move: "raised"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
 t_cov_exc_floor; check "covered: a floor trigger judged by Check A does not stop the covered skip" $?
 refused "a covered gate outside the list" "$(F556C)" "$H556N" "" "$(R556X xbad '.coverage.covered_skips[0].gate = "G4"')" "$TMP/assess-556.txt"
 mutate "exceptions never covered" 's/"role": "exception: example assumes a role in another account", //' t_cov_exc
@@ -3922,21 +4019,21 @@ t_bx_run_shape() {
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$sw")" = "findings rejected: the verdict does not follow from the findings" ] &&
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$vc")" = "findings rejected: the verdict does not follow from the findings" ]; }
 t_bx_run_shape; check "binary: accept --run refuses an approve with nits over a self-witness or a short validate count" $?
-mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
-mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
-mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
-mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
+mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
+mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
+mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
+mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
 mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/  or \(\$b != null and \(\$b\.status != "ran"/  or (false and ($b.status != "ran"/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module
 mutate "the plan pass run dropped from the yes class" 's/  and \(\$run\.triage \| not\) and \$run\.plan_ran\n/  and ($run.triage | not)\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan
 mutate "an unknown host signal read as yes" 's/\n  and \(any\(\$l\.signals\[\]; \. == "unknown"\) \| not\)//' t_bx_signal
 mutate "an unverified claim read as yes" 's/\n  and all\(\$b\.claims\[\]; \.state != "unverifiable"\)//; s/\n       or any\(\$b\.claims\[\]; \.state == "unverifiable"\)//; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_claim
 mutate "a verification gap finding read as yes" 's/\n  and \(any\(\$l\.findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\) \| not\)//; s/\n  or any\(\$findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\)//' t_bx_cnr
 mutate "the witness list read unbound" 's/\$cv\.skip_head_sha == \$h\.head_sha and \$h\.merge_base != null and \$cv\.skip_base_sha == \$h\.merge_base\n    and/true\n    and/' t_bx_unbound
-mutate "an environment skip read as yes without a witness" 's/all\(\$open\[\]; \. as \$x \| \$bound\n      and any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)\)/true/; s/\n  or \(\(\$run\.coverage\.inert \| not\).*?\| not\)\);/;/s' t_bx_env
+mutate "an environment skip read as yes without a witness" 's/all\(\$open\[\]; \. as \$x \| \$bound\n      and any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)\)/true/; s/\n  or \(\(\$run\.coverage\.inert \| not\).*?\n\n/\n  ;\n\n/s' t_bx_env
 mutate "a witness that was not planned taken" 's/\n       and all\(\$cs\[\]\.witnesses\[\]; \.example as \$e \| all\(\$u\[\]; \.dir != \$e\)\)//' t_bx_selfwit
 mutate "a yes outcome over unresolved threads" 's/\n       and \(\(\.binary_yes == true and .*?\| not\)\) \| not\)//s' t_bx_thread
 mutate "a yes outcome over a registered review MEDIUM" 's/\n       and \(\(\.binary_yes == true and .*?\| not\)\) \| not\)//s' t_bx_pathmissing
-mutate_hp "accept without the witness list shape" 's/\(\$run \| skips_run_shape \| not\)/false/' t_bx_run_shape
+mutate_hp "accept without the witness list shape" 's/\(skips_shape\(\$run; \$h\) \| not\)/false/' t_bx_run_shape
 mutate "the yes outcome of rule 4 dropped" 's/if \.binary_yes == true then "approve with nits" else "not approved" end/"not approved"/' t_bx_wit
 mutate "the yes rationale dropped" 's/    elif \$r == 4 and \$in\.binary_yes == true then tx\("rationale-4-yes"\)\n//' t_bx_wit
 mutate_hp "accept without the run file's no class" 's/    if \[ "\$nr" = false \]; then\n.*?\n    fi\n//s' t_bx_run_accept
@@ -3976,8 +4073,8 @@ t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever
          undemonstrated: 0, identical: 0, added: $a, nonhcl_cap: $cap} | ladder | .rule == 4 and .verdict == "approve with nits" ]
     | all' > /dev/null; }
 t_bx_never8; check "binary: the yes outcome is approve with nits at rule 4 with or without a rule 7 cause, never rule 8" $?
-mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/\.complete != true and \(rule7_trigger \| not\)/.complete != true and (rule7_trigger | not) and .category != "resource-added-or-removed"/' t_bx_added_u
-mutate_hp "accept reading a rule 7 trigger as no class" 's/\.complete != true and \(rule7_trigger \| not\)/.complete != true/' t_bx_nonhcl_acc
+mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and .category != "resource-added-or-removed"/' t_bx_added_u
+mutate_hp "accept reading a change outside Terraform as no class" 's/\{runs: 1, jobless: \[\]\}/{runs: 0, jobless: []}/' t_bx_nonhcl_acc
 
 # --- Owner decisions (verdict.md, Owner Decisions; stage-contract.md, Owner decisions): the run
 # file's owner_decisions, what the owner decided in the fix the head carries. A finding a decision
@@ -4282,5 +4379,104 @@ mutate "the wording not named by the leak scan" 's/\n             \+ \[\$dec\[\]
 mutate "wording outside its grammar taken" 's/and \(\.choice == null or \(\.choice \| type == "string" and length <= 200/and (true or (.choice | type == "string" and length <= 200/' t_od_bad_choice
 mutate "an owner decision with an unknown key taken" 's/    and keys == \["address", "choice", "file", "rule_id"\]\n//' t_od_bad_shape
 mutate "the cap of 20 owner decisions dropped" 's/type == "array" and length > 0 and length <= 20 and all\(\.\[\]; type == "object"\n    and keys == \["address"/type == "array" and length > 0 and all(.[]; type == "object"\n    and keys == ["address"/' t_od_cap
+
+# --- accept --run and the render read a trigger by one function, judge (render-comment.jq): on each
+# run file below accept takes the render's own verdict and, where the render does not approve, refuses
+# a saved approval, with nits or without, over the same run file.
+ag() { # want (yes or no), findings, host, run [, checks] -> 0 when accept agrees with the render
+  local v; render "$2" "$3" "${5-}" "$4"; [ "$ST" = 0 ] && [ "$(bx_acc "$O/result.json" "$4")" = "findings accepted: full" ] || return 1
+  case "$1:$(jq -r .verdict "$O/result.json")" in
+    yes:approve | "yes:approve with nits") return 0 ;;
+    "no:not approved" | no:block) ;;
+    *) return 1 ;;
+  esac
+  for v in approve "approve with nits"; do
+    jq --arg v "$v" '.verdict = $v' "$O/result.json" > "$O/saved.json"
+    [ "$(bx_acc "$O/saved.json" "$4")" = "$REJ" ] || return 1
+  done
+}
+AGF=".floors = $FLR"
+t_ag_core() { ag no "$NONE" "" "$(RFL ag1 "$AGF | .behaviour.triggers += [$FTT]")" && ag no "$NONE" "" "$(RFL ag2 "$AGF | .behaviour.triggers = [$FTT]")"; }
+t_ag_nocon() { ag no "$NONE" "" "$(RFL ag3 "$AGF | .behaviour.triggers[0] |= del(.constraint, .floor_move)")"; }
+t_ag_also() { ag no "$NONE" "" "$(RFL ag4 "$AGF | .behaviour.triggers[0].also_categories = [\"default-change\"]")"; }
+t_ag_move() { ag no "$NONE" "" "$(RFL ag5 "$AGF | .behaviour.triggers[0].floor_move = \"other\"")"; }
+t_ag_floors() { # another provider, a floor not read, another head, and another merge base than the depth's
+  ag no "$NONE" "" "$(RFL ag6 "$AGF | .behaviour.triggers[0].constraint = \"hashicorp/random\"")" && ag no "$NONE" "" "$(RFL ag7 "$AGF | .floors.dirs[0].read = false")" &&
+    ag no "$NONE" "" "$(RFL ag8 "$AGF | .floors.head_sha = \"$BASE\"")"
+}
+t_ag_base() { ag no "$NONE" "" "$(RFL ag9 "$AGF | .floors.base_sha = \"$HEAD\" | .depth = $(dep deep)")"; }
+t_ag_yes() { ag yes "$NONE" "" "$(RFL ag10 "$AGF")" && ag yes "$FLF" "" "$(RFL ag11 ".floors = $FLQ")" && ag yes "$NONE" "" "$(RFL ag12 "$AGF | .depth = $(dep deep)")"; }
+# Under a module root prefix, which the run file names: the floors and the findings are read from there.
+t_ag_prefix() {
+  local h; h="$(host agp '.prefix = "modules/x"')"
+  ag yes "$NONE" "$h" "$(RFL ag13 "$AGF | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\"")" && ag yes "$FLF" "$h" "$(RFL ag14 ".floors = $FLQ | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\"")" &&
+    ag no "$NONE" "$h" "$(RFL ag15 "$AGF | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\" | .behaviour.triggers += [$FTT]")"
+}
+t_ag_prefix_bad() { render "$NONE" "$(host agq '.prefix = "modules/x"')" "" "$(RFL ag16 '.prefix = "modules/y"')"; [ "$ST" = 2 ] && empty_out; }
+t_ag_major() { ag no "$NONE" "" "$(RFL ag26 "$AGF | .floors.dirs[0] |= (.old_floor = \"5.90.0\" | .floor = \"6.0.0\")")" && ag no "$FLF" "" "$(RFL ag27)"; }
+# A run file the render refuses: its own marks, a computed state or an unknown key.
+t_ag_grammar() {
+  local u r n=0; render "$NONE"; jq '.verdict = "approve"' "$O/result.json" > "$TMP/agg.json"
+  for u in '.behaviour.triggers[0].floor = true' '.behaviour.triggers[0].demo = true' '.behaviour.triggers[0].state = "reported"' '.coverage.by_triggers = true' '.floors.dirs[0].extra = 1' '.extra = 1'; do
+    n=$((n + 1)); r="$(RFL "agg$n" "$AGF | $u")"
+    [ "$(bx_acc "$TMP/agg.json" "$r")" = "findings rejected: the run file does not fit its grammar" ] || return 1
+  done
+}
+t_ag_skips() { # a witness list of another head, or of another merge base than the depth's
+  local r; render "$NONE" "" "$BXCHK" "$(brx ags "[$BXCI]" "$BXWIT")"; r="$TMP/run-bx-ags.json"
+  [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] || return 1
+  jq --arg s "$BASE" '.coverage.skip_head_sha = $s' "$r" > "$TMP/ags-h.json"
+  jq --arg s "$HEAD" --argjson d "$(dep deep)" '.coverage.skip_base_sha = $s | .depth = $d' "$r" > "$TMP/ags-b.json"
+  [ "$(bx_acc "$O/result.json" "$TMP/ags-h.json")" = "$REJ" ] && [ "$(bx_acc "$O/result.json" "$TMP/ags-b.json")" = "$REJ" ]
+}
+t_ag_decided() { # a finding the owner decided leaves the page and stays in findings.json, so accept reads the set the render read
+  local low; low="$(df scope.boundary LOW main.tf "$ADDR" | list agdl)"
+  ag no "$FB" "" "$(RFL agd1 "$AGF | .owner_decisions = $D1")" && has_decided && ag yes "$low" "" "$(RFL agd2 "$AGF | .owner_decisions = $D1")" && has_decided &&
+    ag no "$low" "" "$(RFL agd3 "$AGF | .behaviour.triggers += [$FTT] | .owner_decisions = $D1")"
+}
+t_ag_complete() { ag no "$NONE" "" "$(runf ag17 '.behaviour.triggers = ['"$(T556)"']')"; } # differences no finding explains
+t_ag_reported() { ag yes "$(F556C)" "$H556N" "$(R556K ag18)"; } # differences a finding explains
+t_ag_marks() { # unexercised and identical marks the render does not take
+  ag no "$NONE" "" "$(RUX ag19 '.plan_ran = false')" && ag no "$NONE" "" "$(RID ag20 '.behaviour.triggers |= map(.category = "default-change")')" &&
+    ag no "$(f compat.default-changed LOW main.tf 3 "The change alters a default." "needs decision: (a) keep (b) revert." | list agc)" "" "$(RID ag21)"
+}
+t_ag_merged() { ag no "$NONE" "" "$(runf ag22 '.plan_ran = true | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "unverifiable"}]')"; }
+t_ag_tests() { ag no "$NONE" "" "$(trun ag23 '{dir: "functions", result: "failed 1"}')" "$NHC"; } # the change's own tests fail
+t_ag_nonhcl() { # an example the profile clears for the change, and one it does not
+  ag yes "$NONE" "" "$(nhrun ag24 '["examples/build-package", "examples/container-image"]')" "$NHC" && ag no "$NONE" "" "$(nhrun ag25 '["examples/container-image"]')" "$NHC"
+}
+t_ag_core; check "accept agrees: a saved approval over a required_version trigger is refused" $?
+t_ag_nocon; check "accept agrees: over a floor trigger with no constraint" $?
+t_ag_also; check "accept agrees: over a floor trigger merged with another category" $?
+t_ag_move; check "accept agrees: over a provider entry that changes in another way" $?
+t_ag_floors; check "accept agrees: over another provider, a floor not read and floors of another head" $?
+t_ag_major; check "accept agrees: over resolved floors that cross a major version, and a finding with none" $?
+t_ag_grammar; check "accept: a run file with a mark of the render's own or an unknown key is refused" $?
+t_ag_skips; check "accept: a witness list of another head or merge base is refused" $?
+t_ag_base; check "accept agrees: over floors of another merge base than the depth is bound to" $?
+t_ag_yes; check "accept agrees: a provider floor Check A judged is taken, by floors and by a finding" $?
+t_ag_prefix; check "accept agrees: under a module root prefix" $?
+t_ag_prefix_bad; check "refused: a run file prefix that is not host.json's" $?
+t_ag_decided; check "accept agrees: beside a finding the owner decided, over the finding, a floor that was judged and a required_version trigger" $?
+t_ag_complete; check "accept agrees: over a complete trigger whose differences no finding explains" $?
+t_ag_reported; check "accept agrees: differences a finding explains are taken" $?
+t_ag_marks; check "accept agrees: over unexercised and identical marks the render does not take" $?
+t_ag_merged; check "accept agrees: over a trigger merged with one outside Terraform" $?
+t_ag_tests; check "accept agrees: over tests that fail at the head" $?
+t_ag_nonhcl; check "accept agrees: over an example the module profile does not clear" $?
+AGX='s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and'
+mutate "a run file prefix of another module root taken" 's/\nRJ -e -n --slurpfile r "\$run" --slurpfile h "\$host" \x27\(\$r\[0\] \| has\("prefix"\)[^\n]*\n[^\n]*//' t_ag_prefix_bad
+mutate_hp "accept exempting every floor trigger" "$AGX"' .category != "provider-version-floor-change"/' t_ag_core
+mutate_hp "accept exempting a floor trigger with no constraint" "$AGX"' (.category != "provider-version-floor-change" or .constraint == "terraform")/' t_ag_nocon
+mutate_hp "accept exempting a merged floor trigger" "$AGX"' (.also_categories \/\/ [] | length) == 0/' t_ag_also
+mutate_hp "accept exempting every complete trigger" "$AGX"' .complete != true/' t_ag_complete
+mutate_hp "accept exempting every rule 7 mark" "$AGX"' (rule7_trigger | not)/' t_ag_marks
+mutate_hp "accept not reading a refuted state" 's/\n       or \(\$b \| behaviour_refuted\) > 0//' t_ag_tests
+mutate_hp "accept exempting every example beside nonhcl evidence" 's/\n      and \(\[nonhcl_of/\n      and (\$run | has("nonhcl") | not) and ([nonhcl_of/' t_ag_nonhcl
+mutate_hp "accept reading a run file outside its grammar" 's/\n    jq -e -L "\$HERE" \x27include "render-comment"; valid_run\x27[^\n]*//' t_ag_grammar
+mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
+mutate_hp "accept not reading the prefix" 's/prefix: \(\.prefix \/\/ ""\)/prefix: ""/' t_ag_prefix
+mutate_hp "accept not reading the depth's merge base" 's/\.depth\.binding\.merge_base\? \/\/ //' t_ag_base
+
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi
