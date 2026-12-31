@@ -721,6 +721,39 @@ check "probe exits 1 on a leak" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1;
 # The provider profile is part of the probe: a leak there alone is no proven sandbox
 reset; sed 's/^denied unix link .*/open unix link connected/' "$ST/canary.txt" > "$ST/canary.prov"
 check "probe exits 1 on a leak of the provider profile alone, and leaves nothing in the run" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1; [ $? = 1 ] && grep -q '^sandbox unproven: provider profile: leak or fault: open unix link' "$TMP/p.out" && ! grep -q '^sandbox proven' "$TMP/p.out" && [ ! -e "$RUND/verify" ] && [ ! -e "$RUND/plugin-cache" ]; echo $?)"
+# Only exit 0 of the nested validate is a proof, also when it could not write its reason
+t_silent() { # script
+  local rc; mkdir -p "$TMP/refs"; cp -R "${LP%/*}/." "$TMP/refs/"; sed 's/^  unproven() { .*/  unproven() { exit 3; }/' "$1" > "$TMP/refs/ladder-pass.sh"
+  bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; rc=$?
+  [ "$rc" = 1 ] && grep -qx 'sandbox unproven: provider profile: terraform validate of an empty configuration ended with status 3' "$TMP/p.out" && ! grep -q '^sandbox proven' "$TMP/p.out"
+}
+t_silent "$LP"; check "probe: a nested validate that gives no reason is no proof" $?
+sed 's/^  \[ -n "\$WHY" \] || WHY="terraform validate of.*//' "$LP" > "$TMP/pw.sh"; t_silent "$TMP/pw.sh"
+check "the mutation that takes an empty reason for a proof is caught" "$([ $? != 0 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"
+# One owner of the clean-up: an interrupt during the nested validate, a termination, and no socket directory
+# leave nothing in /tmp or in the run. A copy whose directory has a name of this test's own.
+reset
+t_left() { # script, INT, TERM or none (the socket directory cannot be made)
+  local p n=0 rc sock="/tmp/lp$$."; mkdir -p "$TMP/refs"; cp -R "${LP%/*}/." "$TMP/refs/"; rm -rf "$RUND/verify" "$RUND/plugin-cache"; rm -f "$TMP/nested"
+  [ "$2" != none ] || sock="$TMP/no such directory/x."
+  SOCK="$sock" MARK="$TMP/nested" perl -pe 's{/tmp/ladder\.}{$ENV{SOCK}}g unless /^#/; s{^  scratch$}{  scratch; if [ "\$CMD" = validate ]; then : > "$ENV{MARK}"; sleep 15; fi}' "$1" > "$TMP/refs/ladder-pass.sh"
+  if [ "$2" = none ]; then
+    sed -i.bak 's/sleep 15/:/; s/mktemp -d \(.*no such directory[^)]*\))/mktemp -d "\1")/' "$TMP/refs/ladder-pass.sh"
+    bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; rc=$?; [ "$rc" = 1 ] && [ ! -e "$TMP/nested" ] && grep -q '^sandbox unproven: provider profile: no directory' "$TMP/p.out" || return 2
+  else # signals as a terminal gives them: to the whole group, not ignored as in a background job
+    perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1 & p=$!
+    while [ ! -e "$TMP/nested" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
+    [ -e "$TMP/nested" ] || return 2 # it never got there: the case proves nothing
+    kill "-$2" -- "-$p"; wait "$p" 2> /dev/null; rc=$?; [ "$rc" != 0 ] && ! grep -q '^sandbox proven' "$TMP/p.out" || return 2
+  fi
+  [ -z "$(find /tmp/ -maxdepth 1 -name "lp$$.*" 2> /dev/null)" ] && [ ! -e "$RUND/verify" ] && [ ! -e "$RUND/plugin-cache" ]
+}
+for how in INT TERM none; do t_left "$LP" $how 2> /dev/null; check "probe: nothing is left behind ($how)" $?; done
+sed 's/^  local d; for d in \${OWN\[@\]+.*/  :/' "$LP" > "$TMP/pw.sh"
+for how in INT none; do t_left "$TMP/pw.sh" $how 2> /dev/null; check "the mutation without the owner of the clean-up is caught ($how)" "$([ $? = 1 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"; done
+find /tmp/ -maxdepth 1 -name "lp$$.*" -exec rm -rf {} + 2> /dev/null; rm -rf "$RUND/verify" "$RUND/plugin-cache"
+mkdir "$RUND/verify"; bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1
+check "probe: a verify directory that was there stays, with nothing added" "$(grep -q "^sandbox proven" "$TMP/p.out" && [ -d "$RUND/verify" ] && [ -z "$(ls -A "$RUND/verify")" ]; echo $?)"; rm -rf "$RUND/verify"
 # A socket path the canary could not check is its own refusal, and a leak beside it still a leak
 reset; echo "toolong scratch-bind 118" >> "$ST/canary.txt"; printf 'end canary\n' >> "$ST/canary.txt"; run > /dev/null
 check "a socket path too long for the canary is path-too-long, no leak and no proof" "$([ "$(r0 reason)" = "sandbox unproven" ] && q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "path-too-long"' | grep -qx 0; echo $?)"

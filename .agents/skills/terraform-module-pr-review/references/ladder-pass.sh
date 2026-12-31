@@ -397,7 +397,14 @@ mkpt() {
   PT="$(cd "$(mktemp -d /tmp/ladder.XXXXXX)" && pwd -P)" && pathok "$PT" || { PT=; return 1; }
   chmod 700 "$PT"
 }
-cleanup() { [ "$OS" != darwin ] || chflags -R nouchg "$S" 2> /dev/null; chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"; [ -n "$PT" ] && rm -rf -- "$PT"; return 0; }
+# Every way out goes through here: scratch, the plugin directory, all of a validate call's own directory, and
+# what the probe made (OWN, each entry added as it is made).
+OWN=()
+cleanup() {
+  local d; for d in ${OWN[@]+"${OWN[@]}"}; do [ -z "$d" ] || { chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"; }; done
+  [ "$OS" != darwin ] || chflags -R nouchg "$S" 2> /dev/null; chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"
+  [ -z "$PT" ] || rm -rf -- "$PT"; [ "$CMD" != validate ] || rm -rf -- "$L"
+}
 P="$L/providers"   # the verified provider tree, outside scratch, written by acquisition only
 # The two modes: KIND names the profile, ENVKV and BW the environment and bwrap arguments.
 # The provider mode adds read and exec of the provider tree and unix sockets in PT, and
@@ -621,24 +628,29 @@ if [ "$CMD" = validate ]; then
   fi
   MEM_KB=6291456 sbx provider "$EXAMPLE" "$LIMIT" "$MIB" "$L/out/validate.txt" "$TF" validate -no-color; rc=$?
   cat "$L/out/validate.txt" "$L/out/validate.txt.err" > "$OUT" || { rm -f -- "$OUT"; exit 125; }
-  case "$rc" in 3 | 4) rc=1 ;; 125) rc=4 ;; esac # terraform's own 3 or 4, and the runner's output cap
+  # terraform's own 3 or 4 is a failure; 125 is the runner's output cap only with that much output
+  case "$rc" in 3 | 4) rc=1 ;; 125) if [ "$(wc -c < "$OUT")" -ge "$MIB" ]; then rc=4; else rc=1; fi ;; esac
   exit "$rc"
 fi
 
 # --- probe -----------------------------------------------------------------------------------
 # terraform validate as the verify pass runs it, of an empty configuration: the same command, profile and
 # paths under the run directory, so what this says holds for a run whose directory has the same parent.
-probe_validate() { # sets WHY, empty when terraform validate passed in the proven provider profile
-  local d made='' t rc
-  for d in verify plugin-cache; do [ -e "$RUN/$d" ] || { mkdir -m 700 "$RUN/$d" && made="$made $d"; }; done
-  d="$(mktemp -d "$RUN/verify/probe.XXXXXX")" && t="$(mktemp -d /tmp/ladder.XXXXXX)" || { WHY="no directory for it"; return; }
-  mkdir "$d/example" "$d/data"; : > "$d/proof"
+probe_validate() { # sets WHY, empty only when terraform validate passed in the proven provider profile
+  local d t rc; WHY="no directory for terraform validate"
+  for d in "$RUN/verify" "$RUN/plugin-cache"; do [ -e "$d" ] || { mkdir -m 700 "$d" && OWN+=("$d"); } || return; done
+  OWN+=("$(mktemp -d "$RUN/verify/probe.XXXXXX")"); d="${OWN[${#OWN[@]}-1]}"; [ -n "$d" ] || return
+  OWN+=("$(mktemp -d /tmp/ladder.XXXXXX)"); t="${OWN[${#OWN[@]}-1]}"; [ -n "$t" ] || return
+  mkdir "$d/example" "$d/data" && : > "$d/proof" || return
   bash "$SELF" validate "$RUN" --tree "$d/example" --example "$d/example" --data "$d/data" --terraform "$TF" --tmp "$t" \
     --timeout 60 --proof "$d/proof" --out "$d/out" > /dev/null 2>&1; rc=$?
-  case "$rc" in 0) WHY= ;; 3) WHY="$(sed -n 2p "$d/out")" ;; *) WHY="terraform validate of an empty configuration ended with status $rc" ;; esac
-  rm -rf -- "$d" "$t"; for d in $made; do rm -rf -- "${RUN:?}/$d"; done
+  # Only its exit 0 is a proof; a reason that cannot be read leaves the status as the reason
+  [ "$rc" != 0 ] || { WHY=; return; }
+  WHY=; [ "$rc" != 3 ] || WHY="$(sed -n 2p "$d/out" 2> /dev/null)"
+  [ -n "$WHY" ] || WHY="terraform validate of an empty configuration ended with status $rc"
 }
 if [ "$CMD" = probe ]; then
+  trap 'exit 130' INT; trap 'exit 143' TERM HUP
   setup; tools
   prove; ok=$SBX_OK
   [ -f "$L/out/canary.txt" ] && cat "$L/out/canary.txt"

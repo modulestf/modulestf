@@ -92,6 +92,7 @@ validate)
   if [ -f validate.slow ]; then (sleep 6; : > "$TMP/survivor") & sleep 30; fi
   # output of an exact size, half on each stream, and a validate that is killed
   if [ -f validate.size ]; then n=\$(cat validate.size); head -c \$((n / 2)) /dev/zero | tr '\0' x; head -c \$((n - n / 2)) /dev/zero | tr '\0' x >&2; exit 0; fi
+  if [ -f validate.own125 ]; then exit 125; fi
   if [ -f validate.kill ]; then kill -KILL \$\$; fi
   # the errors of the dependency graph, as terraform 1.17, 1.5 and both print them
   if [ -f validate.cycle ]; then printf '\nError: Cycle:\n  local.a (expand)\n  local.b (expand)\n\n'; exit 1; fi
@@ -479,6 +480,14 @@ for sh in bash zsh; do
   rm -rf "$TMP/refs"; cp -R "${VP%/*}" "$TMP/refs"
   perl -0pi -e 's/(  grep -qx proven "\$PROOF"[^\n]*\n)(.*?)(  cat "\$L\/out\/validate\.txt")/$2  case "\$rc" in 0 | 1) grep -qx proven "\$PROOF" || printf "proven\\n" >> "\$PROOF" ;; esac\n$3/s' "$TMP/refs/ladder-pass.sh"
   killed "$TMP/refs"; check "$sh: the mutation that writes the proof after a result alone is caught" "$([ $? = 1 ] && ! cmp -s "${VP%/*}/ladder-pass.sh" "$TMP/refs/ladder-pass.sh" && bash -n "$TMP/refs/ladder-pass.sh"; echo $?)"
+  # terraform's own status 125, with no output, is no output limit.
+  own125() { # references directory
+    Rb="$(newrun)"; : > "$Rb/clone/examples/codeok/validate.own125"
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1/verify-pass.sh" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok > /dev/null 2>&1
+    [ "$(q "$Rb/v.json" "$(d codeok '.head.record == "not-run-environment" and .head.validate == 1')")" = 0 ]; }
+  own125 "${VP%/*}"; check "$sh: a validate that ends with 125 of its own is no output limit" $?
+  sed 's/125) if .* rc=1; fi ;; esac$/125) rc=4 ;; esac/' "${VP%/*}/ladder-pass.sh" > "$TMP/refs/ladder-pass.sh"
+  own125 "$TMP/refs"; check "$sh: the mutation that takes it for one is caught" "$([ $? != 0 ] && ! cmp -s "${VP%/*}/ladder-pass.sh" "$TMP/refs/ladder-pass.sh"; echo $?)"
   # A sandboxed command that broke off, before any proof too, is no refused proof: never the user. 125 is
   # a capture that failed, of it or in it, and is recorded as for any other command.
   broke() { # script name in $TMP/refs, the ends of the sandboxed command
