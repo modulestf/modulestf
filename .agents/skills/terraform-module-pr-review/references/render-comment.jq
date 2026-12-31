@@ -225,8 +225,9 @@ def mark_tests($t):
 # host.json's merge base, say the schema pass read both floors of every provider whose floor moved in
 # the trigger's directory, the trigger's own provider among them. Both speak of a provider, so neither
 # clears a trigger on required_version or one that does not say what it constrains. And both speak of a
-# floor raised inside its major version: an entry that changes in any other way stays a gap. A trigger
-# that also carries another category stays a gap.
+# floor raised inside its major version: an entry that changes in any other way stays a gap, and so does
+# one whose published versions, in the floors, do not go up inside one major version. A trigger that also
+# carries another category stays a gap.
 def floor_ver: type == "string" and test("^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$");
 def valid_floors: type == "object" and keys == ["base_sha", "dirs", "head_sha"]
   and (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and (.base_sha | type == "string" and test("^[0-9a-f]{40}$"))
@@ -494,21 +495,25 @@ def check_a_ran($findings; $run): ($run.triage | not)
   # a reviewer-written check-not-run has no subject and names its check only in prose, so any one counts
   and (any($findings[]; .rule_id == "review.check-not-run" and ((.subject // null) == null or (.subject | startswith("compat.")))) | not);
 def file_dir: split("/") | .[:-1] | join("/") | if . == "" then "." else . end;
+# The published versions the floors resolve to go up inside one major version. The constraints alone do
+# not say it: ">= 5.90" to ">= 5.96" is 5.90.0 to 6.0.0 when no 5.96 was published.
+def floor_in_major: .old_floor != null and .floor != null
+  and ([.old_floor, .floor] | map(split(".") | map(tonumber)) | .[0][0] == .[1][0] and .[0] < .[1]);
 def mark_floors($findings; $run; $h):
   if . == null or .status != "ran" then . else
     ($run.floors // null) as $fl | $h.prefix as $p
-    | (check_a_ran($findings; $run) and $fl != null and $fl.head_sha == $h.head_sha
+    | ($fl != null and $fl.head_sha == $h.head_sha
        and $h.merge_base != null and $fl.base_sha == $h.merge_base) as $bound
     # The files of the triggers not known to be on required_version, one entry per trigger.
     | [.triggers[] | select(.category == "provider-version-floor-change" and .constraint != "terraform") | .file] as $pf
     | .triggers |= map(. as $t
-        | if .state == "unverifiable" and .category == "provider-version-floor-change"
-             and (.constraint | type == "string" and . != "terraform") and .floor_move == "raised"
+        | if .state == "unverifiable" and .category == "provider-version-floor-change" and .floor_move == "raised"
              and (((.also_categories // []) - ["provider-version-floor-change"]) == [])
-             and ((any($findings[]; .rule_id == "compat.provider-floor-raised" and .file == $t.file)
-                   and ([$pf[] | select(. == $t.file)] | length) == 1)
-                  or ($bound and ([$fl.dirs[] | select(.dir == ($t.file | file_dir | repo_path($p)))] as $e
-                      | $e != [] and all($e[]; .read) and any($e[]; .provider == $t.constraint))))
+             and $bound and ([$fl.dirs[] | select(.dir == ($t.file | file_dir | repo_path($p)))] as $e
+               | any($e[]; .provider == $t.constraint and floor_in_major)
+                 and ((any($findings[]; .rule_id == "compat.provider-floor-raised" and .file == $t.file)
+                       and ([$pf[] | select(. == $t.file)] | length) == 1)
+                      or (check_a_ran($findings; $run) and all($e[]; .read))))
           then . + {floor: true} else . end)
   end;
 
@@ -1485,7 +1490,7 @@ def compact_body($in; $l; $v; $c; $b; $p; $cov):
 # else it is ignored and the run renders as without it. host.json's head_sha is --head, checked.
 # The shape of the witness list that both covered skips and the witnessed class of Binary
 # Resolution read: bound, one mode, bounded, all or nothing, witnesses planned, validate passed.
-# The part that needs no host file: host-pass.sh accept reads it too (run_no_unknown).
+# The part that does not name the head and the merge base.
 def skips_run_shape:
   . as $run | $run.coverage as $cv | ($cv.covered_skips // []) as $cs | $cv.unplanned as $u
   | $cs != [] and $run.plan_ran and ($cv.inert | not)
@@ -1575,7 +1580,7 @@ def run_no_unknown($findings; $h):
   or (($run.coverage.inert | not) and ($b | triggers_inert | not)
       and ([nonhcl_of({run: $run, host: $h}; {findings: $findings, signals: {}, triage: false, gaps: 0}; $b; [])[].dir] as $nh
       | [$run.coverage.unplanned[] | select(.dir as $d | $nh | index($d) == null)] as $open
-      | $open != [] and (($run | skips_run_shape | not)
+      | $open != [] and ((skips_shape($run; $h) | not)
            or any($open[]; . as $x | any($cs[]; .dir == $x.dir and entry_reason == $x.reason) | not))));
 
 # host-pass.sh accept: the run file as it came, the findings of findings.json, whose files are
@@ -1585,7 +1590,7 @@ def run_no_unknown($findings; $h):
 def module_path($p): if $p == "" then . elif . == $p then "." elif startswith($p + "/") then .[($p | length) + 1:] else . end;
 def accept_no_unknown($findings; $head):
   scoped_run
-  | {head_sha: $head, merge_base: (.depth.binding.merge_base? // .floors.base_sha? // .nonhcl.base_sha?), prefix: (.prefix // "")} as $h
+  | {head_sha: $head, merge_base: (.depth.binding.merge_base? // .floors.base_sha? // .nonhcl.base_sha? // .coverage.skip_base_sha?), prefix: (.prefix // "")} as $h
   | run_no_unknown($findings | map(.file |= module_path($h.prefix)); $h);
 
 def binary_yes($in; $l; $b; $cov; $nh):
