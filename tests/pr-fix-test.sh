@@ -3760,7 +3760,7 @@ t_public_() { # the whole public text of a run that has decisions
 }
 t_public() { pilot t_public_; }
 run t_public "public text: in a run with decisions a commit message with a table, an id, a rule or the user's words is refused with nothing changed, such a reply is left out, the gate shows each message whole, and all that was pushed and posted says none of it"
-t_reword_() { # the user asks at the gate for other words, or for their decision in them: the trees stay
+t_newmsg_() { # the user asks at the gate for other words, or for their decision in them: the trees stay
   local a b t1 t2 n
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && fr verify "$RUN" --round 1 > /dev/null 2>&1 && printf '%s\n' "$FMED" > "$TMP/m.json" && sq_compare 1 "$TMP/m.json" &&
     sq_round 2 && printf '# The queue.\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || return 1
@@ -3778,8 +3778,8 @@ t_reword_() { # the user asks at the gate for other words, or for their decision
   fr drafts "$RUN" --owner-words > "$TMP/dr.out" 2>&1 && grep -q "a reply may say what they decided, as the owner's choice" "$RUN/drafts/task.md" && printf '[{"item": "C-801", "body": "It is an output now. The owner chose to keep the alarm."}]\n' > "$RUN/drafts/replies.json" && GATE && [ -s "$OUT/replies.json" ] && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/dr.out" "$TMP/gate.last" "$TMP/p.out"; return 1; }
   ! fr reword "$RUN" --round 1 > "$TMP/t.out" 2>&1 && grep -q 'no reword after a host write' "$TMP/t.out" && sq_end || { cat "$TMP/t.out"; return 1; }
 }
-t_reword() { pilot t_reword_; }
-run t_reword "public text: reword gives a commit another message and keeps every tree, moves the records, voids the old confirmation, and takes the user's decision only when they ask for it"
+t_newmsg() { pilot t_newmsg_; }
+run t_newmsg "public text: reword gives a commit another message and keeps every tree, moves the records, voids the old confirmation, and takes the user's decision only when they ask for it"
 t_notes() { # what a reviewer saw and did not file
   local E; E="$(printf '\033')"
   reviewed_run && fr cleanup "$RUN" > /dev/null; mkdir -p "$TMP/nr"; echo '[]' > "$TMP/nr/f.json"
@@ -4173,9 +4173,9 @@ mutate "the user's leave not read" 's/select\(\$owner \| not\) \| select\(/selec
 mutate "a commit message not checked" 's/\n  message_check "\$msg"\n/\n/' t_public
 mutate "a reply not checked" 's/\[\$b \| public_hits\(\$rw\[0\]; false; \$ow\)\]/[]/' t_public
 mutate "the commit messages not shown at the gate" 's/ \|\| commit_messages\n/ || :\n/' t_public
-mutate "reword giving a commit another tree" 's/commit-tree "\$t" -p "\$par" -F -\)" && \[\[ "\$new"/commit-tree "\$(G rev-parse "HEAD^{tree}")" -p "\$par" -F -)" \&\& [[ "\$new"/' t_reword
-mutate "reword leaving the records behind" 's/ && cat "\$RUN\/chain\.tmp" > "\$RUN\/\$f"//' t_reword
-mutate "reword taking the user's decision unasked" 's/message_check "\$msg" "\$ow"/message_check "\$msg" owner/' t_reword
+mutate "reword giving a commit another tree" 's/commit-tree "\$t" -p "\$par" -F -\)" && \[\[ "\$new"/commit-tree "\$(G rev-parse "HEAD^{tree}")" -p "\$par" -F -)" \&\& [[ "\$new"/' t_newmsg
+mutate "reword leaving the records behind" 's/ && cat "\$RUN\/chain\.tmp" > "\$RUN\/\$f"//' t_newmsg
+mutate "reword taking the user's decision unasked" 's/message_check "\$msg" "\$ow"/message_check "\$msg" owner/' t_newmsg
 mutate "the notes file not named to the reviewer" 's/, and the notes of what was seen and not filed [^"]*notes\.json\."/."/' t_final
 mutate "an applied answer silent on what the last review has" 's/select\(fp\(""\)\[0:2\] == \$p\)/select(false)/' t_other
 mutate "a reviewer's notes not shown" 's/  take_notes "\$given"\n//' t_notes
