@@ -1107,7 +1107,7 @@ facts_pair() {
   for c in "changes c" "behaviour b"; do facts_report "${c% *}" "$d/$1" "$d/$2" "$o.${c#* }" || return 1; done
   all_blocks "$1" && all_blocks "$2" || return 1
   G diff-tree -r -z --raw --no-abbrev --no-renames "$(cat "$d/$1.sha")" "$(cat "$d/$2.sha")" > "$d/paths" 2> /dev/null &&
-    J -e --rawfile p "$d/paths" --slurpfile a "$d/$1.all" --slurpfile b "$d/$2.all" --slurpfile v "$o.b" 'include "fix-run"; whole($p | tf_changed; $a[0]; $b[0]; $v[0])' "$o.c" > /dev/null 2>&1 ||
+    J -e --rawfile p "$d/paths" --slurpfile a "$d/$1.all" --slurpfile b "$d/$2.all" 'include "fix-run"; whole($p | tf_changed; $a[0]; $b[0])' "$o.c" > /dev/null 2>&1 ||
     { FACTS_NO="declarations unreadable: the mtf-facts changes report is not of the whole change"; return 1; }
 }
 facts_report() { # command, base tree, head tree, output: one report of the engine, whole and in its shape

@@ -2878,10 +2878,10 @@ t_held_label_() { # called the pull request's only with proof: round 0 raised it
 t_held_label() { pilot t_held_label_; }
 run t_held_label "the label of a finding on unchanged code: the pull request's when round 0 raised it or the fix had changed no code, else the cause may be the fix, for a new resource, local, terraform or provider block in any directory"
 
-beside_run() { # perl edit of a file, findings, [the file, extra.tf by default, [perl edit of variables.tf]]: round 1 with that edit beside the fix, compared
+beside_run() { # perl edit of a file, findings, [the file, extra.tf by default, [perl edit of variables.tf, [of versions.tf]]]: round 1 with that edit beside the fix, compared
   fx_default; new_run; round0 "$OUT"
   fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null || return 1
-  fix_edit; perl -0pi -e "$1" "$RUN/clone/${3:-extra.tf}"; [ -z "${4-}" ] || perl -0pi -e "$4" "$RUN/clone/variables.tf"; fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1 || return 1
+  fix_edit; perl -0pi -e "$1" "$RUN/clone/${3:-extra.tf}"; [ -z "${4-}" ] || perl -0pi -e "$4" "$RUN/clone/variables.tf"; [ -z "${5-}" ] || perl -0pi -e "$5" "$RUN/clone/versions.tf"; fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1 || return 1
   printf '%s\n' "$2" > "$TMP/fb.json"; fr compare "$RUN" --round 1 --findings "$TMP/fb.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
 }
 BF() { jq -n -c --arg r "$1" --arg v "$2" --argjson l "$3" --arg s "${4:-The block has no owner.}" --arg i "${5:-F-040}" '{id: $i, rule_id: $r, severity: $v, file: "extra.tf", line: $l, summary: $s, suggested_fix: "Name one."}'; }
@@ -2928,13 +2928,12 @@ t_beside_refuse() { # the fix's lines, and what it dropped or changed, still sto
     ! GATE && grep -qE '^new or rated higher, and the fix may be the cause: structure\.[a-z]+ (extra|cold)\.tf HIGH$' "$TMP/gate.last" && ! PUSH --confirm-findings R1-F-040 > "$TMP/p.out" 2>&1 && ! PUSH > "$TMP/p.out" 2>&1 && [ "$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)" = "$H" ] || { echo "$name"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
     fr cleanup "$RUN" > /dev/null
   done
-  # The fix writes a terraform block beside the author's: a finding in it, and one whose own block it is, stop the push; the word in prose does not.
-  local TB='s/\z/\nterraform {\n  required_version = ">= 1.5.7"\n}\n/' tl; tl="$(awk 'END { print NR + 3 }' "$MD/extra.tf")"
-  for name in in own; do
-    if [ "$name" = in ]; then beside_run "$TB" "[$(BF structure.z HIGH "$tl")]"; else beside_run "$TB" "[$(BF structure.z HIGH 15 'The `terraform` block asks for less.')]"; fi || { echo "$name"; return 1; }
-    ! GATE && grep -qx 'new or rated higher, and the fix may be the cause: structure.z extra.tf HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "terraform $name"; cat "$TMP/gate.last"; return 1; }
-  done
-  beside_run "$TB" "[$(BF structure.z HIGH 15 'Terraform reads this block twice.')]" && GATE && grep -qx 'confirm by id before a push: R1-F-040 structure.z extra.tf:15 HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+  # The fix also raises the floor in the terraform block of another file: a finding in that block, and one whose own block it is, stop the push; the
+  # word in prose does not.
+  local TB='s/>= 1\.5/>= 1.5.7/'
+  beside_run "$ONX" "[$(BF structure.z HIGH 2 | jq -c '.file = "versions.tf"')]" extra.tf '' "$TB" && ! GATE && grep -qx 'new or rated higher, and the fix may be the cause: structure.z versions.tf HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "in the terraform block"; cat "$TMP/gate.last"; return 1; }
+  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The `terraform` block asks for less.')]" extra.tf '' "$TB" && ! GATE && grep -qx 'new or rated higher, and the fix may be the cause: structure.z extra.tf HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "on the terraform block"; cat "$TMP/gate.last"; return 1; }
+  beside_run "$ONX" "[$(BF structure.z HIGH 15 'Terraform reads this block twice.')]" extra.tf '' "$TB" && GATE && grep -qx 'confirm by id before a push: R1-F-040 structure.z extra.tf:15 HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "the word in prose"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
   # Beside the block that left its comment, the one that was code all along is the author's.
   beside_run "$UNC" "[$(BC 5)]" cold.tf && GATE && grep -qx 'confirm by id before a push: R1-F-040 structure.z cold.tf:5 HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
   # An address there twice, one the pinned head lacks, a file not read, and an answer that is no single edited block.
@@ -2993,11 +2992,11 @@ t_whole_() { # a changes report that is partial or of other trees: compare, the 
   sq_compare 1 "$TMP/empty.json" > /dev/null; local rc=$?; rm "$TMP/facts-jq"; [ "$rc" = 1 ] && sq_has "$TMP/c.out" "fix-run.sh: $N" && [ ! -e "$RUN/rounds/1/review.json" ] || { cat "$TMP/c.out"; return 1; }
   sq_compare 1 "$TMP/empty.json" && GATE || return 1
   ref="$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)"
-  # One file left out of either pair, a digest of another tree on either side, no digest at all, a changed file with nothing changed in it, a block
-  # left out that the behaviour report names, and a list of a tree that is not all of it.
+  # One file left out of either pair, a digest of another tree on either side, no digest at all, a changed file with nothing changed in it, and a
+  # list of a tree that is not all of it.
   for e in 'if $b == "head" and $h == "new" then .files |= .[1:] else . end' 'if $b == "base" and $h == "head" then .files |= .[1:] else . end' \
     'if $b == "head" and $h == "new" then .base.tree_sha256 = '"$Z"' else . end' 'if $b == "head" and $h == "new" then .head_tree_sha256 = '"$Z"' else . end' 'del(.base.tree_sha256, .head_tree_sha256)' \
-    'if $b == "head" and $h == "new" then .files |= map(.blocks = [] | .outside = false) else . end' 'if $b == "head" and $h == "new" then .files |= map(.blocks = [] | .outside = true) else . end' 'if $b == "none" and $h == "new" then .files |= .[1:] else . end'; do
+    'if $b == "head" and $h == "new" then .files |= map(.blocks = [] | .outside = false) else . end' 'if $b == "none" and $h == "new" then .files |= .[1:] else . end'; do
     printf '%s\n' "$e" > "$TMP/facts-jq"
     case "$e" in *none*) N='declarations unreadable: the mtf-facts changes report is not of the whole tree' ;; esac
     rm -f "$TMP/p.out" "$TMP/g.out"; PUSH > "$TMP/p.out" 2>&1; rc=$?; fr gate "$RUN" > "$TMP/g.out" 2>&1; g=$?
@@ -3010,7 +3009,7 @@ t_whole_() { # a changes report that is partial or of other trees: compare, the 
   GATE && sq_end
 }
 t_whole() { pilot t_whole_; }
-run t_whole "declarations: a changes report that leaves a changed file out, names nothing changed in one or not the block the behaviour report names, or whose digests are missing or of other trees, and a list of blocks that is not of the whole tree stop compare, the gate and the push"
+run t_whole "declarations: a changes report that leaves a changed file out, names nothing changed in one, or whose digests are missing or of other trees, and a list of blocks that is not of the whole tree stop compare, the gate and the push"
 t_held_refuse_() { # the nearest shapes that stay introduced: any other code of the file, or what the file reads was dropped or changed
   local e
   for e in 's/redrivePermission = var.dlq_redrive_permission/redrivePermission = "denyAll"/;main.tf' \
@@ -4202,8 +4201,7 @@ mutate "a report of another base tree taken" 's/ and \.base\.tree_sha256 == \$a\
 mutate "a report of another head tree taken" 's/ and \.head_tree_sha256 == \$b\.head_tree_sha256//' t_whole
 mutate "a report with no digest taken" 's/ and \(\.base\.tree_sha256 \| sum\) and \(\.head_tree_sha256 \| sum\)//' t_whole
 mutate "a list of blocks that is not of the whole tree taken" 's/include "fix-run"; holds\(\$p \| tf_paths\)/include "fix-run"; true/' t_whole
-mutate "a changed file with nothing changed in it taken" 's/\n  and all\(\.files\[\] \| select\(\.path \| IN\(\$paths\[\]\)\); [^\n]*//' t_whole
-mutate "a report without the block another one names taken" 's/\| all\(\$v\.triggers\[\] \|/| all(empty |/' t_whole
+mutate "a changed file with nothing changed in it taken" 's/\n  and all\(\.files\[\] \| select\(\.path \| IN\(\$paths\[\]\)\); \.outside == true or \.blocks != \[\]\)//' t_whole
 mutate "a file with another mode alone asked for" 's/select\(\$r\[\.\] \| split\(" "\) \| \.\[2\] != \.\[3\]\) \| //' t_whole
 mutate "a file Terraform ignores asked for" 's/ and \(split\("\/"\)\[-1\] \| startswith\("\."\) \| not\)\)\];\ndef tf_changed/)];\ndef tf_changed/' t_whole
 mutate "the prefix of an address taken for its type" 's/then select\(\.\[0\] == "var"\) \| \.\[1:\] else \.\[1:\] end\) \/\/ null/then select(.[0] == "var") | .[1:] elif \$k != "data" then . else .[1:] end) \/\/ null/' t_block_kinds

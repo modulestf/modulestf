@@ -469,14 +469,11 @@ def tf_paths: [split("\u0000")[] | select(endswith(".tf") and (split("/")[-1] | 
 def tf_changed: split("\u0000") as $r | [range(0; ($r | length) - 1; 2) | select($r[.] | split(" ") | .[2] != .[3]) | $r[. + 1]] | join("\u0000") | tf_paths;
 def holds($paths): $paths - [.files[].path] == [];
 # Input: a changes report of two trees, $paths the .tf files whose content differs, $a and $b the reports that list every block
-# of the two, $v the behaviour report of the two. Whether it is of exactly these trees and leaves out no change it can be
-# seen to leave out: each file is there and names a changed block or a change outside them, and so is each block that $v
-# gives a trigger, a local under its locals block.
-def whole($paths; $a; $b; $v): def sum: type == "string" and test("\\A[0-9a-f]{64}\\z");
+# of the two. Whether it is of exactly these trees and holds each file, with a changed block or a change outside them.
+# Not held against the behaviour report: the address of its trigger can be another than the block's, as for a moved block.
+def whole($paths; $a; $b): def sum: type == "string" and test("\\A[0-9a-f]{64}\\z");
   holds($paths) and (.base.tree_sha256 | sum) and (.head_tree_sha256 | sum) and .base.tree_sha256 == $a.head_tree_sha256 and .head_tree_sha256 == $b.head_tree_sha256
-  and all(.files[] | select(.path | IN($paths[])); .outside == true or .blocks != [])
-  and ([.files[] | (.path | dir_of) as $d | .blocks[] | [$d, .address]] as $have | [.files[] | select(.parsed) | .path] as $read
-    | all($v.triggers[] | select(.address != null and (.file | IN($read[]))); [(.file | dir_of), (.address | if startswith("local.") then "locals" else . end)] | IN($have[])));
+  and all(.files[] | select(.path | IN($paths[])); .outside == true or .blocks != []);
 # The addresses a changes report adds and removes, per directory. A block that moves to another file of its
 # directory is neither. moved, import, removed and provider blocks share an address, so they are counted, and so
 # is a block of a kind the table does not hold.
