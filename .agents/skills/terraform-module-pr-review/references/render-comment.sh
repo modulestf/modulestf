@@ -67,6 +67,14 @@
 #   not-resolved or not-judged and at {"file", "line"} only when resolved; any other shape is
 #   refused. Bound to host.json's own_review id and commit, it decides APPROVE or COMMENT over that
 #   block and renders the Earlier review section (verdict.md, Our Earlier Block).
+#   One optional key more, "owner_decisions": [{"rule_id", "file", "address", "choice"}], at most
+#   20, what the owner decided in the fix this head carries, which review-run.sh prepare took from
+#   the file named to it: file relative to the module root, address a block address or "", choice
+#   null, or the owner's wording, printable ASCII of at most 200 characters with no backtick, only
+#   when the run opted in to showing it. A finding a decision matches leaves What to do and the
+#   Findings list for the Decided by the owner section; when such findings alone block, the
+#   verdict stays block and the proposed event is COMMENT (verdict.md, Owner Decisions). It never
+#   changes a verdict. Any other shape is refused.
 #   One optional key more, "floors": {"head_sha", "base_sha", "dirs": [{"dir", "provider",
 #   "old_floor", "floor", "read"} and an optional "old_floor_none"]}, the provider floors the schema pass read, written by
 #   review-run.sh; with Check A run and its SHAs equal to --head and host.json's merge_base, a
@@ -107,7 +115,11 @@
 #   whose outstanding differences findings explain is reported (verdict.md, Behaviour evidence).
 #   An unverifiable trigger may also carry claims-eval's "limit", one of file-size, parser-limit,
 #   no-input-states and module-call-argument; any other value, or one on another state, is refused.
-#   Its section 5 line names the limit; it is still a rule 4 unknown.
+#   Its section 5 line names the limit; it is still a rule 4 unknown. A version floor trigger may carry
+#   "constraint": "terraform", "<namespace>/<name>" or "provider" (behaviour-pass.md, The Run Object);
+#   without it Check A's reading clears nothing. One on a provider carries "floor_move", "raised" or
+#   "other", and only "raised" is cleared. The run file may carry "prefix", the module root prefix of
+#   host.json, any other refused: host-pass.sh accept --run reads it, since it has no host.json.
 #   The caps are per tier: STANDARD 700, 500 and 600 characters for the assessment, a summary and
 #   a fix, COMPACT 350 in one paragraph, 200 and 250, or 600 for a fix that starts with
 #   "needs decision:". Text over a COMPACT cap renders STANDARD in place of COMPACT, and one line
@@ -117,7 +129,8 @@
 #
 # Writes comment.md, findings.json and result.json, in that order, result.json last by a rename,
 # and prints "rendered <verdict> (ladder rule <n>), proposed event <EVENT>, tier <TIER>", after the
-# COMPACT fallback line when there is one. Exit 2 is a usage
+# COMPACT fallback line when there is one and, with owner_decisions in the run file,
+# "owner decisions: <n> matched a finding". Exit 2 is a usage
 # error or a refused input, and nothing is written. Exit 1 is a leak scan match or a bare
 # at-mention left after the wrap, and nothing is written, or a failed write, which leaves what
 # was written and no result.json.
@@ -192,6 +205,8 @@ one "$run" render-comment valid_run || die "the run file does not fit its gramma
 RJ -e -n --slurpfile r "$run" --slurpfile h "$host" \
   'include "render-comment"; ($r[0] | has("depth") | not) or ($r[0].depth | depth_bound($h[0]))' > /dev/null 2>&1 \
   || die "the run file's depth is not bound to this head and host.json's merge base"
+RJ -e -n --slurpfile r "$run" --slurpfile h "$host" '($r[0] | has("prefix") | not) or $r[0].prefix == $h[0].prefix' \
+  > /dev/null 2>&1 || die "the run file's prefix is not host.json's"
 RJ -e -n --slurpfile f "$findings" --slurpfile r "$run" 'include "render-comment"; claims_consistent($f[0]; $r[0])' \
   > /dev/null 2>&1 || die "a claim.* finding with no refuted state in the behaviour object"
 one "$findings" render-comment band_ok || die "$(RJ -n -r 'include "render-comment"; tx("refuse-band")')"
@@ -268,4 +283,5 @@ jq --slurpfile h "$host" '{target: "\($h[0].repo)#\($h[0].number)", number: $h[0
   && mv -- "$OUT/result.json.tmp" "$OUT/result.json" || stop "writing result.json failed"
 
 jq -r '.fallback // empty | "rendered STANDARD, \(.)"' "$TMP/render.json"
+jq -r '.decided // empty | "owner decisions: \(.) matched a finding"' "$TMP/render.json"
 jq -r '"rendered \(.verdict) (ladder rule \(.rule)), proposed event \(.event), tier \(.tier)"' "$TMP/render.json"
