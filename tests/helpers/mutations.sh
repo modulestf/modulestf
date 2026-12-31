@@ -1,4 +1,28 @@
 # Shared by suites that run a named case against mutated shell scripts or jq modules.
+mutation_shard_init() { # environment variable name, i/N or empty
+  local name="$1" setting="$2"
+  mutation_index=0 mutation_shard_index=0 mutation_shard_count=1
+  case "$setting" in
+    "") return 0 ;;
+    *[!0-9/]* | /* | */ | */*/* | */0* | 0[0-9]*/*) ;;
+    */*)
+      if [ "${setting%/*}" -lt "${setting#*/}" ] 2> /dev/null; then
+        mutation_shard_index="${setting%/*}"
+        mutation_shard_count="${setting#*/}"
+        return 0
+      fi
+      ;;
+  esac
+  printf 'FAIL %s must be i/N with 0 <= i < N\n' "$name" >&2
+  return 1
+}
+
+mutation_shard_next() {
+  local index="$mutation_index"
+  mutation_index=$((mutation_index + 1))
+  [ "$((index % mutation_shard_count))" -eq "$mutation_shard_index" ]
+}
+
 # Only changed files are parsed. This does not recompile jq callers or catch
 # shell errors that occur only at runtime. Bash 3.2 can accept an unterminated
 # heredoc under -n.

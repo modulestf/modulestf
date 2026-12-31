@@ -4,11 +4,13 @@
 # every rule of verdict.md's ladder and the clamps on the proposed event, the What to do section
 # and the Fix block of grouping rule 7, the leak scan, the at-mention step and refused inputs. A negative self-check mutates temp copies of the script
 # and confirms each weakened copy is caught. No network. Needs bash and jq.
-# Run: tests/render-comment-test.sh
+# Run: tests/render-comment-test.sh (RENDER_TEST_SHARD=i/N runs every ordinary case
+# and only the mutations whose index modulo N is i)
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
+mutation_shard_init RENDER_TEST_SHARD "${RENDER_TEST_SHARD-}" || exit 1
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 # The step text of SKILL.md, Step 10 included: references/workflow.md once it moved there.
 STEPS="$REF/workflow.md"; [ -f "$STEPS" ] || STEPS="$SRC/.agents/skills/terraform-module-pr-review/SKILL.md"
@@ -1111,6 +1113,7 @@ t_mention_todo; check "what to do: at-mentions in the section and the Fix block"
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
 
 mutate() { # name, perl substitution, case function [, check of the mutant's result]
+  mutation_shard_next || return 0
   # The copies sit as the skill does, with the reviewer's rule registry beside them.
   local d="$TMP/mut-$oc/terraform-module-pr-review/references" rr="$TMP/mut-$oc/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$REF/render-comment.sh" "$REF/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
@@ -1142,6 +1145,7 @@ mutate "skipped files no cause outside the COMPACT table" 's/ or \$l\.skipped > 
 mutate "unregistered rules not counted as gaps" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run/ + (\$in.run/' t_unreg
 mutate "the registry read from every table row" 's/\| if \$h == null then \[\] else/| if true then [\$l[] | capture("^\\\\| `(?<id>" + rule_pat + ")` \\\\|") | .id] else/' t_bad_fenced
 mutate_hp() { # name, perl substitution on host-pass.sh, incremental.jq and render-comment.jq, case function
+  mutation_shard_next || return 0
   local d="$TMP/muthp-$oc/terraform-module-pr-review/references"; mkdir -p "$d"
   cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$REF/host-records.jq" "$d/"
   local HPA="$d/host-pass.sh"
@@ -3598,6 +3602,7 @@ t_acc_exit; check "accept: a verdict that does not follow ends accept with statu
 t_acc_pm() { t_pm_unknown > /dev/null 2>&1 && acc; }
 t_acc_jl() { t_jobless > /dev/null 2>&1 && acc; }
 acc_mutate() { # name, perl substitution on incremental.jq, case function that holds -> caught when it fails
+  mutation_shard_next || return 0
   local d="$TMP/hp-mut-$oc"; mkdir -p "$d"; cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$d/"
   local HPA="$d/host-pass.sh"
   mutation_control "$1" "$3" || return 1
