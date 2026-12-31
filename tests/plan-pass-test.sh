@@ -2139,6 +2139,8 @@ pdvnone() { # name, terraform's answer, module versions, lock kind or ""
   check "pd_versions: $1 is no versions" "$([ "$(PDVER_LOCK=${4-} pdver "$PP" "$2" "$3")" = none ]; echo $?)"
 }
 pdvnone "no lock file" "$PDSEL" '' none
+pdvnone "an answer of two documents" "$PDSEL$PDSEL" ''
+pdvnone "an empty answer" '' ''
 pdvnone "a lock file that is a link" "$PDSEL" '' link
 pdvnone "a terraform that fails" fail ''
 pdvnone "an answer that is no JSON" '{"provider_selections":' ''
@@ -2161,6 +2163,7 @@ pdvmut() { # name, perl substitution, terraform's answer, module versions, lock 
     "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_LOCK=$5 pdver "$TMP/pp-ver.sh" "$3" "$4")" != "$(PDVER_LOCK=$5 pdver "$PP" "$3" "$4")" ]; echo $?)"
 }
 pdvmut "that takes a git module with no commit" 's/\.\[3\] \| test\("\^\[0-9a-f\]\{40\}\$"\)/.[3] | length > 0/' "$PDSEL" 'm git::https://github.com/o/r -;' ''
+pdvmut "that takes the first of two documents" 's/if length == 1 then \.\[0\] else error\("documents"\) end/.[0]/' "$PDSEL$PDSEL" '' ''
 pdvmut "that takes a linked lock file" 's/ && \[ ! -L \.terraform\.lock\.hcl \]//' "$PDSEL" '' link
 pdvmut "that takes no selection" 's/ and length > 0 and all\(\.\[\]; ver\)/ and all(.[]; ver)/' '{"provider_selections":{}}' "$PDMOD" ''
 pdvmut "that takes any selection text" 's/ and length > 0 and all\(\.\[\]; ver\)/ and length > 0/' "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "latest"')" '' ''

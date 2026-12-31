@@ -1205,7 +1205,9 @@ pd_schema() {
 # shellcheck disable=SC2016 # a jq program
 PDVER_JQ='
 def ver: type == "string" and test("^[0-9][0-9A-Za-z.+-]*$");
-(.provider_selections | if type == "object" and length > 0 and all(.[]; ver) then to_entries else error("selections") end) as $p
+# one answer of one command: no document or a second one is none
+(if length == 1 then .[0] else error("documents") end)
+| (.provider_selections | if type == "object" and length > 0 and all(.[]; ver) then to_entries else error("selections") end) as $p
 | ($m | split("\n")) as $l
 | (if $l[-2:] == ["end", ""] then $l[:-2] else error("record") end
    | map(split(" ")
@@ -1220,7 +1222,7 @@ pd_versions() {
   AK=; SK=; ST=; set_env "$1"
   CAP_BYTES=1048576 CAP_QUIET_ERR=1 run_capped "$(left 60)" "$PLAN/out/$1-tfversion.json" "${TFENV[@]}" \
     terraform version -json || return 0
-  { jq -r --rawfile m "$PLAN/state/$1.modules" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" > "$pdv.tmp" 2> /dev/null &&
+  { jq -rs --rawfile m "$PLAN/state/$1.modules" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" > "$pdv.tmp" 2> /dev/null &&
     mv -f "$pdv.tmp" "$pdv"; } || rm -f "$pdv.tmp"
   return 0
 }
