@@ -135,7 +135,7 @@ trap 'stop_all; exit 130' INT TERM
 # output cap: either kill takes the whole group and leaves <out>.cap, and run_capped then
 # returns 124. With CAP_QUIET_ERR set, standard error is dropped instead of kept.
 CAP_PL='
-setpgrp(0, 0); my ($out, $dir, $lim) = splice(@ARGV, 0, 3);
+my $was = getpgrp(); setpgrp(0, 0); my ($out, $dir, $lim) = splice(@ARGV, 0, 3);
 my $stop = sub { open(my $m, ">", "$out.cap"); close $m; kill "KILL", -getpgrp() };
 $SIG{ALRM} = $stop; alarm($lim > 0 ? $lim : 1);
 chdir $dir or exit 125;
@@ -145,12 +145,24 @@ if (!$pid) {
   if ($ENV{CAP_QUIET_ERR}) { open(STDERR, ">", "/dev/null") } else { open(STDERR, ">&", \*STDOUT) }
   open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127;
 }
+# A read, write or close that fails ends the command at once and leaves no capture: the file is
+# emptied and the status is 125. This reader leaves the group first, so the kill spares it. The
+# time limit goes before that: its signal would reach the group of the caller.
+my $fail = sub { alarm 0; $SIG{ALRM} = "IGNORE"; truncate($out, 0); my $g = getpgrp();
+  if ($was != $g && setpgrp(0, $was)) { kill "KILL", -$g } else { kill "KILL", $pid } exit 125 };
 my ($n, $buf) = (0, "");
-while (my $r = sysread($in, $buf, 65536)) {
-  if ($n + $r >= 1048576) { syswrite($o, $buf, 1048576 - $n); close $o; $stop->() }
-  syswrite($o, $buf); $n += $r;
+my $put = sub { my ($len) = @_; my $at = 0; while ($at < $len) { my $w = syswrite($o, $buf, $len - $at, $at);
+  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $fail->() } } };
+while (1) {
+  my $r = sysread($in, $buf, 65536);
+  if (!defined $r) { next if $!{EINTR}; $fail->() }
+  last unless $r;
+  if ($n + $r >= 1048576) { $put->(1048576 - $n); close($o) or $fail->(); $stop->() }
+  $put->($r); $n += $r;
 }
-close $in; exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+close($o) or $fail->();
+close $in;
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 run_capped() { # seconds, output file, directory, then the command
   rlim=$1; rout=$2; rdir=$3; shift 3
@@ -901,10 +913,10 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
 # to the reason when none could be proven: then nothing ran, or with --unconfined, which only the
 # user's authorization gives, validate ran as the user.
 BOXED=; UNPROVEN=; PROVEN=; REFUSED=
-# What this run knows of its sandbox, for a later run --unconfined of the same directory: "proven", and
+# What this run knows of its sandbox, for a later run --unconfined of the same directory: "proven", which
+# ladder-pass.sh writes before it starts validate, so that no end of validate can lose it, and
 # "refused <example>" for each one whose sandbox failed after that. Such a run never drops the sandbox.
 BOXST="$RRUN/verify-sandbox.txt" # beside the work directory, which goes with this pass
-box_proven() { [ -n "$PROVEN" ] || { PROVEN=1; echo proven >> "$BOXST"; }; }
 validate() { # tree root, example directory
   BOXED=1; UNPROVEN=
   tl=180; bl=$(left); LIMBUDGET=0
@@ -918,20 +930,24 @@ validate() { # tree root, example directory
   # A socket directory of this call alone: the provider may write it, and the next proof uses its own
   VBT="$(mktemp -d /tmp/vp.XXXXXX)" && chmod 700 "$VBT" || { VBT=; UNPROVEN="sandbox unproven: plugin-socket"; return 1; }
   run_capped "$ol" "$W/box.txt" / perl -e "$KEEP_PL" "PATH HOME" bash "$HERE/ladder-pass.sh" validate "$RUN" --tree "$1" \
-    --example "$1/$2" --data "$TFD" --terraform "$TFBIN" --tmp "$VBT" --timeout "$tl" --budget "$bl" --out "$W/out.txt"
+    --example "$1/$2" --data "$TFD" --terraform "$TFBIN" --tmp "$VBT" --timeout "$tl" --budget "$bl" --proof "$BOXST" --out "$W/out.txt"
   vrc=$?; drop_tmp "$VBT"; VBT=
+  [ -n "$PROVEN" ] || ! grep -qx proven "$BOXST" || PROVEN=1
   if [ -e "$W/box.txt.cap" ]; then : > "$W/out.txt.cap"; return 124; fi
   case "$vrc" in
-    0 | 1) [ -f "$W/out.txt" ] && { box_proven; return "$vrc"; } ;;
-    124 | 125 | 126) [ "$vrc" = 124 ] && [ "$(left)" -le 0 ] || box_proven; : > "$W/out.txt.cap"; return 124 ;;
+    0 | 1) [ -f "$W/out.txt" ] && [ -n "$PROVEN" ] && return "$vrc" ;;
+    4 | 124 | 126) : > "$W/out.txt.cap"; return 124 ;; # the output, time or memory limit
+    125) return 125 ;; # no capture, of this command (CAP_PL) or of validate in it: no word about the code
     3) # the fixed code for the record, which can become public; the full reason for the host's log
       UNPROVEN="$(sed -n 1p "$W/out.txt" 2> /dev/null)"
       echo "verify-pass.sh: $UNPROVEN: $(sed -n 2p "$W/out.txt" 2> /dev/null | tr -c ' -~' ' ')" >&2 ;;
   esac
-  [ -n "$UNPROVEN" ] || UNPROVEN="sandbox unproven: the sandboxed command ended with status $vrc"
+  [ -n "$UNPROVEN" ] || UNPROVEN="the sandboxed command ended with status $vrc"
   # This run has proven the sandbox on this host, so the fault lies in this run, perhaps in what an
   # earlier example's provider did: no reason to run this one outside.
   if [ -n "$PROVEN" ]; then REFUSED=1; UNPROVEN="$UNPROVEN, after a proven sandbox in this run: review again, and do not run it outside the sandbox"; return 1; fi
+  # Only a proof that was refused opens the way outside, not a command that broke off
+  [ "$vrc" = 3 ] || return 1
   UNPROVEN="$UNPROVEN; the doctor says what to fix"
   [ -n "$UNCONFINED" ] || return 1
   BOXED=; UNPROVEN=
@@ -990,6 +1006,8 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
     INIT=$?
   fi
   TFCFG=/dev/null
+  # 125: no capture (CAP_PL), which says nothing about the code
+  if [ "$INIT" -eq 125 ]; then SIDEJ="$(side "$INIT" "" not-run-environment "")"; return; fi
   if [ "$INIT" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side "$INIT" "" "$(limited)" "")"; return; fi
   if [ "$INIT" -ne 0 ]; then
     classify "$W/out.txt" "$2"
@@ -1001,6 +1019,7 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
   validate "$1" "$3"
   VALID=$?
   if [ -n "$UNPROVEN" ]; then SIDEJ="$(side 0 "" not-run-environment "$UNPROVEN (verify-pass.md, Sandbox)")"; return; fi
+  if [ "$VALID" -eq 125 ]; then SIDEJ="$(side 0 "$VALID" not-run-environment "")"; return; fi
   if [ "$VALID" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side 0 "" "$(limited)" "")"; return; fi
   [ "$VALID" -eq 0 ] && { SIDEJ="$(side 0 0 code-result "")"; return; }
   classify "$W/out.txt" "$2" "$BOXED"
@@ -1059,8 +1078,12 @@ esac
 if [ -n "$TFBIN" ] && ! printf '%s\n' "$TFBIN" | LC_ALL=C grep -Eqx '/[A-Za-z0-9/._-]+'; then
   mkdir -p "$RRUN/verify/bin" && cp -- "$TFBIN" "$RRUN/verify/bin/terraform" && TFBIN="$RRUN/verify/bin/terraform" || echo "verify-pass.sh: no copy of $TFBIN" >&2
 fi
-if [ -z "$UNCONFINED" ]; then rm -f -- "$BOXST"; : > "$BOXST"
-elif [ -f "$BOXST" ] && [ ! -L "$BOXST" ] && grep -qx proven "$BOXST"; then PROVEN=1; fi
+# A proof an earlier pass of this directory left counts, also one that was killed; a link there is no
+# record of ours and counts as one.
+if [ -L "$BOXST" ] || grep -qx proven "$BOXST" 2> /dev/null; then PROVEN=1; fi
+if [ -z "$UNCONFINED" ] || [ ! -f "$BOXST" ] || [ -L "$BOXST" ]; then
+  rm -f -- "$BOXST"; printf '%s' "${PROVEN:+proven$NL}" > "$BOXST" || die "cannot write $BOXST"
+fi
 
 TAB="$(printf '\t')"
 : > "$W/dirs.jsonl"

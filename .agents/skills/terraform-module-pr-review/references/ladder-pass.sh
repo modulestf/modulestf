@@ -32,13 +32,14 @@
 #       Exit 0 with the file written, 1 with "tree unusable: <reason>", 2 a usage error.
 #
 #   bash /abs/path/ladder-pass.sh validate <run-dir> --tree <dir> --example <dir> --data <dir> \
-#       --terraform <binary> --tmp <dir> --timeout <seconds> [--budget <seconds>] --out <file>
+#       --terraform <binary> --tmp <dir> --timeout <seconds> [--budget <seconds>] --proof <file> --out <file>
 #       For verify-pass.sh: terraform validate of one example in the provider profile, whose
 #       provider tree is the run's plugin cache, plus reads of the tree and the data directory.
 #       Proves that profile first. Writes both streams to --out and exits with terraform's status,
-#       124, 125 or 126 for its time, output or memory limit, and 3 when it cannot be proven or
+#       124, 4 or 126 for its time, output or memory limit, 125 when --out cannot be written, and 3 when it cannot be proven or
 #       terraform does not start in it: --out then holds "sandbox unproven: <code>", the ladder
 #       record's fixed code, and a second line with the full reason, which can name a host path.
+#       Adds the line "proven" to --proof before validate starts, and starts none without it.
 #
 # <run-dir> is the absolute run directory "<root>/pr-review.XXXXXX". Everything this script
 # writes lives in <run-dir>/ladder (mode 0700), outside the clone. Every command takes
@@ -61,14 +62,14 @@ TPL="$HERE/ladder-templates"
 . "$HERE/facts-resolve.sh" || die "facts-resolve.sh cannot be read"
 
 PINS=; CACHE=; SCHEMA_OUT=; SCHEMA=; BEH=; BASESHA=; HEADSHA=; OUT=; COVER=; OWNER=0
-TREE=; EXAMPLE=; DATA=; TFBIN=; TMPD=; VBUDGET=; LIMIT=
+TREE=; EXAMPLE=; DATA=; TFBIN=; TMPD=; VBUDGET=; PROOF=; LIMIT=
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$1 needs a value"
   case "$1" in
     --pins) PINS=$2 ;; --cache) CACHE=$2 ;; --schema-out) SCHEMA_OUT=$2 ;; --schema) SCHEMA=$2 ;;
     --behaviour) BEH=$2 ;; --base) BASESHA=$2 ;; --head) HEADSHA=$2 ;;
     --out) OUT=$2 ;; --coverage) COVER=$2 ;; --owner-pid) OWNER=$2 ;;
-    --tree) TREE=$2 ;; --example) EXAMPLE=$2 ;; --data) DATA=$2 ;; --terraform) TFBIN=$2 ;; --tmp) TMPD=$2 ;; --budget) VBUDGET=$2 ;; --timeout) LIMIT=$2 ;;
+    --tree) TREE=$2 ;; --example) EXAMPLE=$2 ;; --data) DATA=$2 ;; --terraform) TFBIN=$2 ;; --tmp) TMPD=$2 ;; --budget) VBUDGET=$2 ;; --proof) PROOF=$2 ;; --timeout) LIMIT=$2 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift 2
@@ -186,7 +187,7 @@ sub left_alive { # recorded descendants still running with the same start time, 
   my $t = table();
   return ((grep { $t->{$_} && !$t->{$_}[3] && $t->{$_}[2] eq $seen{$_} } keys %seen), swept());
 }
-my $over = sub { (-s $out // 0) + (-s "$out.err" // 0) > $cap }; # both streams together
+my $over = sub { (-s $out // 0) + (-s "$out.err" // 0) >= $cap }; # both streams together, the cap itself too
 my ($end, $rc) = (time + $t, undef);
 while (1) {
   my $w = waitpid($pid, WNOHANG);
@@ -572,6 +573,7 @@ fi
 # --- validate for the verify pass ---------------------------------------------------------------
 if [ "$CMD" = validate ]; then
   case "$OUT" in /?*) ;; *) die "--out must be an absolute path" ;; esac
+  [ -f "$PROOF" ] && [ ! -L "$PROOF" ] || die "--proof must name a file"
   case "$LIMIT" in ''|*[!0-9]*) die "--timeout must be a number of seconds" ;; esac
   case "$VBUDGET" in *[!0-9]*) die "--budget must be a number of seconds" ;; esac
   for d in "$TREE" "$EXAMPLE" "$DATA" "$TMPD" "$RUN/plugin-cache" "$RUN/verify"; do
@@ -593,14 +595,16 @@ if [ "$CMD" = validate ]; then
   sbx provider "$S" 60 "$MIB" "$L/out/version.txt" "$TF" version -json &&
     jq -e '.terraform_version | type == "string"' "$L/out/version.txt" > /dev/null 2>&1 ||
     unproven "terraform does not start in it: MTF_TERRAFORM or PATH must name the native terraform binary itself"
+  # The caller must know of the proof whatever becomes of validate, a kill of this script included
+  grep -qx proven "$PROOF" || printf 'proven\n' >> "$PROOF" || exit 70
   # The proof took its part of the budget: validate gets what is left of it now, and none starts on nothing
   if [ -n "$VBUDGET" ]; then
     left=$((VBUDGET - SECONDS)); [ "$left" -ge 1 ] || { : > "$OUT"; exit 124; }
     [ "$LIMIT" -le "$left" ] || LIMIT=$left
   fi
   MEM_KB=6291456 sbx provider "$EXAMPLE" "$LIMIT" "$MIB" "$L/out/validate.txt" "$TF" validate -no-color; rc=$?
-  cat "$L/out/validate.txt" "$L/out/validate.txt.err" > "$OUT" || exit 70
-  [ "$rc" != 3 ] || rc=1
+  cat "$L/out/validate.txt" "$L/out/validate.txt.err" > "$OUT" || { rm -f -- "$OUT"; exit 125; }
+  case "$rc" in 3 | 4) rc=1 ;; 125) rc=4 ;; esac # terraform's own 3 or 4, and the runner's output cap
   exit "$rc"
 fi
 
