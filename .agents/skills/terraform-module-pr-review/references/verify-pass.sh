@@ -49,12 +49,13 @@ DIR="$RUN/clone"
 CROOT="$(cd "$DIR" && pwd -P)"
 shift 2
 
-FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800; RESOLVED=
+FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800; RESOLVED=; UNCONFINED=
 PLANREC=; ADDRS=; HOSTED=; NOPLAN=
 NL='
 '
 while [ $# -gt 0 ]; do
   if [ "$1" = --no-plan ]; then NOPLAN=1; shift; continue; fi
+  if [ "$1" = --unconfined ] && [ "$CMD" = run ]; then UNCONFINED=1; shift; continue; fi
   case "$1" in
     --budget) BUDGET=${2:-} ;;
     --plan) PLANREC=${2:-} ;;
@@ -116,11 +117,16 @@ case "$CMD" in run) W="$RUN/verify" ;; *) W="$RUN/verify-$CMD" ;; esac
 if ! { rm -rf -- "$W" && mkdir -m 700 "$W"; }; then die "cannot create $W"; fi
 PGIDS=""
 VPT="" # terraform's TMPDIR, made below; removed here by its exact path only
+VBT="" # the socket directory of one sandboxed validate, the same
+drop_tmp() { # a directory of this pass under /tmp; a provider can have made files in it immutable on macOS
+  case "$1" in /tmp/vp.??????) chflags -R nouchg "$1" 2> /dev/null; chmod -R u+w "$1" 2> /dev/null; rm -rf -- "$1" ;; esac
+}
 stop_all() { # kill every process group this pass started, then remove the work files
   for g in $(printf '%s\n' "$PGIDS"); do kill -KILL -- "-$g" 2> /dev/null; done
   wait 2> /dev/null
+  [ -z "$VPT" ] || chflags -R nouchg "$W" 2> /dev/null # what a killed sandbox call left immutable, macOS
   rm -rf -- "$W"
-  case "$VPT" in /tmp/vp.??????) rm -rf -- "$VPT" ;; esac
+  drop_tmp "$VPT"; drop_tmp "$VBT"
 }
 trap stop_all EXIT
 trap 'stop_all; exit 130' INT TERM
@@ -417,7 +423,7 @@ print "$_\n" for sort keys %h;
 # hosts file, and 1 when a marker appears in the tree'"'"'s own files, else 0.
 CLASS_PL='
 use strict; use warnings;
-my ($outf, $hostf, $infiles) = @ARGV;
+my ($outf, $hostf, $infiles, $boxed) = @ARGV;
 my $text = do { local $/; open my $fh, "<", $outf or die; <$fh> } // "";
 my @hosts = do { open my $fh, "<", $hostf or die; map { chomp; $_ } grep { /\S/ } <$fh> };
 my @markers = ("failed to instantiate provider", "unrecognized remote plugin message",
@@ -432,7 +438,16 @@ for my $l (split /\n/, $text) {
 }
 my $env = 0;
 # A diagnostic that names a file and line is the configuration'"'"'s own, whatever stands beside it.
-my @located = grep { $_->{kind} eq "Error" && grep { /\A\s*on .+ line [0-9]+/ } @{$_->{lines}} } @diag;
+# The errors of its dependency graph name no place: the only ones validate prints without one, after
+# an init that passed, that are the configuration'"'"'s (Terraform 1.17 and 1.5 sources).
+my $graph = qr/\A\s*Error: (?:Cycle:|Self reference: )/;
+my @located = grep { $_->{kind} eq "Error" && ($_->{lines}[0] =~ $graph || grep { /\A\s*on .+ line [0-9]+/ } @{$_->{lines}}) } @diag;
+# Terraform 1.17 puts the members of a cycle on lines of their own
+if (@located && $located[0]{lines}[0] =~ /Error: Cycle:\s*\z/) {
+  my ($first, @rest) = @{$located[0]{lines}}; my @names;
+  for (@rest) { last if @names && !/\S/; push @names, $1 if /\A\s*(\S.*?)\s*\z/ }
+  $located[0]{lines}[0] = "$first " . join ", ", @names;
+}
 unless ($infiles || @located) {
   for my $g (grep { $_->{kind} eq "Error" } @diag) {
     my $t = lc join "\n", @{$g->{lines}};
@@ -443,6 +458,8 @@ unless ($infiles || @located) {
     }
   }
 }
+# In the sandbox a failure no diagnostic lays on the configuration can be the sandbox'"'"'s own.
+$env = 1 if $boxed && !@located;
 my ($line) = @located ? $located[0]{lines}[0] : grep { /\A\s*Error:/ } split /\n/, $text;
 ($line) = reverse grep { /\S/ } split /\n/, $text unless defined $line;
 $line //= "";
@@ -842,6 +859,8 @@ if [ -n "$ONLY" ]; then
 fi
 perl -e "$HOSTS_PL" "$FILES" > "$W/hosts.txt" || die "--files is not a JSON array of file objects"
 mkdir -p "$RUN/plugin-cache"
+# With every link resolved, as the sandbox names it: init links providers and modules by this path.
+RRUN="$(cd "$RUN" && pwd -P)"
 
 mkdir "$W/home"
 # The provider tree this run's acquisition unpacked (ladder-pass.md, Acquisition), checked against
@@ -870,14 +889,14 @@ KEEPNET="$KEEPNET SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE GIT_SSL_CAINFO GI
 TFENV=(env
   HOME="$W/home" TMPDIR="$VPT" NETRC=/dev/null TF_CLI_CONFIG_FILE=/dev/null
   AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-  TF_PLUGIN_CACHE_DIR="$RUN/plugin-cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
+  TF_PLUGIN_CACHE_DIR="$RRUN/plugin-cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
   TF_IN_AUTOMATION=1 TF_INPUT=0 CHECKPOINT_DISABLE=1 GIT_TERMINAL_PROMPT=0
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=2
   GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
   GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1=)
 # Each terraform run gets its data directory under the work area, never .terraform in the
 # clone, which the later mtf-facts reads of the clone would take in.
-TFD="$W/data/version"
+TFD="$RRUN/verify/data/version"
 T0=$SECONDS
 left() { echo $((BUDGET - (SECONDS - T0))); }
 LIMBUDGET=0
@@ -888,6 +907,51 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
   [ "$tl" -ge 1 ] || tl=1 # alarm 0 would mean no limit at all
   tk=$KEEPNET; [ "$1" != validate ] || tk=$KEEP
   run_capped "$tl" "$W/out.txt" "$td" perl -e "$KEEP_PL" "$tk" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" "$TFBIN" "$@"
+}
+# validate runs the providers the head chose, so it runs in the sandbox of ladder-pass.sh, proven
+# for each example first (verify-pass.md, Sandbox). Sets BOXED to 1 when it ran there, and UNPROVEN
+# to the reason when none could be proven: then nothing ran, or with --unconfined, which only the
+# user's authorization gives, validate ran as the user.
+BOXED=; UNPROVEN=; PROVEN=; REFUSED=
+# What this run knows of its sandbox, for a later run --unconfined of the same directory: "proven", which
+# ladder-pass.sh writes before it starts validate, so that no end of validate can lose it, and
+# "refused <example>" for each one whose sandbox failed after that. Such a run never drops the sandbox.
+BOXST="$RRUN/verify-sandbox.txt" # beside the work directory, which goes with this pass
+validate() { # tree root, example directory
+  BOXED=1; UNPROVEN=
+  tl=180; bl=$(left); LIMBUDGET=0
+  if [ "$bl" -lt "$tl" ]; then tl=$bl; LIMBUDGET=1; fi
+  [ "$tl" -ge 1 ] || tl=1
+  # The proof and terraform version have their own limits of 60 seconds each inside the outer one, which
+  # is what is left of the budget at most; validate itself gets what is left after them.
+  [ "$bl" -ge 1 ] || bl=1
+  ol=$((tl + 130)); [ "$ol" -le "$bl" ] || ol=$bl
+  mkdir -p "$TFD"; rm -f -- "$W/out.txt" "$W/out.txt.cap"
+  # A socket directory of this call alone: the provider may write it, and the next proof uses its own
+  VBT="$(mktemp -d /tmp/vp.XXXXXX)" && chmod 700 "$VBT" || { VBT=; UNPROVEN="sandbox unproven: plugin-socket"; return 1; }
+  run_capped "$ol" "$W/box.txt" / perl -e "$KEEP_PL" "PATH HOME" bash "$HERE/ladder-pass.sh" validate "$RUN" --tree "$1" \
+    --example "$1/$2" --data "$TFD" --terraform "$TFBIN" --tmp "$VBT" --timeout "$tl" --budget "$bl" --proof "$BOXST" --out "$W/out.txt"
+  vrc=$?; drop_tmp "$VBT"; VBT=
+  [ -n "$PROVEN" ] || ! grep -qx proven "$BOXST" || PROVEN=1
+  if [ -e "$W/box.txt.cap" ]; then : > "$W/out.txt.cap"; return 124; fi
+  case "$vrc" in
+    0 | 1) [ -f "$W/out.txt" ] && [ -n "$PROVEN" ] && return "$vrc" ;;
+    4 | 124 | 126) : > "$W/out.txt.cap"; return 124 ;; # the output, time or memory limit
+    125) return 125 ;; # no capture, of this command (CAP_PL) or of validate in it: no word about the code
+    3) # the fixed code for the record, which can become public; the full reason for the host's log
+      UNPROVEN="$(sed -n 1p "$W/out.txt" 2> /dev/null)"
+      echo "verify-pass.sh: $UNPROVEN: $(sed -n 2p "$W/out.txt" 2> /dev/null | tr -c ' -~' ' ')" >&2 ;;
+  esac
+  [ -n "$UNPROVEN" ] || UNPROVEN="the sandboxed command ended with status $vrc"
+  # This run has proven the sandbox on this host, so the fault lies in this run, perhaps in what an
+  # earlier example's provider did: no reason to run this one outside.
+  if [ -n "$PROVEN" ]; then REFUSED=1; UNPROVEN="$UNPROVEN, after a proven sandbox in this run: review again, and do not run it outside the sandbox"; return 1; fi
+  # Only a proof that was refused opens the way outside, not a command that broke off
+  [ "$vrc" = 3 ] || return 1
+  UNPROVEN="$UNPROVEN; the doctor says what to fix"
+  [ -n "$UNCONFINED" ] || return 1
+  BOXED=; UNPROVEN=
+  tf 180 "$1/$2" validate -no-color
 }
 side() { # init validate record line: one JSON object
   jq -cn --argjson init "${1:-null}" --argjson validate "${2:-null}" --arg record "$3" --arg line "$4" \
@@ -902,7 +966,7 @@ marked() { # tree root: true when a marker appears in its own files
 classify() { # output file, tree root: sets CLASS and LINE
   flag=0
   marked "$2" && flag=1
-  perl -e "$CLASS_PL" "$1" "$W/hosts.txt" "$flag" > "$W/class.txt"
+  perl -e "$CLASS_PL" "$1" "$W/hosts.txt" "$flag" "${3:-}" > "$W/class.txt"
   CLASS="$(sed -n 1p "$W/class.txt")"; LINE="$(sed -n 2p "$W/class.txt")"
 }
 limited() { # a command the budget, its time limit or the output cap stopped: the record
@@ -910,7 +974,7 @@ limited() { # a command the budget, its time limit or the output cap stopped: th
 }
 TFN=0
 verify() { # tree root, module root, example directory: sets SIDEJ, then drops an untracked lock file
-  TFN=$((TFN + 1)); TFD="$W/data/$TFN"
+  TFN=$((TFN + 1)); TFD="$RRUN/verify/data/$TFN"
   verify_side "$@"
   # removed only when git answers and does not track it: a git error keeps the file
   vl="$(cd "$1/$3" && git -c core.fsmonitor=false ls-files -- .terraform.lock.hcl 2> /dev/null)" \
@@ -953,12 +1017,13 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
     return
   fi
   if [ "$(left)" -le 0 ]; then SIDEJ="$(side 0 "" not-run-budget "")"; return; fi
-  tf 180 "$1/$3" validate -no-color
+  validate "$1" "$3"
   VALID=$?
+  if [ -n "$UNPROVEN" ]; then SIDEJ="$(side 0 "" not-run-environment "$UNPROVEN (verify-pass.md, Sandbox)")"; return; fi
   if [ "$VALID" -eq 125 ]; then SIDEJ="$(side 0 "$VALID" not-run-environment "")"; return; fi
   if [ "$VALID" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side 0 "" "$(limited)" "")"; return; fi
   [ "$VALID" -eq 0 ] && { SIDEJ="$(side 0 0 code-result "")"; return; }
-  classify "$W/out.txt" "$2"
+  classify "$W/out.txt" "$2" "$BOXED"
   if [ "$CLASS" = environment ]; then SIDEJ="$(side 0 "$VALID" not-run-environment "$LINE")"
   else SIDEJ="$(side 0 "$VALID" code-result "$LINE")"; fi
 }
@@ -1010,6 +1075,17 @@ case "$st" in
     echo "verify-pass.sh: $b" >&2 ;;
 esac
 
+# A path the sandbox's profile cannot hold: every command starts a copy in this run's directory.
+if [ -n "$TFBIN" ] && ! printf '%s\n' "$TFBIN" | LC_ALL=C grep -Eqx '/[A-Za-z0-9/._-]+'; then
+  mkdir -p "$RRUN/verify/bin" && cp -- "$TFBIN" "$RRUN/verify/bin/terraform" && TFBIN="$RRUN/verify/bin/terraform" || echo "verify-pass.sh: no copy of $TFBIN" >&2
+fi
+# A proof an earlier pass of this directory left counts, also one that was killed; a link there is no
+# record of ours and counts as one.
+if [ -L "$BOXST" ] || grep -qx proven "$BOXST" 2> /dev/null; then PROVEN=1; fi
+if [ -z "$UNCONFINED" ] || [ ! -f "$BOXST" ] || [ -L "$BOXST" ]; then
+  rm -f -- "$BOXST"; printf '%s' "${PROVEN:+proven$NL}" > "$BOXST" || die "cannot write $BOXST"
+fi
+
 TAB="$(printf '\t')"
 : > "$W/dirs.jsonl"
 while IFS="$TAB" read -r reason aff rel; do
@@ -1019,7 +1095,7 @@ while IFS="$TAB" read -r reason aff rel; do
       '{dir:$dir, reason:$reason, affected:$aff, head:null, base:null, outside:false}' >> "$W/dirs.jsonl"
     continue
   fi
-  BASEJ=null
+  BASEJ=null; REFUSED=
   if [ "$HAVE_TF" = 0 ]; then
     HEADJ="$(side "" "" terraform-absent "")"
   else
@@ -1044,6 +1120,7 @@ while IFS="$TAB" read -r reason aff rel; do
   fi
   jq -cn --arg dir "$rel" --arg aff "$aff" --argjson head "$HEADJ" --argjson base "$BASEJ" \
     '{dir:$dir, reason:"verified", affected:$aff, head:$head, base:$base, outside:false}' >> "$W/dirs.jsonl"
+  [ -z "$REFUSED" ] || printf 'refused %s\n' "$rel" >> "$BOXST"
 done < "$W/list.tsv"
 
 if ! { jq -n --arg head "$HEAD" --arg base "$BASESHA" --arg ver "$TFV" --slurpfile dirs "$W/dirs.jsonl" \

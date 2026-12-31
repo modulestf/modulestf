@@ -530,6 +530,18 @@ rp() { perl "$TMP/run.pl" "$TMP" "$1" "$2" 2097152 "$TMP/r.out" 131072 "${@:3}";
 check "the runner passes the exit status" "$([ "$(rp 10 1000 sh -c 'exit 3')" = 3 ]; echo $?)"
 check "the runner stops a command at its timeout" "$([ "$(rp 1 1000 sleep 30)" = 124 ]; echo $?)"
 check "the runner stops a command at its output cap" "$([ "$(rp 10 1000 sh -c 'while :; do echo xxxxxxxxxxxxxxxx; done')" = 125 ] && [ "$(wc -c < "$TMP/r.out" | tr -d ' ')" -le 1000 ]; echo $?)"
+rover() { [ "$(rp 10 1000 sh -c 'head -c 1200 /dev/zero')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 610 /dev/zero; head -c 610 /dev/zero >&2')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 500 /dev/zero; head -c 500 /dev/zero >&2')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 500 /dev/zero; head -c 499 /dev/zero >&2')" = 0 ]; }
+rover; check "the runner refuses output that reaches the cap of a command that ended at once, both streams counted together" $?
+# Output an earlier command left at the same path is not this one's: a child held back before it opens its files
+rstale() { sed 's/^  setpgid(0, \$anchor) or/  select undef, undef, undef, 0.4; setpgid(0, $anchor) or/' "$1" > "$TMP/run.pl"; head -c 900 /dev/zero > "$TMP/r.out"; cp "$TMP/r.out" "$TMP/r.out.err"; [ "$(rp 10 1000 true)" = 0 ]; }
+cp "$TMP/run.pl" "$TMP/run.keep"
+rstale "$TMP/run.keep"; check "the runner does not count what an earlier command left at its output path" "$([ $? = 0 ] && ! cmp -s "$TMP/run.keep" "$TMP/run.pl"; echo $?)"
+grep -v '^for my \$f (.*open my \$h' "$TMP/run.keep" > "$TMP/run.old"; check "the mutation that leaves it there is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.old" && ! rstale "$TMP/run.old"; echo $?)"
+grep -v '^\$rc = 125 if ' "$TMP/run.keep" > "$TMP/run.pl"; check "the mutation that looks at the cap only while the command runs is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
+perl -pe 's/\(-s \$out \/\/ 0\) \+ \(-s "\$out\.err" \/\/ 0\) >= \$cap/(-s \$out \/\/ 0) >= \$cap || (-s "\$out.err" \/\/ 0) >= \$cap/' "$TMP/run.keep" > "$TMP/run.pl"
+check "the mutation that counts each stream alone is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
+sed '/^my \$over = /s/>= \$cap/> $cap/' "$TMP/run.keep" > "$TMP/run.pl"; check "the mutation that lets output of the cap's exact size pass is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
+cp "$TMP/run.keep" "$TMP/run.pl"
 rp 10 1000 sh -c "sleep 30 & echo \$! > '$TMP/gc.pid'; exit 0" > /dev/null
 check "the runner kills what the command left in its group" "$(sleep 0.3; ! ps -p "$(cat "$TMP/gc.pid")" > /dev/null 2>&1; echo $?)"
 exec 7> "$TMP/fd7"
@@ -540,13 +552,24 @@ rfs() { perl "$TMP/run.pl" "$TMP" 10 100000 2097152 "$TMP/r.out" 2 sh -c "head -
 check "the file size limit counts 1024-byte blocks" "$([ "$(rfs 2048)" = 0 ] && [ "$(rfs 2049)" != 0 ] && [ "$(wc -c < "$TMP/big" | tr -d ' ')" -le 2048 ]; echo $?)"
 rp 10 1000 perl -MPOSIX -e 'my $p = fork; if ($p) { open my $f, ">", shift; print $f $p; close $f; sleep 1; exit 0 } POSIX::setsid(); sleep 30' "$TMP/ss.pid" > /dev/null
 check "the runner kills a descendant that left the group with setsid" "$(sleep 0.3; ! ps -p "$(cat "$TMP/ss.pid")" > /dev/null 2>&1; echo $?)"
+# A runner killed itself, as an interrupted caller kills it: its anchor ends the group.
+orphan() { # runner program: 0 when its command is gone within 3 seconds of the runner's death
+  rm -f "$TMP/or.pid"
+  perl "$1" "$TMP" 30 1000 2097152 "$TMP/or.txt" 65536 perl -e 'open my $f, ">", shift; print $f $$; close $f; sleep 20' "$TMP/or.pid" & local r=$! n=0 c
+  while [ ! -s "$TMP/or.pid" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+  c="$(cat "$TMP/or.pid")"; kill -KILL "$r"; wait "$r" 2> /dev/null; sleep 3
+  ! ps -p "$c" > /dev/null 2>&1 || { kill -KILL "$c"; return 1; }
+}
+check "a killed runner leaves no command behind" "$(orphan "$TMP/run.pl"; echo $?)"
+perl -pe 's/while \(1\) \{ sleep 1; kill "KILL", 0 if getppid != \$pp \}/sleep 1 for 1 .. 20/' "$TMP/run.pl" > "$TMP/run-anchor.pl"
+check "runner self-check: an anchor that outlives the runner is caught" "$(! cmp -s "$TMP/run.pl" "$TMP/run-anchor.pl" && ! orphan "$TMP/run-anchor.pl" 2> /dev/null; echo $?)"
 # The provider sweep: a process whose executable lies under LADDER_SWEEP dies, however it
 # was started; here a double fork that leaves the tree before any poll can see it.
 mkdir -p "$TMP/sw"
 if [ "$OS" = linux ]; then cp /bin/sleep "$TMP/sw/sleep"
 elif command -v cc > /dev/null 2>&1; then printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$TMP/sw/s.c" && cc -o "$TMP/sw/sleep" "$TMP/sw/s.c" 2> /dev/null; fi
 if [ -x "$TMP/sw/sleep" ]; then
-  rc="$(LADDER_SWEEP="$TMP/sw" rp 10 1000 perl -MPOSIX -e 'fork and exit; POSIX::setsid(); fork and exit; exec $ARGV[0], 30' "$TMP/sw/sleep")"
+  rc="$(LADDER_SWEEP="$TMP/none:$TMP/sw" rp 10 1000 perl -MPOSIX -e 'fork and exit; POSIX::setsid(); fork and exit; exec $ARGV[0], 30' "$TMP/sw/sleep")"
   check "the runner kills a process run from the provider tree that left its tree" "$(sleep 0.3; [ "$rc" = 0 ] && ! ps -A -o comm= | grep -qF "$TMP/sw/sleep"; echo $?)"
 else
   echo "skip the provider sweep check: no C compiler to build a test binary"
