@@ -127,6 +127,9 @@ touch "$2/probe-was-here"
 if [ "${PROBE:-ok}" = ok ]; then echo "canary: denied"; echo "sandbox proven ${SBX_NAME:-sandbox-exec}"; exit 0; fi
 [ "${PROBE-}" = empty ] && exit 1
 [ "${PROBE-}" = status ] && { echo "sandbox proven sandbox-exec"; exit 1; }
+if [ "${PROBE-}" = tidy ]; then # what the probe made outside its run directory goes with its own TERM trap
+  : > "$STUB_LOG.sock"; trap 'rm -f "$STUB_LOG.sock"; exit 143' TERM; echo $$ > "$STUB_LOG.child"; sleep 30 > /dev/null 2>&1; exit 1
+fi
 if [ "${PROBE-}" = hang ]; then # a child in the probe's process group, then a wait that holds no output
   sleep 300 > /dev/null 2>&1 &
   echo "$! $$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1
@@ -313,6 +316,19 @@ c_facts_nofeat() { go FACTS_FEAT=flag:affected:module-root FACTS_V=v99.0.0; [ "$
 c_no_sbx_os() { go STUB_OS=FreeBSD; [ "$RC" = 1 ] && fixafter "FAIL sandbox: no sandbox for FreeBSD" "review on macOS or Linux" && ! grep -q '^probe' "$TMP/log"; }
 c_probe_empty() { go PROBE=empty; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe gave no output" "restore /usr/bin/sandbox-exec, which macOS ships" && clean; }
 c_probe_status() { go PROBE=status; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe ended with status 1" "restore /usr/bin/sandbox-exec, which macOS ships"; }
+c_probe_tidy() { # INT, TERM and the time limit let the probe remove what it made elsewhere
+  local cp="$TMP/ty.sh" keep="$DOC" s=0 sig
+  perl -pe 's/limit 360 bash/limit 4 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  for sig in INT TERM limit; do
+    mkskill "$TMP/ty" "$cp"; DOC="$TMP/ty/doctor.sh"; rm -f "$TMP/log.child" "$TMP/log.sock"
+    go bg=1 PROBE=tidy; DOC="$keep"
+    for _ in $(seq 100); do [ -s "$TMP/log.child" ] && break; sleep 0.1; done
+    [ -e "$TMP/log.sock" ] || return 1
+    case "$sig" in INT) kill -INT -- "-$BGPID" ;; TERM) kill -TERM "$BGPID" ;; esac
+    wait "$BGPID"; [ ! -e "$TMP/log.sock" ] || s=1
+  done
+  rm -f "$TMP/log.sock"; return "$s"
+}
 c_probe_term() { # TERM during the probe: the run directory goes with the doctor
   local cp="$TMP/tt.sh" keep="$DOC" s=1 child
   perl -pe 's/limit 360 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
@@ -514,7 +530,7 @@ c_bash32() { # the script parses and runs its version checks under the shell mac
 
 CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_apt_root c_noapt c_terraform c_terraform_linux
 c_gh_missing c_gh_nobrew c_gh_linux c_gh_no_slurp c_gh_no_slurp_linux c_gh_no_slurp_other c_gh_slurp_ok c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_multiline c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_inst_fix_space c_inst_fix_apos c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing c_bwrap_unproven c_bwrap_perm c_loopback c_other_perm c_proc_masked c_no_userns c_setuid_hint c_probe_ctrl
-c_sbx_unproven c_probe_empty c_probe_status c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_int_timeout c_probe_timeout c_timeout_unused c_probe_orphan c_probe_deaf c_probe_killed c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
+c_sbx_unproven c_probe_empty c_probe_status c_probe_tidy c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_int_timeout c_probe_timeout c_timeout_unused c_probe_orphan c_probe_deaf c_probe_killed c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
 for c in $CASES; do "$c"; r=$?; [ "$r" = 0 ] || { echo "--- $c"; cat "$TMP/out"; }; check "$c" "$r"; done
 
 r=0; n=0
@@ -627,6 +643,7 @@ mutate "no EXIT trap" 's/^trap cleanup EXIT\n//m' c_probe_term
 mutate "an unresolved TMPDIR taken" 's/\|\| die "TMPDIR is not a writable directory"/|| true/' c_tmpdir
 # A case that skips passes; its mutation runs only where the case runs.
 [ "$(id -u)" = 0 ] || mutate "a TMPDIR that is not writable taken" 's/ &&\n  \[ -w "\$tmp_root" \] \|\|/ ||/' c_tmpdir_ro
+mutate "a probe killed before it can clean up" 's/kill "TERM", -\$pid;/kill "KILL", -\$pid;/' c_probe_tidy
 mutate "no INT handler in limit" 's/^    \$SIG\{INT\} = sub[^\n]*\n//m' c_probe_int
 mutate "the probe given a run directory of another shape" 's/\/pr-review\.XXXXXX/\/doctor.XXXXXX/' c_probe_dir
 mutate "the probe directory kept" 's/rm -rf -- "\$d"; \}; d=""; \}/:; }; d=""; }/' c_probe_dir
@@ -668,7 +685,7 @@ mutate "GITHUB_ACTIONS not read" 's/\$\{GITHUB_ACTIONS-\}//' c_ci_actions
 mutate "GITHUB_RUN_ID not read" 's/\$\{GITHUB_RUN_ID-\}//' c_ci_runid
 mutate "the profile pattern of prepare" 's/\^\[A-Za-z0-9_\]\[A-Za-z0-9_-\]\{0,63\}\$/^[A-Za-z0-9][A-Za-z0-9_.+=,@-]{0,63}\$/' c_usage
 mutate "an OS with no sandbox not failed" 's/^if \[ -z "\$sbx" \]; then bad sandbox "no sandbox for \$OS" "review on macOS or Linux"\nelif/if/m' c_no_sbx_os
-mutate "the probe killed without its process group" 's/kill "KILL", -\$pid/kill "KILL", \$pid/' c_probe_timeout
+mutate "the probe killed without its process group" 's/kill "(TERM|KILL)", -\$pid/kill "$1", \$pid/g' c_probe_timeout
 mutate "the timeout reason dropped" 's/elif \[ "\$rc" = 124 \]; then/elif false; then/' c_probe_timeout
 mutate "the empty probe reason dropped" 's/\$\{why:-probe gave no output\}/\$why/' c_probe_empty
 mutate "the docker presence dropped" 's/^elif ! command -v docker > \/dev\/null 2>&1; then\n[^\n]*\n//m' c_docker_absent

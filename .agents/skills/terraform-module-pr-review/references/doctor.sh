@@ -61,13 +61,17 @@ note() { echo "note $1: $2"; fixes "$3"; }
 # limit, which then exits 124, or on INT or TERM. Always perl, never timeout: GNU timeout moves
 # itself and the command out of the terminal's foreground group, where Ctrl-C does not reach them.
 limit() {
-  perl -e 'use POSIX qw(setpgid); my $s = shift; my $pid = fork; defined $pid or exit 125;
+  perl -e 'use POSIX qw(setpgid WNOHANG); my $s = shift; my $pid = fork; defined $pid or exit 125;
     if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
     setpgid($pid, $pid);
-    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124 };
+    # TERM first, so the probe removes what it made outside its run directory, then KILL within 3 seconds.
+    my $end = sub { $SIG{$_} = "IGNORE" for qw(INT TERM ALRM); kill "TERM", -$pid;
+      for (1 .. 30) { last if waitpid($pid, WNOHANG); select undef, undef, undef, 0.1 }
+      kill "KILL", -$pid; waitpid($pid, 0); exit shift };
+    $SIG{ALRM} = sub { $end->(124) };
     # INT and TERM reach this parent, not the group it made: it ends that group before itself.
-    $SIG{INT} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 130 };
-    $SIG{TERM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143 };
+    $SIG{INT} = sub { $end->(130) };
+    $SIG{TERM} = sub { $end->(143) };
     alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
 }
 needs() { # check, tool...: 0 when each tool is installed, else the check's fixed FAIL line
