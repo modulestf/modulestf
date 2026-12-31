@@ -547,8 +547,11 @@ carry() { # round just reviewed: adds a carry record for each finding of its rev
   local k
   [ -f "$RUN/decisions.json" ] || return 0
   in_force || return 1
-  for k in 0 $(counted_rounds "$1"); do findings_at "$k" | J -c 'include "fix-run"; map(finding)'; done | jq -s -c . > "$RUN/ledger/reviews" || return 1
-  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --argjson k "$1" 'include "fix-run"; . + ($r[0] as $r | $r[-1] | carries($f[0]; $r; $k))' > "$RUN/dc.tmp" &&
+  # Every finding of every review speaks for what a block held, one nobody can edit for here included; only one to edit for takes an answer over.
+  for k in 0 $(counted_rounds "$1"); do
+    if [ "$k" = 0 ]; then findings_at 0; else jq '.attributable + .unattributed' "$RUN/rounds/$k/review.json"; fi | J -c 'include "fix-run"; map(finding)'
+  done | jq -s -c . > "$RUN/ledger/reviews" && findings_at "$1" | J 'include "fix-run"; map(finding)' > "$RUN/ledger/now" || return 1
+  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --slurpfile n "$RUN/ledger/now" --argjson k "$1" 'include "fix-run"; . + ($n[0] | carries($f[0]; $r[0]; $k))' > "$RUN/dc.tmp" &&
     mv -- "$RUN/dc.tmp" "$RUN/decisions.json"
 }
 closed_items() { # [round being compared]: the ids a counted round closed, as JSON
@@ -650,6 +653,7 @@ cmd_decide() {
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
   trust_record
   echo "decided: $id: $ch"
+  jq -r '[.covers[] | select(.old | not)] | select(length > 0) | "this answer also stands for \(map(.id) | join(", ")), whose answer it takes the place of: a round follows it there too"' "$RUN/new.tmp"
   J -r --arg r "$RUN" 'include "fix-run"; .id as $i | .others[] | "also stands on this block: your answer on \(.item | shown): \(.choice | shown); both bind the round. When the user says that the new one takes its place: decide \($r) --item \($i | shown) --choice <the user\u0027s words> --replaces \(.item | shown)"' "$RUN/new.tmp"
   permissions
   [ "$ki" = true ] || ! jq -e --arg id "$id" 'any(.[]; .id == $id and .person)' "$RUN/di.tmp" > /dev/null ||
@@ -1940,8 +1944,8 @@ cmd_gate() {
     # Every answer a later finding of the run took over, with each text whole, also when the last review has none: the push is
     # the user's last chance to object.
     J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile i "$RUN/gate/items.json" 'include "fix-run"; carried_over($i[0]; $no; $r)' "$RUN/in-force.json"
-    open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
-      + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end),
+    open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(place)"
+      + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end) + ": \(.text | split("\n")[0][:300] | shown)",
       (select(.source == "finding") | (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
     refused_removals | sed 's/^/removal refused at commit, not made: /'
     wrapper_dirs HEAD | awk '{ l = l (NR > 1 ? ", " : "") $0 } END { if (NR) print "not validated: " l ", which no step of this run validates" }'

@@ -240,20 +240,24 @@ def block_of: if . == null then null else fromjson | .[0:3] | if .[2] == "" then
 # question}, done when the round's work is in the tree and counted when it was reviewed too; refused the addresses a
 # commit was refused for, {round, address}; gone what the pull request adds and the tree lost. Output {at, decisions,
 # carries, said, open_removals}, at the last reviewed round. Each decision has:
-# - items, the item it was made on and each finding that took it over; replaced, once a later record says so, for good;
+# - seen, {id, text} of each finding the user gave it for: the item, and those whose answer the user let it take the place
+#   of (covers); texts, those and each finding that took it over; items, the ids of all, with those of a covers entry that
+#   is old, an earlier finding whose answer the item had taken over: the user answered other words there; replaced, once a later record says so, for good;
 # - remove and keep, the addresses it still lets go or keeps, until a later decision names the address the other way;
 #   lost, those, {address, was, by};
 # - held: the tree has it already, since a round applied it or an address it let go is gone;
 # - row, the latest counted round's answer after it; state: replaced, held, open (no counted round acted on it)
 #   or done.
-# Each entry of said has pending, a question no answer on its finding came after, and removal.
+# Each entry of said has removal, a removal it was refused for and nobody allowed since, and pending: it is that or a
+# question, and no answer on its finding came after.
 def in_force:
   . as $l | [.records[] | select(.kind == "decision")] as $dc
   # A carry of a round with no review is one a stop left behind: it speaks of nothing.
   | [.records[] | select(.kind == "carry" and (.round | IN($l.reviewed[])))] as $ca
   | [$dc[].replaces[]] as $out
   | [range($dc | length) as $k | $dc[$k] | . as $x | $dc[$k + 1:] as $later
-     | .items = [.item, ($ca[] | select(.decision == $x.id) | .item)] | .items as $its
+     | .seen = [{id: .item, text}, (.covers[]? | select(.old | not))] | .texts = .seen + [$ca[] | select(.decision == $x.id) | {id: .item, text}]
+     | .items = [.texts[].id, (.covers[]? | select(.old) | .id)] | .items as $its
      | [$l.said[] | select(.round > $x.rounds and (.id | IN($its[])))] as $rows
      | .replaced = (.id | IN($out[]))
      | .lost = [("remove", "keep") as $was | $x[$was][] as $a | [$later[] | select(.[{remove: "keep", keep: "remove"}[$was]] | index($a))] | last | select(.) | {address: $a, $was, by: .item}]
@@ -265,51 +269,49 @@ def in_force:
   | [$d[].remove[]] as $may
   | [$l.refused[] | select(.address | IN($may[]) | not)] as $no
   | {at: ($l.reviewed | max), gone: $l.gone, decisions: $d, carries: $ca, open_removals: ([$no[].address] | unique),
-     said: [$l.said[] | . as $s
-       | .pending = ((.decision | IN("needs-decision", "unclear")) and (any($d[]; .rounds >= $s.round and any(.items[]; . == $s.id)) | not)) | .removal = ((.counted | not) and .decision == "apply" and (.round | IN($no[].round)))]};
+     said: [$l.said[] | . as $s | .removal = ((.counted | not) and .decision == "apply" and (.round | IN($no[].round)))
+       | .pending = ((.removal or (.decision | IN("needs-decision", "unclear"))) and (any($d[]; .rounds >= $s.round and any(.items[]; . == $s.id)) | not))]};
 # The decision that stands on the item $id, or null. Input: the output of in_force.
 def stands_on($id): [.decisions[] | select((.replaced | not) and any(.items[]; . == $id))] | last;
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
-# Input: a review's findings, as finding gives them; $f the output of in_force, $reviews the findings of every review up to
-# this one, itself included, $round its round. The carry records to add: a finding takes over the decision made on its
-# rule, file and named block, whatever its words and severity, unless one of the reviews holds two such findings.
+# Input: a review's findings to edit for, as finding gives them; $f the output of in_force, $reviews every finding of every
+# review up to this one, itself included, those that are not to edit for among them, $round its round. The carry records to add: a finding takes over the decision made on its
+# rule, file and named block, whatever its words and severity. When one of the reviews holds two such findings, it takes
+# over only the decision made on or for the same words, and none when a review holds those words there twice.
 def carries($f; $reviews; $round):
-  [$reviews[] | map(.fingerprint | block_of // empty) | counts | to_entries[] | select(.value > 1) | .key | fromjson] as $twice
-  | [.[] | (.fingerprint | block_of) as $b | select($b != null and ($b | IN($twice[]) | not))
-     | ([$f.decisions[] | select((.replaced | not) and (.fingerprint | block_of) == $b)] | last) as $d | select($d)
+  def twice(g): [$reviews[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
+  def worded: . as $i | .fingerprint | block_of // empty | [., $i.text];
+  twice(.fingerprint | block_of // empty) as $two | twice(worded) as $same
+  | [.[] | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
+     | ([$f.decisions[] | select((.replaced | not) and (.fingerprint | block_of) == $b and (($b | IN($two[]) | not) or any(.texts[]; .text == $t)))] | last) as $d | select($d)
      | {kind: "carry", $round, item: .id, decision: $d.id, file, line, text, fingerprint}];
 # Input: a round's items; $f the output of in_force. decided: the decision that stands on the item, with earlier, the item it
 # was made on, when that is another id, and before, that item's text, when its words were others. answered: the user's last
 # answer on another finding of the same rule and file of an earlier review, {item, text, choice}, offered as a choice and never taken. rows: every
-# answer of the maintainer on the item, with own, since a question stays open until the user answers that item, and what a round left open on a finding of the rule and
-# file that this review no longer has. It is the item's own by its id or that of a finding whose answer of the user it took over, and,
-# of the findings this review no longer has, by the block when one finding of this review and one of those share it: of two on
-# one block nobody can say whose it is. Of those findings the latest round counts, and each question the user has not answered.
+# answer of the maintainer on the item, own: by its id or that of a finding whose answer of the user it took over; and, while
+# no answer of the user stands on the item, each pending one on a finding of the rule and file that this review no longer has.
+# Those are shown and keep the item open, and decide nothing else about it: nobody can say whose they are.
 def with_decisions($f): . as $now
   | map(. as $i | (.fingerprint | block_of) as $b | (.fingerprint | rule_of) as $u | ($f | stands_on($i.id)) as $d
     | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove}
-        + (if $d.item == .id then {} else {earlier: $d.item} end) + (if $d.text == .text then {} else {before: $d.text} end) end)
+        + (([$d.seen[] | select(.text == $i.text)] | (map(select(.id == $i.id)) + .)[0]) as $s | if $s == null then {earlier: $d.item, before: $d.text} elif $s.id == $i.id then {} else {earlier: $s.id} end) end)
     | .carried = ($d != null and $d.held and .decided.before == null)
     # Asked because an answer of an earlier review stands or stood on the rule and file: a new answer there does not end it.
     | .answered = (if $d != null or $u == null or (any($f.decisions[]; .basis < $f.at and (.fingerprint | rule_of) == $u) | not) then null
         else [$f.decisions[] | select((.replaced | not) and (.fingerprint | rule_of) == $u) | {item, text, choice: words}] | last end)
-    | [$f.said[] | select(.id == $i.id or (.id | IN(($d.items // [])[])))] as $by_id
-    | ([$f.said[] | select($b != null and (.fingerprint | block_of) == $b and (.id | IN($now[].id, $by_id[].id) | not))] | (map(.round) | max) as $l | map(select(.round == $l or .pending))) as $by_block
-    | ($by_id + (if ($by_block | map(.id) | unique | length) == 1 and ([$now[] | select((.fingerprint | block_of) == $b)] | length) == 1 then $by_block else [] end) | map(.own = true)) as $own
-    | .rows = ($own + ([$f.said[] | . as $s | (.fingerprint | block_of) as $sb
-        | select($d == null and $u != null and (.fingerprint | rule_of) == $u and (.id | IN($now[].id, $own[].id) | not)
-            and ($sb == null or $sb == $b or (any($now[]; (.fingerprint | block_of) == $sb) | not))
-            and (.removal or (.decision | IN("needs-decision", "unclear"))))]
-        | (map(.round) | max) as $l | map(select(.round == $l or .pending)))));
+    | [$f.said[] | select(.id == $i.id or (.id | IN(($d.items // [])[]))) | .own = true] as $own
+    | .rows = ($own + [$f.said[] | (.fingerprint | block_of) as $sb
+        | select(.pending and $d == null and $u != null and (.fingerprint | rule_of) == $u and (.id | IN($now[].id, $own[].id) | not)
+            and ($sb == null or $sb == $b or (any($now[]; (.fingerprint | block_of) == $sb) | not)))]));
 def carried_out: "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there";
 # Input: a round's items. The item an answer on $id is for: the one of that id, or the one that took over the answer made on it.
 def same_item($f; $id): ($f | stands_on($id)) as $o | if any(.[]; .id == $id) then $id else [.[].id | select(IN(($o.items // [])[]))] | last end;
 # Input: a round's items. Why no answer on $id is taken, whatever its addresses, or null: the one test for decide and for
 # the gate, which says how to give another answer.
 def no_answer($f; $id): ($f | stands_on($id)) as $o | same_item($f; $id) as $same | ([.[] | select(.id == $same)] | first) as $i
-  | if $o.held == true and ($i == null or $i.text == $o.text) then carried_out
+  | if $o.held == true and ($i == null or any($o.seen[]; .text == $i.text)) then carried_out
     elif $same == null
     then "no open item \($id), so nothing is recorded: decisions lists the ids of the last review; for another answer on an item this run has closed, do not push, start a new run and give the answer there"
     elif $same != $id and $o.held
@@ -317,10 +319,12 @@ def no_answer($f; $id): ($f | stands_on($id)) as $o | same_item($f; $id) as $sam
     else null end;
 # The addresses the decisions of the ids $ids still let go, but for those the tree lost already: a new answer names each.
 def unsaid($f; $ids): [$f.decisions[] | select(.id | IN($ids[])) | .remove[]] - $f.gone | unique;
-# Input: a round's items. What a decision on $id with these addresses meets: {id, replaces, others, text, fingerprint} to
+# Input: a round's items. What a decision on $id with these addresses meets: {id, replaces, covers, others, text, fingerprint} to
 # record it on that item, with was, the id the user named, when that was an earlier finding whose answer the item took over;
 # or {refuse}. It replaces the answer made on the item or taken over by it, and those on the items $also, which the user
-# named. No answer is replaced for its block: others are those that stand on the same block, to be named to the user.
+# named; it covers each finding those named were given for or taken over by, {id, text}, so no round goes back to the fix the
+# user declined there, and as old each earlier finding, so what a round said of one holds on.
+# No answer is replaced for its block: others are those that stand on the same block, to be named to the user.
 def take($f; $id; $addresses; $gone; $also): . as $now | same_item($f; $id) as $same
   | ([$now[] | select(.id == $same)] | first) as $i | ($i.fingerprint | block_of) as $b
   | [$f.decisions[] | select(.replaced | not)] as $st
@@ -334,9 +338,9 @@ def take($f; $id; $addresses; $gone; $also): . as $now | same_item($f; $id) as $
     then {refuse: "--replaces names no answer that stands on the block of \($same), so nothing is recorded"}
     elif ($unsaid | length) > 0
     then {refuse: "an earlier answer on this item lets \($unsaid | join(", ")) go, so nothing is recorded: ask the user about each address and name it with --keep or --remove"}
-    else {id: $same, replaces: [($own + $named)[].id], others: [$near[] | select(.id | IN($named[].id) | not) | {item, choice: words}], text: $i.text, fingerprint: $i.fingerprint} + (if $same == $id then {} else {was: $id} end) end;
+    else {id: $same, replaces: [($own + $named)[].id], covers: ([$named[].texts[]] | . + ([($own + $named)[].items[] | select(. != $same)] - map(.id) | unique | map({id: ., old: true}))), others: [$near[] | select(.id | IN($named[].id) | not) | {item, choice: words}], text: $i.text, fingerprint: $i.fingerprint} + (if $same == $id then {} else {was: $id} end) end;
 # Input: {basis, rounds, choice, remove, keep, keep_inputs}, the user's answer; $records the log, $t what take gave. The record.
-def decision($records; $t): {kind: "decision", id: "D\([$records[] | select(.kind == "decision")] | length + 1)", item: $t.id} + . + ($t | {replaces, text, fingerprint});
+def decision($records; $t): {kind: "decision", id: "D\([$records[] | select(.kind == "decision")] | length + 1)", item: $t.id} + . + ($t | {replaces, covers, text, fingerprint});
 # An item in one line, its text whole.
 def place: "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end);
 def at: "\(place): \(.text | split("\n") | join(" ") | shown)";
@@ -349,7 +353,7 @@ def carried_over($now; $no; $run): . as $f | .decisions as $d
   | def next($i): ([$d[] | select(.replaces | index($i))] | last) as $n | if $n == null then null else (next($n.id) // $n) end;
     $d[] | . as $x | [$f.carries[] | select(.decision == $x.id)] | select(length > 0) | . as $c
     | "your answer on \($x.item | shown): \($x | words | shown)",
-      ([$x | {text, at: "\(.item | shown)"}] + map({text, at: (.id = .item | place)}) | reduce .[] as $t ([]; if any(.[]; .text == $t.text) then map(if .text == $t.text then .at += ", " + $t.at else . end) else . + [$t] end)
+      ([$x.seen[] | {text, at: "\(.id | shown)"}] + map({text, at: (.id = .item | place)}) | reduce .[] as $t ([]; if any(.[]; .text == $t.text) then map(if .text == $t.text then .at += ", " + $t.at else . end) else . + [$t] end)
         | .[] | "  for \(.at):", (.text | split("\n")[] | "    | " + shown)),
       (next($x.id) as $n | ([$c[].item | select(. as $i | any($now[]; .id == $i))] | last) as $i
        | if $n != null then "  replaced since by your answer on \($n.item | shown): \($n | words | shown)"
@@ -379,14 +383,14 @@ def with_state:
   map(.rows as $rows | (.decided.rounds // -1) as $dr
     | .person = (any($rows[]; .own and .reason == "wrapper-inputs") and (.decided.keep_inputs != true or any($rows[]; .round > $dr)))
     | .open = (if (.apply | not) then null
-        elif any($rows[]; .round > $dr and (.decision | IN("needs-decision", "unclear"))) then "the last round left it to the user"
-        elif any($rows[]; .round > $dr and .removal) then "commit refused a removal that this item may have asked for"
+        elif any($rows[]; .pending and (.removal | not)) then "the last round left it to the user"
+        elif any($rows[]; .pending) then "commit refused a removal that this item may have asked for"
         elif .answered != null then "you answered a finding of this rule in this file before, and this one may be another"
         elif .decided == null and .source == "finding" and (.text | test("\nFix: needs decision:")) then "its fix is a choice"
         elif .decided == null and .removes != null then "its fix removes what the pull request adds: \(.removes | shown)"
         else null end)
     # A question of another finding is shown as that finding's, never as the item's own.
-    | .question = ([$rows[] | select(.own) | .question | strings] + [$rows[] | select((.own | not) and .question != null) | "on \(.id), a finding of an earlier review: \(.question)"] | if length == 0 then null else join("\n") end)
+    | .question = ([$rows[] | select(.own) | .question | strings] + [$rows[] | select(.own | not) | (.question // (select(.reason == "wrapper-inputs") | "its fix changes the inputs of a module with a generated wrapper, which only a person can do")) as $q | "on \(.id), a finding of an earlier review: \($q)"] | if length == 0 then null else join("\n") end)
     | del(.removes, .rows)
     | if .person then .apply = false else . end);
 # --- What the facts engine reports (write-path.md, Declarations) --------------------------------
