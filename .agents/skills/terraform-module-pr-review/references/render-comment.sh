@@ -120,6 +120,10 @@
 #   without it Check A's reading clears nothing. One on a provider carries "floor_move", "raised" or
 #   "other", and only "raised" is cleared. The run file may carry "prefix", the module root prefix of
 #   host.json, any other refused: host-pass.sh accept --run reads it, since it has no host.json.
+#   A Terraform floor in an example may carry "example_floor", the example's directory, when that
+#   example planned at the head. The run file's coverage must name it too, in the optional "planned", the
+#   examples whose own plan succeeded (verdict.md, Terraform floors in examples): then it is no rule 4
+#   unknown, and the verdict approve with nits at best.
 #   The caps are per tier: STANDARD 700, 500 and 600 characters for the assessment, a summary and
 #   a fix, COMPACT 350 in one paragraph, 200 and 250, or 600 for a fix that starts with
 #   "needs decision:". Text over a COMPACT cap renders STANDARD in place of COMPACT, and one line

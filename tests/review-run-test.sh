@@ -950,6 +950,30 @@ if mutation_control "the run file prefix dropped" t_rf_prefix "$RR"; then
     ! t_rf_prefix "$prefix_mutant/review-run.sh"
   check "self-check: the run file prefix dropped is caught" $?
 fi
+# The run file names the examples whose own plan succeeded, so a covered example whose plan failed as it
+# did at the base is not among them (verdict.md, Terraform floors in examples).
+rf_planned() { # review-run.sh copy -> the planned key of the run file it builds from a coverage of every kind
+  local d="$TMP/rfl"; rm -rf "$d"; mkdir -p "$d"; echo '{"dirs": []}' > "$d/selection.json"; echo '[]' > "$d/skipped.json"
+  jq -n '{class: "partial", inert: false, unplanned: [{dir: "examples/d", reason: "budget"}], examples: [
+    {dir: "examples/c", head: "planned-no-changes", base: null}, {dir: "examples/b", head: "code-error", base: "reproduces at base"},
+    {dir: "examples/a", head: "planned", base: null}, {dir: "examples/d", head: "budget", base: null}]}' > "$d/coverage.json"
+  ( export RUN="$d" PREFIX="" TRIAGE=false; bash -c "$(awk '/^build_run_file\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1")
+    plan_mode() { :; }; floors_of() { return 1; }; needs_tests() { return 1; }; GAPS_JQ='[]'; build_run_file null" ) 2> /dev/null | jq -c '.coverage | [.planned, .class]'
+}
+t_rf_planned() { [ "$(rf_planned "$1")" = '[["examples/a","examples/c"],"partial"]' ]; }
+t_rf_planned "$RR"; check "render: the run file names the examples that planned, and not one that failed as at the base" $?
+rmut_checked() { # name, Perl substitution, case taking the script path
+  local d="$TMP/mutate-review-run" copy="$SK/review-run-checked-mut.sh" status
+  mutation_control "$1" "$3" "$RR" || return 1
+  mkdir -p "$d"; cp "$RR" "$d/"
+  mutate_files "$1" "$2" "$SK" "$d" review-run.sh ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  cp "$d/review-run.sh" "$copy"
+  "$3" "$copy" > /dev/null 2>&1; status=$?
+  rm -f "$copy"
+  check "self-check: $1 is caught" "$([ "$status" != 0 ]; echo $?)"
+}
+rmut_checked "every example named as planned" 's/ \| select\(\.head \| IN\(\\"planned\\", \\"planned-no-changes\\"\)\)//' t_rf_planned
 DEPTH_STUB=deep prep
 SCHEMA_STUB=floorsmany with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-flmany"
@@ -3104,6 +3128,30 @@ t_swap() { # review-run.sh copy -> 0 when no module root call took the tree
 }
 t_swap "$RR"; check "prepare: a module root under a link in the merge base worktree takes the files list" $?
 rmut "prepare not checking the module root of the tree" 's/\[ "\$new_module" = true \] \|\| ! base_root_ok "\$prefix" \|\| bmod=/[ "\$new_module" = true ] || bmod=/' t_swap
+# --repository-root (behaviour-pass.md, Example Floors): classify gets it only when both trees are the
+# whole repository, so with no module root prefix and a merge base tree that holds the module root.
+rroot_log() { [ "$(grep -c '^behaviour classify ' "$STUB_LOG")" -ge 1 ] && [ "$(grep -c -- '--repository-root' "$STUB_LOG")" = "$1" ]; }
+t_rroot() { # review-run.sh copy -> 0 when the root module's classify got the flag beside its base tree
+  mkrepo widget; ghfiles open false APPROVED; : > "$STUB_LOG"; mrprep "$1" ""; local s=1
+  rroot_log 1 && grep -q "^behaviour classify .*--dir $RUN/clone .*--base $RUN/base --repository-root " "$STUB_LOG" && s=0
+  run_rr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+}
+t_rroot_pfx() { # neither the module root run nor the depth's run on the repository root gets it
+  mbt_setup; : > "$STUB_LOG"; mrprep "$1" ""; local s=1
+  rroot_log 0 && grep -q "^behaviour classify .*--base $RUN/base/modules/a " "$STUB_LOG" && s=0
+  run_rr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+}
+t_rroot_new() { # a new module has no base tree for classify
+  mkempty widget; ghfiles open false APPROVED; : > "$STUB_LOG"; mrprep "$1" ""; local s=1
+  rroot_log 0 && s=0
+  run_rr cleanup "$RUN" > /dev/null 2>&1; return "$s"
+}
+t_rroot "$RR"; check "prepare: classify on a repository's root module gets --repository-root beside the merge base tree" $?
+t_rroot_pfx "$RR"; check "prepare: no classify run gets --repository-root under a module root prefix" $?
+t_rroot_new "$RR"; check "prepare: a new module's classify gets no --repository-root" $?
+rmut_checked "classify not told it has both whole trees" 's/ \$\{rroot\[\@\]\+"\$\{rroot\[\@\]\}"\}//' t_rroot
+rmut_checked "classify told it has whole trees under a module root prefix" 's/rroot=\(\); \[ -n "\$prefix" \] \|\| /rroot=(); /' t_rroot_pfx
+rmut_checked "classify told it has whole trees with no base tree" 's/rroot=\(\); (\[ -n "\$prefix" \] \|\| )\[ "\$\{#bmod\[\@\]\}" = 0 \] \|\| /rroot=(); $1/' t_rroot_new
 # The skip rules of AFF_COVERS, on the filter taken from the script.
 AC_SRC() { awk '/^AFF_COVERS=/ { on = 1 } on { print } on && /'"'"'$/ { exit }' "${1:-$RR}"; }
 acv() { # script, files list JSON, changed JSON -> 0 when the report counts

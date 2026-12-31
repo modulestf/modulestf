@@ -385,7 +385,7 @@ Stated, not solved. The risk is measured, not assumed: before any gate existed, 
 - Pattern gates without a parser reduce the risk and do not remove it.
 - A read-only session can still read configuration through the allowed data sources. Its session policy is provisional until a CloudTrail trial run measures the actions examples need, and the write probe checks one action, not the whole policy.
 - A provider error may echo a value no pattern catches.
-- The declared floor version is not planned: `init` resolves the newest provider the constraints allow.
+- The declared floor version is not planned: `init` resolves the newest provider the constraints allow. The same holds for Terraform itself, which is the one release the pass runs with, so a planned example shows that this release meets its `required_version` and not that the floor works ([verdict.md](verdict.md#terraform-floors-in-examples)).
 - `terraform show -json` loads the provider schemas from the plugins `init` installed, so the show reads with providers the head chose, passed no credentials and, in runner mode, without network.
 
 In laptop mode, also:
