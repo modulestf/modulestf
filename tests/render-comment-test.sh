@@ -1307,7 +1307,7 @@ mutate "skipped files no cause outside the COMPACT table" 's/ or \$l\.skipped > 
 mutate "unregistered rules not counted as gaps" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run/ + (\$in.run/' t_unreg
 mutate "the registry read from every table row" 's/\| if \$h == null then \[\] else/| if true then [\$l[] | capture("^\\\\| `(?<id>" + rule_pat + ")` \\\\|") | .id] else/' t_bad_fenced
 mutate "unplanned examples left out of the ladder" 's/ or \.unplanned_open > 0//' t_cov_rule
-mutate "unplanned example names left out of section 5" 's/\| tx\("unplanned-name"; \{dir: \(\.dir \| printed\)\}\)\]/| empty]/' t_cov_rule
+mutate "unplanned example names left out of section 5" 's/\| tx\("unplanned-name"; \{dir: \(\.dir \| span\)\}\)\]/| empty]/' t_cov_rule
 t_rule0() { render "$(pair compat.type-narrowed CRITICAL structure.docs-contradict-code HIGH)"; [ "$(rule)" = 1 ]; }
 t_rule4() { render "$NONE" "$(host tu2 '.signals.threads = "unknown"')"; [ "$(rule)" = 4 ]; }
 t_draft() { render "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$DRAFT"; [ "$(verdict)" = "block COMMENT" ]; }
@@ -1617,13 +1617,18 @@ t_name_skipped() {
   named_out
 }
 t_name_gaps() {
-  render "$NONE" "" "" "$(runf ngp '.verify_gaps = [{dir: "a/tmp/b", reason: "init failed"}] | .coverage = {class: "partial", inert: false, unplanned: [{dir: "a/tmp/c", reason: "budget"}]}')"
-  named_out && grep -qF 'Verification of `name withheld`' "$O/comment.md" && grep -qxF '  - `name withheld`' "$O/comment.md"
+  render "$NONE" "$(host ngp '.could_not_run = [{kind: "patch-unavailable", path: "a/tmp/d.tf"}]')" "" "$(runf ngp '.verify_gaps = [{dir: "a/tmp/b", reason: "init failed"}] | .coverage = {class: "partial", inert: false, unplanned: [{dir: "a/tmp/c", reason: "budget"}]}')"
+  named_out && grep -qF 'Verification of name withheld: ' "$O/comment.md" && grep -qxF '  - name withheld' "$O/comment.md" &&
+    grep -qF 'The patch of name withheld was unavailable' "$O/comment.md"
 }
 t_name_host() { # a thread path and a job-less workflow
   render "$NONE" "$(host nth '.unresolved_threads = [{path: "a/tmp/b.tf", line: 3}]')" \
     "$(checks nwf unknown '.jobless = [{workflow: "ghp_x.yml", conclusion: "failure"}] | .check_runs = []')"
   named_out && ! grep -qF 'ghp_x' "$O/comment.md" && grep -qF 'workflow name withheld ended' "$O/comment.md"
+}
+t_name_plain() { # a withheld name prints plain: no template puts backticks round a name
+  jq -e -n -L "$REF" 'include "render-comment";
+    [texts | to_entries[] | select(.value | test("`\\{(attribute|path|dir|example|files|locations|location)\\}`"))] == []' > /dev/null
 }
 t_name_shape() { # keyJson.tf has the shape of a web token, which the scan reads after a plan pass
   render "$(f structure.grouping LOW keyJson.tf 3 "S." "F." | list nsh)" "" "" "$(runf nsh '.plan_ran = true')"
@@ -1639,6 +1644,7 @@ ordinary_case "names: a skipped file the leak scan would match is withheld" t_na
 ordinary_case "names: an unverified and an unplanned directory are withheld" t_name_gaps
 ordinary_case "names: a thread path and a workflow name are withheld" t_name_host
 ordinary_case "names: a file with the shape of a credential is withheld after a plan pass" t_name_shape
+ordinary_case "names: no string puts backticks round a name that can be withheld" t_name_plain
 # With no check run and no status on the head there is no test evidence: the trigger stays a gap.
 t_cinone() {
   render "$NONE" "" "$(checks cin pass)" "$(brun cin "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
@@ -4788,13 +4794,14 @@ mutate "a matching link withholding the name" 's/then \$s \| printed else \$l en
 mutate "a finding file read by the scan as it is" 's/text: "\\\(\.file \| printed\) /text: "\\(.file) /' t_name_finding
 mutate "a listed name the leak scan would match printed" 's/def nm\(ok\): if ok then "`\\\(\.\)`" \| printed/def nm(ok): if ok then "`\\(.)`"/' t_name_skipped
 mutate "an evidence name the leak scan would match printed" 's/map\(if allowed then "`\\\(\.\)`" \| printed/map(if allowed then "`\\(.)`"/' t_name_gated
-mutate "a gap directory the leak scan would match printed" 's/\{dir: \(\.dir \| printed\), reason:/{dir, reason:/' t_name_gaps
-mutate "an unplanned directory the leak scan would match printed" 's/\{dir: \(\.dir \| printed\)\}\)/{dir})/' t_name_gaps
+mutate "a gap directory the leak scan would match printed" 's/\{dir: \(\.dir \| span\), reason:/{dir, reason:/' t_name_gaps
+mutate "an unplanned directory the leak scan would match printed" 's/\{dir: \(\.dir \| span\)\}\)/{dir})/' t_name_gaps
 mutate "a workflow name the leak scan would match printed" 's/else "`\\\(\.workflow\)`" \| printed end;/else "`\\(.workflow)`" end;/' t_name_host
 mutate "places told apart by their line alone" 's/pos\(\.\[0\]\.file == \$f\.file and /pos(/' t_name_places
 mutate "a withheld location with no finding id" 's/then "\\\(\.\) \(\\\(\$ids\)\)" else/then . else/' t_name_places
 mutate "one finding named for a shared place" 's/\(map\(\.id\) \| join\(", "\)\) as \$ids/.[0].id as \$ids/' t_name_place
 mutate "one place listed for each of its findings" 's/pos\(\.\[0\]\.file == \$f\.file and \.\[0\]\.line == \$f\.line\)/pos(false)/' t_name_place
+mutate "a patch path the leak scan would match printed" 's/repo_path\(\$p\) \| span\)/repo_path(\$p))/' t_name_gaps
 mutate "the credential shapes not read for names" 's/--argjson res "\$res" /--argjson res "[]" /' t_name_shape
 
 echo

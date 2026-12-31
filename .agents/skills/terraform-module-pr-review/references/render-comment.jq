@@ -800,15 +800,15 @@ def texts: {
   "threads-pass": "Threads resolved.",
   "threads-unresolved": "Unresolved threads: {count}.",
   "threads-unknown": "Thread resolution: unknown.",
-  "patch-unavailable": "- The patch of `{path}` was unavailable, so its changes could not be read.",
+  "patch-unavailable": "- The patch of {path} was unavailable, so its changes could not be read.",
   "thread-resolution-unknown": "- Review thread resolution: the thread query was unavailable, so review comments were grouped by reply instead. Whether the open threads are resolved is unknown.",
   "prose-truncated": "- Quoted prose was truncated, so part of the discussion was not read.",
   "threads-over-count": "- {count} review thread comments over the count did not reach the review.",
-  "verification": "- Verification of `{dir}`: {reason}.",
+  "verification": "- Verification of {dir}: {reason}.",
   "verification-more": "- {count} more example directories with a check that could not run are not listed.",
   "unplanned-group-one": "- 1 example was not planned: {reason}.",
   "unplanned-group-many": "- {count} examples were not planned: {reason}.",
-  "unplanned-name": "  - `{dir}`",
+  "unplanned-name": "  - {dir}",
   "unplanned-more": "- {count} more examples that were not planned are not listed.",
   "skipped-files-one": "- 1 changed file was over the review budget and was not reviewed:",
   "skipped-files-many": "- {count} changed files were over the review budget and were not reviewed:",
@@ -824,7 +824,7 @@ def texts: {
   "unplanned-triggers-inert": "- Every behaviour change is inert, so the examples below that were not planned leave nothing unknown.",
   "unplanned-covered": "- Not planned: {dir} ({gate} hit in {path}, same at base {base}).",
   "unplanned-covered-downloaded": "- Not planned: {dir} ({gate} hit in a downloaded module; the pull request cannot change it).",
-  "unplanned-covered-by": "- Covered by: `{attribute}` planned in {example} as {address} at {head}.",
+  "unplanned-covered-by": "- Covered by: {attribute} planned in {example} as {address} at {head}.",
   "unplanned-covered-exception": "- Not planned: {dir} (recorded exception, it needs {exception}, in {path}, same at base {base}).",
   "unplanned-covered-design": "- Not planned: {dir} (the review role was denied a data source read, `environment ({reason})`, at head {head} and at base {base}).",
   "unplanned-covered-refused": "- Not planned: {dir} (the plan proxy refused a host its data sources read, by design, `environment ({reason})`, at head {head} and at base {base}).",
@@ -851,7 +851,7 @@ def texts: {
   "behaviour-floor-judged": "Provider floor changes judged by Check A, which no behaviour level verifies: {count}.",
   "behaviour-example-judged-one": "1 judged by its example's plan",
   "behaviour-example-judged-many": "{count} judged by their examples' plans",
-  "example-floor-trigger": "- Planned: {location}: `{example}` planned at the head with its new Terraform version floor, on one release that need not be the floor itself.",
+  "example-floor-trigger": "- Planned: {location}: {example} planned at the head with its new Terraform version floor, on one release that need not be the floor itself.",
   "behaviour-undemonstrated": "Changes to a resource no planned example creates, which no plan can show: {count}.",
   "undemonstrated-trigger": "- Not demonstrated: {location} ({category}): no planned example creates this resource, so no plan shows the change.",
   "added-trigger": "- Added or removed: {location} ({category}): an example plans it; existing callers that reach it get the change on their next apply.",
@@ -937,7 +937,7 @@ def texts: {
   "rationale-covered-mixed-many": "{count} of {total} examples were not planned, for the reasons listed below; the changed code was planned {where}.",
   "evidence-covered": "- Not planned: {dir} ({gate} hit in {path}, same at base {base}).",
   "evidence-covered-downloaded": "- Not planned: {dir} ({gate} hit in a downloaded module; the pull request cannot change it).",
-  "evidence-covered-by": "- Covered by: `{attribute}` planned in {example} as {address} at {head}.",
+  "evidence-covered-by": "- Covered by: {attribute} planned in {example} as {address} at {head}.",
   "evidence-covered-exception": "- Not planned: {dir} (recorded exception, it needs {exception}, in {path}, same at base {base}).",
   "evidence-covered-design": "- Not planned: {dir} (the review role was denied a data source read, `environment ({reason})`, at head {head} and at base {base}).",
   "evidence-covered-refused": "- Not planned: {dir} (the plan proxy refused a host its data sources read, by design, `environment ({reason})`, at head {head} and at base {base}).",
@@ -997,6 +997,8 @@ def leak_prone: . as $t
   | any(($ARGS.named.lits // [])[]; .v as $v | $t | index($v) != null)
     or any(($ARGS.named.res // [])[]; .v as $v | $t | test($v));
 def printed: if leak_prone then tx("name-withheld") else . end;
+# The code span of a name, or the plain words of a withheld one.
+def span: "`\(.)`" | printed;
 
 # A location is a code span; under --links (link_base set) a link to the file at the head when
 # the path is in the allowed set, and is not the module root `.`, so the URL holds no character the pull request could choose.
@@ -1283,7 +1285,7 @@ def covered_lines($key; $cov; $run):
          {dir: ($c.dir | nm(allowed)), gate: $c.gate, path: (($c.path // "") | nm(allowed)), base: $run.coverage.skip_base_sha[:7], head: $run.coverage.skip_head_sha[:7], reason: $c.reason,
           exception: ({"role": "a role in another account", "docker": "a Docker daemon"}[$c.gate] // "")})),
     (witnesses($cov)[]
-     | tx($key + "-by"; {attribute: (.attribute | printed), example: (.example | nm(allowed)),
+     | tx($key + "-by"; {attribute: (.attribute | span), example: (.example | nm(allowed)),
          address: (.address | nm(test("^[A-Za-z0-9_.-]{1,300}$"))), head: $run.coverage.skip_head_sha[:7]})) ];
 
 # The examples not planned, which both tiers count, and the covered sentence of a tier: $k is
@@ -1302,9 +1304,9 @@ def gap_lines($h; $run; $b; $p; $cov):
   # Several prose-truncated entries, one per cut item class, render one line; each still counts.
   [ ($h.could_not_run | pos(.kind == "prose-truncated")) as $first
     | $h.could_not_run | to_entries[] | select(.value.kind != "prose-truncated" or .key == $first) | .value
-    | tx(.kind; {path: ((.path // "") | repo_path($p) | printed), count: (.count // 0)}) ]
+    | tx(.kind; {path: ((.path // "") | repo_path($p) | span), count: (.count // 0)}) ]
   + [ $run.verify_gaps[:100][]
-      | tx("verification"; {dir: (.dir | printed), reason: (if .reason == "init failed" then "`init` failed" else .reason end)}) ]
+      | tx("verification"; {dir: (.dir | span), reason: (if .reason == "init failed" then "`init` failed" else .reason end)}) ]
   + ($run.verify_gaps | length - 100 | if . > 0 then [tx("verification-more"; {count: .})] else [] end)
   + (if $run.coverage.inert and ($run | plan_not_run_gap) == 0 and any($run.coverage.unplanned[]; .reason != "no example directory") then [tx(if $run.coverage.by_triggers then "unplanned-triggers-inert" else "unplanned-inert" end)] else [] end)
   # Covered skips, information and no gap, take the place of the reason clauses.
@@ -1315,7 +1317,7 @@ def gap_lines($h; $run; $b; $p; $cov):
       | [ unplanned_reasons[] as $r | [$run.coverage.unplanned[] | select(.reason == $r)] as $all | select($all != [])
           | if $r == "no example directory" then (if $run.coverage.by_triggers then empty else tx("unplanned-no-examples") end)
             else ([tx(if ($all | length) == 1 then "unplanned-group-one" else "unplanned-group-many" end; {count: ($all | length), reason: $r})]
-                  + [$shown[] | select(.reason == $r) | tx("unplanned-name"; {dir: (.dir | printed)})] | join("\n")) end ])
+                  + [$shown[] | select(.reason == $r) | tx("unplanned-name"; {dir: (.dir | span)})] | join("\n")) end ])
      + ($run.coverage.unplanned | length - 100 | if . > 0 then [tx("unplanned-more"; {count: .})] else [] end) end)
   # Every selected example ran validate at the head and none passed: the trigger lines say so. A
   # verification gap other than a merge base re-run, or a version bump skip, means validate did not
@@ -1811,7 +1813,7 @@ def render($in):
          | tx("identical-trigger"; trigger_at($p) + {examples: (.identical | map("`" + . + "`" | printed) | join(", "))})]; "\n")
      # A Terraform floor in an example is information too: one line per trigger, naming the example.
      + section("Terraform floors in examples"; [($b // {triggers: []}).triggers[] | select(example_floor_ok)
-         | tx("example-floor-trigger"; trigger_at($p) + {example: (.file | file_dir | printed)})]; "\n")
+         | tx("example-floor-trigger"; trigger_at($p) + {example: (.file | file_dir | span)})]; "\n")
      + section("Review depth"; depth_lines($in.run); "\n\n")
      + section("Profile"; profile_lines($in.run); "\n\n")
      + section("Earlier review"; earlier_lines($h; $e; $event; $p); "\n\n")

@@ -444,7 +444,7 @@ A finding location renders as a code span of the path and line, such as `main.tf
 
 ## Leak Scan
 
-A name from the pull request that this scan would match, as it prints, is shown as `name withheld`: a location, a file, a directory, an example, a thread path, a workflow or a witness. So a file name never ends a review with no comment. A finding's location that is withheld carries the finding's id, `name withheld (F-001)`, so it can be found, and `{locations}` of What to Do tells places apart by file and line, never by how they print. Text the reviewer or the owner wrote is scanned as it is and still blocks.
+A name from the pull request that this scan would match, as it prints, is shown as `name withheld`: a location, a file, a directory, an example, a thread path, a workflow or a witness. So a file name never ends a review with no comment. A link that alone would match prints as the plain code span. A finding's location that is withheld carries the finding's id, `name withheld (F-001)`, so it can be found, and `{locations}` of What to Do tells places apart by file and line, never by how they print. Text the reviewer or the owner wrote is scanned as it is and still blocks.
 
 Run this over the body **before it is shown**, not merely before it is posted. Once a path is on the screen it is one copy and paste from being public. A match blocks both: the body is not shown and not sent.
 
@@ -536,15 +536,15 @@ The rationale of section 3 takes one row per ladder rule. Rule 4 takes `rational
 | `threads-pass` | Threads resolved. |
 | `threads-unresolved` | Unresolved threads: {count}. |
 | `threads-unknown` | Thread resolution: unknown. |
-| `patch-unavailable` | - The patch of `{path}` was unavailable, so its changes could not be read. |
+| `patch-unavailable` | - The patch of {path} was unavailable, so its changes could not be read. |
 | `thread-resolution-unknown` | - Review thread resolution: the thread query was unavailable, so review comments were grouped by reply instead. Whether the open threads are resolved is unknown. |
 | `prose-truncated` | - Quoted prose was truncated, so part of the discussion was not read. |
 | `threads-over-count` | - {count} review thread comments over the count did not reach the review. |
-| `verification` | - Verification of `{dir}`: {reason}. |
+| `verification` | - Verification of {dir}: {reason}. |
 | `verification-more` | - {count} more example directories with a check that could not run are not listed. |
 | `unplanned-group-one` | - 1 example was not planned: {reason}. |
 | `unplanned-group-many` | - {count} examples were not planned: {reason}. |
-| `unplanned-name` |   - `{dir}` |
+| `unplanned-name` |   - {dir} |
 | `unplanned-more` | - {count} more examples that were not planned are not listed. |
 | `skipped-files-one` | - 1 changed file was over the review budget and was not reviewed: |
 | `skipped-files-many` | - {count} changed files were over the review budget and were not reviewed: |
@@ -560,7 +560,7 @@ The rationale of section 3 takes one row per ladder rule. Rule 4 takes `rational
 | `unplanned-triggers-inert` | - Every behaviour change is inert, so the examples below that were not planned leave nothing unknown. |
 | `unplanned-covered` | - Not planned: {dir} ({gate} hit in {path}, same at base {base}). |
 | `unplanned-covered-downloaded` | - Not planned: {dir} ({gate} hit in a downloaded module; the pull request cannot change it). |
-| `unplanned-covered-by` | - Covered by: `{attribute}` planned in {example} as {address} at {head}. |
+| `unplanned-covered-by` | - Covered by: {attribute} planned in {example} as {address} at {head}. |
 | `unplanned-covered-exception` | - Not planned: {dir} (recorded exception, it needs {exception}, in {path}, same at base {base}). |
 | `unplanned-covered-design` | - Not planned: {dir} (the review role was denied a data source read, `environment ({reason})`, at head {head} and at base {base}). |
 | `unplanned-covered-refused` | - Not planned: {dir} (the plan proxy refused a host its data sources read, by design, `environment ({reason})`, at head {head} and at base {base}). |
@@ -592,7 +592,7 @@ The rationale of section 3 takes one row per ladder rule. Rule 4 takes `rational
 | `identical-trigger` | - Same plan: {location} ({category}): {examples}, as at the merge base, planned the same with the base and the head module, from empty state; the new path is not shown. |
 | `behaviour-example-judged-one` | 1 judged by its example's plan |
 | `behaviour-example-judged-many` | {count} judged by their examples' plans |
-| `example-floor-trigger` | - Planned: {location}: `{example}` planned at the head with its new Terraform version floor, on one release that need not be the floor itself. |
+| `example-floor-trigger` | - Planned: {location}: {example} planned at the head with its new Terraform version floor, on one release that need not be the floor itself. |
 | `behaviour-evidence` | Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified. |
 | `thread-match` | - {location}: this review has a finding at the same path and line. |
 | `thread-no-match` | - {location}: this review has no finding at the same path and line. |
@@ -673,7 +673,7 @@ The rationale of section 3 takes one row per ladder rule. Rule 4 takes `rational
 | `rationale-covered-mixed-many` | {count} of {total} examples were not planned, for the reasons listed below; the changed code was planned {where}. |
 | `evidence-covered` | - Not planned: {dir} ({gate} hit in {path}, same at base {base}). |
 | `evidence-covered-downloaded` | - Not planned: {dir} ({gate} hit in a downloaded module; the pull request cannot change it). |
-| `evidence-covered-by` | - Covered by: `{attribute}` planned in {example} as {address} at {head}. |
+| `evidence-covered-by` | - Covered by: {attribute} planned in {example} as {address} at {head}. |
 | `evidence-covered-exception` | - Not planned: {dir} (recorded exception, it needs {exception}, in {path}, same at base {base}). |
 | `evidence-covered-design` | - Not planned: {dir} (the review role was denied a data source read, `environment ({reason})`, at head {head} and at base {base}). |
 | `evidence-covered-refused` | - Not planned: {dir} (the plan proxy refused a host its data sources read, by design, `environment ({reason})`, at head {head} and at base {base}). |
