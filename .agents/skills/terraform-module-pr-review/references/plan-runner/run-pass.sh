@@ -200,9 +200,11 @@ cleanup() {
       docker rm -f "${p%%:*}" > /dev/null 2>&1 || true
     fi
   done
-  docker volume rm "$volume" > /dev/null 2>&1 || true
+  # The private directory goes away below. Leave a command for each failed removal.
+  docker volume rm "$volume" > /dev/null 2>&1 || printf 'docker volume rm %s\n' "$volume" >&2 || true
   for mark in "$TMPRUN"/volume.*; do
-    [ ! -f "$mark" ] || docker volume rm "${mark##*/volume.}" > /dev/null 2>&1 || true
+    [ ! -f "$mark" ] || docker volume rm "${mark##*/volume.}" > /dev/null 2>&1 ||
+      printf 'docker volume rm %s\n' "${mark##*/volume.}" >&2 || true
   done
   for k in ${slot_names[@]+"${slot_names[@]}"}; do docker network rm "$net_int-$k" > /dev/null 2>&1 || true; done
   docker network rm "$net_int" "$net_ext" > /dev/null 2>&1 || true
@@ -303,6 +305,8 @@ capture_runner() { # stdout destination, then docker arguments; stderr appended 
 }
 in_runner() { # stdout file, then docker run arguments; runner_status: how the container ended
   local outf="$1"; shift
+  # A failed removal at the end of the last run can still occupy this slot's name.
+  docker rm -f "$runner" > /dev/null 2>&1 || true
   runner_status=0
   capture_runner "$outf" --name "$runner" "$@" || runner_status=$?
   # Release the mounts before a reader starts or the host removes a volume.
