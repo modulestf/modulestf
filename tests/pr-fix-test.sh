@@ -666,7 +666,7 @@ t_e2e() {
 }
 t_shim() { # a version manager's shim with no default version, and the version the round's tree pins: found as pr-review finds it
   command -v cc > /dev/null 2>&1 || return 0
-  local s=1 m="$TMP/asdf"; mkdir -p "$m/shims" "$m/1.16.0"
+  fx_default; local s=1 m="$TMP/asdf"; mkdir -p "$m/shims" "$m/1.16.0"
   printf '#include <unistd.h>\nint main(int c, char **v) { execv("%s", v); return 1; }\n' "$BIN/terraform" > "$m/t.c" && cc -o "$m/1.16.0/terraform" "$m/t.c" || return 1
   printf '#!/usr/bin/env bash\nexec asdf exec "terraform" "$@"\n' > "$m/shims/terraform"
   printf '#!/bin/bash\n[ "$1 $2" = "which terraform" ] && [ -n "$SHIM_DATA" ] && [ "${ASDF_TERRAFORM_VERSION:-}" = 1.16.0 ] && echo "%s"\n' "$m/1.16.0/terraform" > "$m/asdf"
@@ -677,7 +677,7 @@ t_shim() { # a version manager's shim with no default version, and the version t
 }
 t_shim; check "verify: behind a version manager's shim with no default, the version the repository pins validates the round" $?
 t_hang() { # a version manager that hangs in a child of its own ends with its limit, and the round goes on without terraform
-  local m="$TMP/hang" t=$SECONDS; mkdir -p "$m"
+  fx_default; local m="$TMP/hang" t=$SECONDS; mkdir -p "$m"
   printf '#!/bin/sh\nsleep 53.%s\n' "$$" > "$m/tfenv"; cp "$m/tfenv" "$m/terraform"; chmod +x "$m/tfenv" "$m/terraform"
   (unset MTF_TERRAFORM; export PATH="$m:$PATH"; reviewed_run > /dev/null 2>&1 && t=$SECONDS && fr verify "$RUN" --round 1 > "$TMP/hang.out" 2>&1 &&
     grep '^verify: 1 not-run-environment' "$TMP/hang.out" > /dev/null && grep "^verify-pass.sh: $m/terraform is a shim of tfenv, which gave no answer" "$TMP/hang.out" > /dev/null &&
