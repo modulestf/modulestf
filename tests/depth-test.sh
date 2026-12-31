@@ -411,5 +411,22 @@ mutate "a token dropped from the list" 's/"deep-policy", //' t_tokens
 mutate "the 1 MiB refusal of the files list restored" 's/regular "\$files" "\$FILES_CAP"/regular "\$files"/' t_large
 mutate "the whole files list, patches included, handed to mtf-facts" 's/--files "\$W\/files\.json"/--files "\$files"/' t_large
 
+# A capture of the version report that fails is no answer about the binary: it is refused, never
+# read as a release before the report, so the binary does not choose the depth. The read fault is
+# injected into the capture of a copy of the resolver.
+mkdir -p "$TMP/cap" && cp "$REF/depth.sh" "$REF/render-comment.jq" "$REF/facts-resolve.sh" "$TMP/cap/"
+cat > "$TMP/readfault.sh" <<'EOF'
+FACTS_RUN_PL='BEGIN { *CORE::GLOBAL::sysread = sub (*\$$;$) { return undef if "@ARGV" =~ /version --json/; CORE::sysread($_[0], ${$_[1]}, $_[2]) } }'"$FACTS_RUN_PL"
+EOF
+cat "$TMP/readfault.sh" >> "$TMP/cap/facts-resolve.sh"
+t_readfault() { # the resolver under the fault -> deep, and the binary never asked for a depth
+  local keep="$DS"; DS="$TMP/cap/depth.sh"; STUB_OUT="$LIGHT" compute; DS="$keep"
+  unavailable && [ ! -e "$STUB_ARGS" ]
+}
+t_readfault; check "resolver: a version report that cannot be read is refused: deep, not the binary's light" $?
+perl -0pi -e 's/    12\[5-9\] \| 1\[3-9\]\? \| 2\?\?\) FACTS_STATE=refused ;;\n/    125) FACTS_STATE=refused ;;\n/' "$TMP/cap/facts-resolve.sh"
+check "self-check: a failed version capture read as an older binary parses and is caught" \
+  "$( ! grep -q '12\[5-9\]' "$TMP/cap/facts-resolve.sh" && bash -n "$TMP/cap/facts-resolve.sh" && ! t_readfault > /dev/null 2>&1 && [ "$(dj .depth)" = light ]; echo $?)"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "depth: all checks hold"; else echo "depth: $fails failed"; exit 1; fi
