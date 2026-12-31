@@ -162,9 +162,9 @@ unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version m
 bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$BIN/terraform" "$BIN/terraform" || exit 1
 bash "$(dirname "$0")/sandbox-stub/make.sh" "$BIN" # verify-pass.sh validates in it
 # mtf-facts: the real one answers the version, changes and behaviour commands fix-run.sh reads; affected
-# fails, so verify-pass.sh selects every example. The rest of PATH stays whole. While $TMP/facts-jq exists, a changes
+# answers fix-run.sh alone, unless $TMP/no-affected exists, and fails for verify-pass.sh, which then selects every example. The rest of PATH stays whole. While $TMP/facts-jq exists, a changes
 # report goes through that jq program, with $b and $h the names of the two trees.
-printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\nif [ "$1" = changes ] && [ -s "%s/facts-jq" ]; then "%s" "$@" | jq --arg b "${4##*/}" --arg h "${2##*/}" -f "%s/facts-jq"; exit; fi\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; esac\nexit 1\n' "$TMP" "$TMP" "$REALFACTS" "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
+printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\nif [ "$1" = changes ] && [ -s "%s/facts-jq" ]; then "%s" "$@" | jq --arg b "${4##*/}" --arg h "${2##*/}" -f "%s/facts-jq"; exit; fi\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; affected) case "$2" in */facts/new*) [ -e "%s/no-affected" ] || exec "%s" "$@" ;; esac ;; esac\nexit 1\n' "$TMP" "$TMP" "$REALFACTS" "$TMP" "$REALFACTS" "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
 export PATH="$BIN:$PATH"
 # terraform-docs: the maintainer's pass installs nothing and downloads nothing. Its per-user cache
 # holds a stub under the real profile's hash, and its curl fails. The stub writes the region from
@@ -2955,11 +2955,12 @@ t_ask() { # a doubt: the gate passes and names the id and the reason, and the pu
     '-;extra.tf;15;The bucket name comes from `local.bucket_prefix` without a unique suffix.;its text says "name" and "local", and the fix changed local.name' \
     '-;extra.tf;15;Nothing checks `size` here.;its text says "size", and the fix changed var.size' '-;extra.tf;15;The block sets no size, and variables.tf documents it.;its text says "size", and the fix changed var.size' \
     '-;extra.tf;15;Nothing reads `var.name` here.;its text says "name" and "var", and the fix changed var.name' '-;extra.tf;15;Terraform reads its owner twice.;its text says "terraform", and the fix changed a terraform block' \
-    '-;extra.tf;15;This module gives it no owner.;its text says "this" and "module", and the fix changed module.this' '-;extra.tf;15;The AWS provider reads no owner.;its text says "aws" and "provider", and the fix changed provider.aws' \
-    '-;extra.tf;null;No owner.;it cites no line of its file' '-;extra.tf;99;No owner.;it cites no line of its file' "-;extra.tf;13;No owner.;$N" '-;cold.tf;5;Beside a block out of a comment.;' &&
-    rows free '-;examples/complete/main.tf;1;The example joins `local.name` and `local.instances`.;' 'structure.comment-unsourced;cold.tf;5;No source.;' '-;main.tf;1;No owner.;'
+    '-;extra.tf;15;This block has no owner.;' '-;extra.tf;15;This module gives it no owner.;its text says "this" and "module", and the fix changed module.this' '-;extra.tf;15;The AWS provider reads no owner.;its text says "aws" and "provider", and the fix changed provider.aws' \
+    '-;extra.tf;null;No owner.;it cites no line of its file' '-;extra.tf;99;No owner.;it cites no line of its file' "-;extra.tf;13;No owner.;$N" '-;cold.tf;5;Beside a block out of a comment.;' \
+    '-;examples/complete/main.tf;1;The example joins `local.name` and `local.instances`.;this example calls the module, and the fix changed variable "size"' &&
+    rows free 'structure.comment-unsourced;cold.tf;5;No source.;' '-;main.tf;1;No owner.;'
 }
-run t_ask "three outcomes, ask: a name in prose in any form, a file name, this module, the AWS provider, a description alone changed, no line and a line in no block never stop the push and ask for the id with the reason; a local of another directory and what is proven unchanged ask nothing"
+run t_ask "three outcomes, ask: a name in prose in any form, a file name, this module, the AWS provider, a description alone changed, no line and a line in no block never stop the push and ask for the id with the reason; so does an example that calls the module, whatever local of its own it names; what is proven unchanged asks nothing"
 t_beside_refuse() { # the functions behind the outcomes, and an outcome that is not remembered
   local got
   # The functions alone: a block and its state, a whole address in its directory and nowhere else, and no longer name taken for it.
@@ -2982,6 +2983,32 @@ t_tie() { # a variable that only gained a validation: its whole address is no ev
     | touched({triggers: [{file: "v.tf", address: "var.a", category: "type-validation-change", attribute: "validation", change_kind: "added"}, {file: "v.tf", address: "var.b", category: "default-change", attribute: "default", change_kind: "modified"}]}) | map([.a, .sure])')" = '[["var.a",false],["var.b",true]]' ]
 }
 run t_tie "three outcomes: a variable that only gained a validation is no evidence against its own module, one with another default is"
+t_calls() { # an example that calls the module breaks by what it leaves out, so the call asks and not the text
+  local e R='s/\z/\nvariable "zone" {\n  type = string\n}\n/' ; e="[$(BF examples.example-broken MEDIUM 1 'The example no longer plans.' | jq -c '.file = "examples/complete/main.tf"')]"
+  beside_run "$ONX" "$e" extra.tf "$R" && outcome "a new variable with no default" ask 'this example calls the module, and the fix changed variable "zone"' examples/complete/main.tf || return 1
+  beside_run "$ONX" "$e" extra.tf 's/type        = number/type        = string/' && outcome "a changed type" ask 'this example calls the module, and the fix changed variable "size"' examples/complete/main.tf || return 1
+  touch "$TMP/no-affected"; beside_run "$ONX" "$e" extra.tf "$R" && outcome "the engine names no caller" ask 'whether this example calls the module cannot be told, and the fix changed variable "zone"' examples/complete/main.tf || { rm -f "$TMP/no-affected"; return 1; }; rm "$TMP/no-affected"
+  # A new description changes nothing for a caller, and neither does a comment of the example its text alone is judged by.
+  beside_run "$ONX" "$e" && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a description"; cat "$TMP/compare.out"; return 1; }
+  beside_run "$ONX" "$(jq -c '.[0].rule_id = "structure.comment-unsourced"' <<< "$e")" extra.tf "$R" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a comment rule"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+}
+run t_calls "three outcomes: a new finding in an example that calls the module asks for its id when the fix added or changed a variable, though its text names nothing, also when the engine cannot tell the callers; a new description asks nothing"
+t_prior() { # an earlier finding clears a later one of its rule, file, block and severity only when the two are the same
+  local E='[{"id": "F-001", "rule_id": "structure.docs-contradict-code", "severity": "MEDIUM", "file": "variables.tf", "line": 5, "summary": "`variable \"size\"` says it is in seconds.", "suggested_fix": "Correct it."}]' x
+  fx_default; jq -c '.[0].line = 6 | .[0].summary = "`variable \"size\"` says it has a unit."' <<< "$E" > "$TMP/fp.json"
+  reviewed_run "$E" "$TMP/fp.json" && grep -qx "not mergeable: 1 to confirm by id before a push, unless a round fixes them: R1-F-001" "$TMP/compare.out" && grep -qx 'the fix may be the cause: structure.docs-contradict-code variables.tf:6 MEDIUM' "$TMP/compare.out" && grep -qxF "  may be the fix's: an earlier finding of this rule here said something else: \`variable \"size\"\` says it is in seconds." "$TMP/compare.out" && ! grep -q 'new or rated higher, and' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
+  # The same words on a line the fix wrote, and other words on a line it left alone, are the same finding.
+  for x in '.[0].line = 6' '.[0].summary = "`variable \"size\"` has the wrong unit."'; do
+    jq -c "$x" <<< "$E" > "$TMP/fp.json"; reviewed_run "$E" "$TMP/fp.json" && ! grep -q "to confirm by id\\|new or rated higher, and\\|may be the fix's" "$TMP/compare.out" && GATE && grep -q '^already in the pull request: structure.docs-contradict-code variables.tf:' "$TMP/gate.last" && ! grep -q "^confirm by id\\|may be the fix's" "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "$x"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+  done
+  # One that was there before is shown without a reason, though its text holds the name of what the fix changed.
+  jq -c '. + [.[0] | .id = "F-002" | .file = "main.tf" | .line = 1 | .summary = "Nothing checks `size` here."]' <<< "$E" > "$TMP/fp0.json"; jq -c '[.[1] | .id = "F-001"]' "$TMP/fp0.json" > "$TMP/fp.json"
+  reviewed_run "$(cat "$TMP/fp0.json")" "$TMP/fp.json" && grep -qx 'already in the pull request: structure.docs-contradict-code main.tf:1 MEDIUM' "$TMP/compare.out" && ! grep -q "to confirm by id\\|may be the fix's" "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
+  # Beside the one that was known, the other takes no place away from it.
+  [ "$(JL -n -c 'include "fix-run"; def f($i; $m): {id: $i, rule_id: "r.a", severity: "HIGH", file: "a.tf", line: 1, summary: "", suggested_fix: ""} + $m; [f("x"; {}) | fp("")] as $p | f("A"; {}) as $a | f("B"; {may: {prior: true}}) as $b
+    | [({attributable: [$a, $b], late: [], beside: [$b]}), ({attributable: [$b], late: [], beside: [$b]}), ({attributable: [$a], late: [], beside: []}), ({attributable: [$b | .severity = "LOW"], late: [], beside: [$b | .severity = "LOW"]}) | new_of($p; []) | [(.introduced | length), .asks]]')" = '[[0,["B"]],[0,["B"]],[0,[]],[0,[]]]' ]
+}
+run t_prior "three outcomes: a finding of round 0 clears one of its rule, file, block and severity by the same words or on a line the fix left alone, else the later one asks with the earlier words"
 t_two_locals_() { # two locals blocks in one file, one of them changed by the fix, and a block on one line that was in a comment
   local e
   for e in "structure.comment-unsourced 7 the facts engine cannot tell whether the fix changed its block, locals" "structure.z 8 the facts engine cannot tell whether the fix changed its block, locals" "structure.argument-order 11 the fix changed other lines of its file, and no block tells whose this one is" \
@@ -3075,6 +3102,9 @@ t_cross_() { # an allowed removal breaks an example of another directory: attrib
   # The same MEDIUM where nothing names what the fix changed: unattributed, shown past the cap, and not mergeable with it.
   sq_run "$SO" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]' && sq_ok 1 || return 1
   jq -c 'map(.file = (if .severity == "MEDIUM" then "examples/complete/main.tf" else .file end) | .line = 1)' "$TMP/x.json" > "$TMP/x2.json"
+  # That example calls the module, whose variable gained a validation, so it is asked about; one with no such change is not.
+  sq_compare 1 "$TMP/x2.json" && cp "$TMP/c.out" "$TMP/compare.out" && outcome "an example that calls the module" ask 'this example calls the module, and the fix changed variable "dlq_redrive_permission"' examples/complete/main.tf R1-F-001 || return 1
+  sq_run "$SO" "$SR0" && printf '# x\n' >> "$RUN/clone/main.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}, {"item": "T-601", "decision": "duplicate"}]' && sq_ok 1 || return 1
   sq_compare 1 "$TMP/x2.json" && GATE && sq_has "$TMP/gate.last" 'unattributed: structure.x examples/complete/main.tf MEDIUM' 'not mergeable: 1 blocking finding that the fix is not known to have caused still open; the push does not fix it' && sq_end
 }
 t_cross() { pilot t_cross_; }
@@ -4008,7 +4038,8 @@ mutate "a finding on the author's lines pushed without its id" 's/  \[ "\$asks" 
 mutate "a finding to confirm not listed at the gate" 's/"confirm by id before a push: /"x: /' t_beside
 mutate "push silent on what stays open" 's/  \[ -z "\$asks" \] \|\| echo "not mergeable/  true || echo "not mergeable/' t_beside
 mutate "checks silent on what stays open" 's/\(\[\$v\[0\]\.asks\[\]\?\] \| select\(length > 0\)/([] | select(length > 0)/' t_beside
-mutate "a LOW finding asked about" 's/asks: \[\.beside\[\]\? \| select\(fp\(""\) \| IN\(\$all\[\]\)\)/asks: [.beside[]?/' t_beside
+mutate "a LOW finding asked about" 's/else fp\(""\) \| IN\(\$all\[\]\) end\)/else true end)/' t_beside
+mutate "a LOW finding asked about beside another earlier one" 's/if \.may\.prior then \.severity \| open_sev else/if .may.prior then true else/' t_prior
 mutate "a finding on the author's lines refused" 's/\$late \+ \$bs\)/\$late)/' t_beside
 mutate "the last line of a block not taken for the block's" 's/for w in 0 1; do\n    rm -rf "\$d"/for w in 0; do\n    rm -rf "\$d"/' t_stop
 mutate "a report that leaves a changed file out taken" 's/\n  holds\(\$paths\) and /\n  /' t_whole
@@ -4034,10 +4065,18 @@ mutate "one of two locals blocks taken for the changed one" 's/if \(\$new \| n\)
 mutate "text in a comment taken for the block" 's/\@j = marked\(\\\@j\); \@p = marked\(\\\@p\);//' t_two_locals
 mutate "an address of another directory taken for evidence" 's/select\(\.sure and \.d == \$d\)/select(.sure)/' t_beside_refuse
 mutate "a longer name taken for the address" 's/ \+ "\(\?!\[A-Za-z0-9_-\]\)"\)\) end\);/)) end);/' t_beside_refuse
-mutate "a word of one letter taken for a name" 's/select\(\(\.said \| length\) > 1 or \(\.said\[0\] \| length\) > 1\)/select(.said != [])/' t_ask
-mutate "the reason not shown" 's/\(\.may\.why \| strings \| "  may be the fix\\u0027s: \\\(shown\)"\), //' t_ask
+mutate "a caller of a changed variable not asked about" 's/    if \[ -n "\$calls" \]; then/    if false; then/' t_calls
+mutate "a new variable no change for a caller" 's/(def faces\(\$b\): \[\(net \| \()\.added \+ /$1/; s/\(\$b\.triggers\[\] \| select\(\(\.address/(\$b.triggers[] | select(.change_kind != "added" and (.address/' t_calls
+mutate "an engine that names no caller read as none" 's/if \$ex == null or \$ex\.fallback != null then/if false then/; s/else \$ex\.examples\[\] \|/else (\$ex.examples \/\/ [])[] |/' t_calls
+mutate "another earlier finding clearing a new one" 's/  if \[ -n "\$s" \] && \{ \[ "\$l" = - \] \|\| added_line "\$p" "\$l"; \}; then/  if false; then/' t_prior
+mutate "the earlier finding's own words not read" 's/if \. == \[\] or any\(\.\[\]; \. == \$f\.summary\) then/if . == [] then/' t_prior
+mutate "a word of one letter taken for a name" 's/select\(\(\.said \| length\) > 1 or \(\(\.said\[0\] \| length\) > 1 and /select((.said | length) > 1 or (.said != [] and /' t_ask
+mutate "the word this taken for a name" 's/ and \.said != \["this"\]//' t_ask
+mutate "a reason under a finding that was there before" 's/\(select\(\$was \| not\) \| \.may/(.may/' t_prior
+mutate "the reason not shown" 's/\(select\(\$was \| not\) \| \.may\.why \| strings \| "  may be the fix\\u0027s: \\\(shown\)"\), //' t_ask
 mutate "a validation taken for a change of the module's own code" 's/\(validation \| not\) as \$sure/true as \$sure/' t_tie
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_stop
+mutate "another finding of a known tuple counted with it" 's/\[\.beside\[\]\? \| select\(\.may\.prior\) \| fp\(""\)\]\) as \$now/[]) as \$now/' t_prior
 mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
 mutate "the gate capping the surfaced-late lines" 's/\n    cat "\$RUN\/gate\/late\.txt"//' t_late_e2e
 mutate "progress as a strictly smaller open set again" 's/\(msub\(\$h\[\$n - 1\]; \$now\) \| length\) == 0/((\$now | length) >= (\$h[\$n - 1] | length)) or (msub(\$now; \$h[\$n - 1]) | length) > 0/' t_loop
@@ -4164,7 +4203,7 @@ mutate "a changed declaration the file reads not looked at" 's/if names_in "\$\{
 mutate "an added or dropped line ignored" 's/  ! grep -qvE [^\n]* <<< "\$d"\n/  true\n/' t_held_refuse
 mutate "a finding called the pull request's without proof" 's/select\(\.fix_changed_code == false\) \| //' t_held_label
 mutate "changed code not seen" 's/def code_changed: \.capped > 0 or/def code_changed: false and/' t_held_label
-mutate "a second finding of a proven tuple called proven" 's/if \$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\)/if \$c[\$k] != null/' t_held_label
+mutate "a second finding of a proven tuple called proven" 's/\(\$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\) and/(\$c[\$k] != null and/' t_held_label
 mutate "a pinned tuple counted twice across rounds" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/msub(\$pin + \$lb; \$late)/' t_late
 mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/([\$pin, \$lb] | mmax)/' t_late
 mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/g' t_late_r2
