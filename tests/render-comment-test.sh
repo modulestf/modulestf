@@ -4419,8 +4419,11 @@ t_ag_floors() { # another provider, a floor not read, another head, and another 
     ag no "$NONE" "" "$(RFL ag8 "$AGF | .floors.head_sha = \"$BASE\"")"
 }
 t_ag_base() { ag no "$NONE" "" "$(RFL ag9 "$AGF | .floors.base_sha = \"$HEAD\"")"; }
-t_ag_depth() { # a run file whose depth is bound to another merge base, which the render refuses too
-  render "$NONE"; [ "$(bx_acc "$O/result.json" "$(runf agd ".depth = $(dep deep) | .depth.binding.merge_base = \"$HEAD\"")")" = "findings rejected: the run file's depth is not bound to the host record" ]
+t_ag_depth() { # a run file whose depth is bound to another merge base or another head, which the render refuses too
+  local x; render "$NONE"; [ "$(bx_acc "$O/result.json" "$(runf agd0 ".depth = $(dep deep)")")" = "findings accepted: full" ] || return 1
+  for x in ".merge_base = \"$HEAD\"" ".head_sha = \"$BASE\""; do
+    [ "$(bx_acc "$O/result.json" "$(runf agd ".depth = $(dep deep) | .depth.binding$x")")" = "findings rejected: the run file's depth is not bound to the host record" ] || return 1
+  done
 }
 t_ag_host() { # both files are required, and the host record is the one of the head
   local x; render "$NONE"
@@ -4514,6 +4517,7 @@ mutate_hp "accept reading a run file outside its grammar" 's/\n  IJ -e \x27inclu
 mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
 mutate_hp "accept not reading the prefix" 's/map\(\.file \|= module_path\(\$h\.prefix\)\)/./' t_ag_prefix
 mutate_hp "accept taking the merge base from the run file" 's/  scoped_run \| run_no_unknown\(/  scoped_run | (\$h | .merge_base = \$run_base) as \$h | run_no_unknown(/; s/def accept_no_unknown\(\$findings; \$h\):\n/def accept_no_unknown(\$findings; \$h):\n  (.floors.base_sha? \/\/ .nonhcl.base_sha? \/\/ .coverage.skip_base_sha?) as \$run_base |\n/' t_ag_skips_beside
+mutate_hp "accept not binding the depth to the head" 's/def depth_bound\(\$h\): \.binding\.head_sha == \$h\.head_sha and/def depth_bound(\$h):/' t_ag_depth
 mutate_hp "accept not binding the depth" 's/ \|\|\n    reject "the run file.s depth is not bound to the host record"/ || true/' t_ag_depth
 mutate_hp "accept taking any host record" 's/ \|\|\n    reject "the host record is not valid for this head"/ || true/' t_ag_host
 mutate_hp "accept taking what a finding may explain" "$AGX"' .complete != true$2/' t_ag_reported
