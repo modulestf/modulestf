@@ -188,9 +188,10 @@ def span_kind: .rule_id as $r | late_rules[$r] // "whole";
 # of the findings whose evidence span is byte-identical at the pinned head. Output {attributable,
 # unattributed, late}, repository-relative; late are the attributable findings the pull request
 # already held. A5 comes first, so a malformed file never reaches A2.
-# refs the indexes of those whose file names a declaration the fix dropped or changed (A6).
+# refs the indexes of those whose file names a declaration the fix dropped or changed (A6). beside the indexes of those on
+# the author's lines of a file the fix changed; the output has them in beside too.
 def attribution:
-  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.refs // []) as $rf |
+  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.beside // []) as $bs | (.refs // []) as $rf |
   [.pinned[] | [.rule_id, .file, addr]] as $pk |
   [.findings | to_entries[] | .key as $i | .value | .file as $f | ([.rule_id, fp($x)[1], addr] | IN($pk[])) as $a3 |
     ( ($f != "." and ($f | path_grammar | not))
@@ -200,14 +201,19 @@ def attribution:
       or (.severity | IN("HIGH", "CRITICAL"))
       or ($i | IN($rf[])) ) as $a
     | ($a and ($i | IN($sm[]))) as $late
-    | {a: $a, late: $late, f: (.file = fp($x)[1])}]
-  | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f)};
+    | {a: $a, late: $late, beside: ($a and ($late | not) and ($i | IN($bs[]))), f: (.file = fp($x)[1])}]
+  | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f), beside: map(select(.beside) | .f)};
 # The multiset union by maximum of lists of values: a tuple late in two rounds counts once.
 def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
   | [.[] as $k | ([$c[] | .[$k] // 0] | max) as $n | range($n) | $k | fromjson];
 # The introduced tuples of a round: the round's attributable tuples less its late ones, against the
 # pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
 def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
+# Input: a round's review {attributable, late, beside}; $pin and $lb as above. The introduced tuples with the findings beside
+# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that.
+def new_of($pin; $lb): [.attributable[] | fp("")] as $now | [.late[]? | fp("")] as $late | [.beside[]? | fp("")] as $bs
+  | introduced_late($pin; $lb; $now; $late) as $all
+  | {introduced: introduced_late($pin; $lb; $now; $late + $bs), asks: [.beside[]? | select(fp("") | IN($all[])) | .id]};
 
 # Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
 # in the pull request while its tuple occurs no more often than among the $proven ones, else unproven.

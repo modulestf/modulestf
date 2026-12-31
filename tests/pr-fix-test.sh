@@ -914,7 +914,7 @@ t_late_refuse() { # the cross review's cases: each is introduced and the gate re
     {id: "F-040", rule_id: "structure.z", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"},
     {id: "F-041", rule_id: "structure.grouping", severity: "MEDIUM", file: "extra.tf", line: 15, summary: "s", suggested_fix: "f"}]' > "$TMP/fx.json"
   fr compare "$RUN" --round 1 --findings "$TMP/fx.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
-  grep -q '^round 1: verdict open, 11 open, 8 new or rated higher$' "$TMP/compare.out" &&
+  grep -q '^round 1: verdict open, 11 open, 7 new or rated higher$' "$TMP/compare.out" &&
     grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-redundant notes.tf  MEDIUM' "$TMP/compare.out" && ! grep -q '^on code the fix did not change.* notes.tf:' "$TMP/compare.out" &&
     grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-unsourced notes.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  new or rated higher, and the fix may be the cause: scope.boundary extra.tf  HIGH' "$TMP/compare.out" &&
@@ -922,7 +922,7 @@ t_late_refuse() { # the cross review's cases: each is introduced and the gate re
     grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-redundant extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx '  new or rated higher, and the fix may be the cause: structure.comment-redundant crlf.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx 'on code the fix did not change; the cause may be the fix: structure.y main.tf:1 HIGH' "$TMP/compare.out" &&
-    grep -qx '  new or rated higher, and the fix may be the cause: structure.z extra.tf  MEDIUM' "$TMP/compare.out" &&
+    grep -qx 'on code the fix did not change; the cause may be the fix: structure.z extra.tf:15 MEDIUM' "$TMP/compare.out" && grep -qx 'not mergeable: 1 to confirm by id before a push, unless a round fixes them: R1-F-040' "$TMP/compare.out" &&
     grep -qx '  new or rated higher, and the fix may be the cause: structure.grouping extra.tf  MEDIUM' "$TMP/compare.out" &&
     grep -qx 'on code the fix did not change; the cause may be the fix: structure.argument-order extra.tf:14 LOW' "$TMP/compare.out" || { cat "$TMP/compare.out"; return 1; }
   GATE && return 1
@@ -930,7 +930,7 @@ t_late_refuse() { # the cross review's cases: each is introduced and the gate re
     { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
-run t_late_refuse "already in the pull request, end to end: an argument of a changed block, a nested header, a one-byte change in the span, a CRLF changed to LF, a -diff attribute and a one-line or multi-line /* */ comment above a changed block are introduced and refused, and so is a finding on an untouched block of a file whose code changed; an untouched file's and an untouched item's of a text rule are not"
+run t_late_refuse "already in the pull request, end to end: an argument of a changed block, a nested header, a one-byte change in the span, a CRLF changed to LF, a -diff attribute and a one-line or multi-line /* */ comment above a changed block are introduced and refused; a finding on an untouched block of a file whose code changed is the user's to confirm; an untouched file's and an untouched item's of a text rule are not"
 t_late_r2() { # a finding late in round 1 and reported again in round 2 after the fix touched its span is not introduced
   fx_default
   jq -n -c '[{id: "F-040", rule_id: "structure.comment-redundant", severity: "MEDIUM", file: "extra.tf", line: 1, summary: "s", suggested_fix: "f"}]' > "$TMP/f2.json"
@@ -2866,6 +2866,56 @@ t_held_label_() { # called the pull request's only with proof: round 0 raised it
 t_held_label() { pilot t_held_label_; }
 run t_held_label "the label of a finding on unchanged code: the pull request's when round 0 raised it or the fix had changed no code, else the cause may be the fix, for a new resource, local, terraform or provider block in any directory"
 
+beside_run() { # perl edit of extra.tf, findings: round 1 with that edit beside the fix, compared
+  fx_default; new_run; round0 "$OUT"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null || return 1
+  fix_edit; perl -0pi -e "$1" "$RUN/clone/extra.tf"; fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1 || return 1
+  printf '%s\n' "$2" > "$TMP/fb.json"; fr compare "$RUN" --round 1 --findings "$TMP/fb.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
+}
+BF() { jq -n -c --arg r "$1" --arg v "$2" --argjson l "$3" --arg s "${4:-The block has no owner.}" --arg i "${5:-F-040}" '{id: $i, rule_id: $r, severity: $v, file: "extra.tf", line: $l, summary: $s, suggested_fix: "Name one."}'; }
+ONX='s/x = "1"/x = "2"/'
+t_beside() { # a new finding on the author's block of a file the fix changed: the gate passes, and only the ids the user names let it be pushed
+  local L n e; L='on code the fix did not change; the cause may be the fix: structure.z extra.tf:15 HIGH'
+  beside_run "$ONX" "[$(BF structure.z HIGH 15), $(BF structure.w LOW 14 "A note." F-041), $(BF structure.v MEDIUM 16 "Another." F-042)]" || return 1
+  sq_has "$TMP/compare.out" 'round 1: verdict open, 2 open, 0 new or rated higher' "$L" 'not mergeable: 2 to confirm by id before a push, unless a round fixes them: R1-F-040, R1-F-042' || return 1
+  GATE && sq_has "$TMP/gate.last" "$L" '  | The block has no owner.' 'verdict: open at round 1' 'not mergeable: 2 blocking findings that the fix is not known to have caused still open; the push does not fix them' \
+    'confirm by id before a push: R1-F-040 structure.z extra.tf:15 HIGH' 'confirm by id before a push: R1-F-042 structure.v extra.tf:16 MEDIUM' 'on code the fix did not change; the cause may be the fix: structure.w extra.tf:14 LOW' && sq_not "$TMP/gate.last" 'new or rated higher' 'before a push: R1-F-041' || { cat "$TMP/gate.last"; return 1; }
+  # No id, one of two, another one beside them, a bare yes: nothing is pushed, and the run stays.
+  for e in "" "R1-F-040" "R1-F-040,R1-F-041,R1-F-042" "yes" "F-040,F-042"; do
+    PUSH ${e:+--confirm-findings "$e"} > "$TMP/p.out" 2>&1 && { echo "pushed with $e"; return 1; }
+    sq_has "$TMP/p.out" 'fix-run.sh: the confirmation does not name exactly the findings the gate lists to confirm by id (R1-F-040,R1-F-042); nothing pushed' && [ ! -e "$RUN/pushed.json" ] && [ "$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)" = "$H" ] || { cat "$TMP/p.out"; return 1; }
+  done
+  PUSH --confirm-findings R1-F-042,R1-F-040 > "$TMP/p.out" 2>&1 && n="$(CG rev-parse HEAD)" && sq_has "$TMP/p.out" "remote ref: $n" 'not mergeable: pushed with R1-F-040, R1-F-042 open, as the user confirmed' || { cat "$TMP/p.out"; return 1; }
+  pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not mergeable: R1-F-040, R1-F-042 still open, on code the fix did not change; the cause may be the fix' && grep -q '^not finished: verdict open' "$TMP/k.out" && sq_not "$TMP/k.out" 'finished: clean' || { cat "$TMP/k.out"; return 1; }
+  fr cleanup "$RUN" > /dev/null
+  # With nothing to confirm an id is one too many.
+  reviewed_run && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && ! PUSH --confirm-findings R1-F-040 > "$TMP/p.out" 2>&1 && grep -q 'to confirm by id (none); nothing pushed$' "$TMP/p.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/p.out"; return 1; }
+}
+run t_beside "on the author's lines of a changed file: the gate passes and lists each finding with its id, the push needs exactly those ids and refuses none, one, one too many or a yes, and compare, gate, push and checks say not mergeable"
+t_beside_refuse() { # the fix's lines, and what it dropped or changed, still stop the push
+  local e name
+  while IFS='|' read -r name e; do
+    [ -n "$name" ] || continue
+    case "$name" in
+      block) beside_run "$ONX" "[$(BF structure.z HIGH 7)]" ;; # another line of the block the fix changed
+      words) beside_run "$ONX" "[$(BF structure.z HIGH 15 'The block repeats `null_resource.a`.')]" ;;
+      reads) beside_run 's/y = "2"/y = null_resource.a.id/' "[$(BF structure.z HIGH 15)]" ;; # the item itself is the fix's
+      null) beside_run "$ONX" "[$(BF structure.z HIGH null)]" ;;
+      past) beside_run "$ONX" "[$(BF structure.z HIGH 99)]" ;;
+      file) beside_run "$ONX" "[$(BF structure.grouping HIGH 15)]" ;;
+      both) beside_run "$ONX" "[$(BF structure.z HIGH 15), $(BF structure.z HIGH 3 "The block has no owner." F-041)]" ;; # the same tuple once more, on the fix's lines
+    esac || { echo "$name"; return 1; }
+    ! GATE && grep -q '^new or rated higher, and the fix may be the cause: structure\.[a-z]* extra.tf HIGH$' "$TMP/gate.last" && ! PUSH --confirm-findings R1-F-040 > "$TMP/p.out" 2>&1 && ! PUSH > "$TMP/p.out" 2>&1 && [ "$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)" = "$H" ] || { echo "$name"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+    fr cleanup "$RUN" > /dev/null
+  done <<< $'block|\nwords|\nreads|\nnull|\npast|\nfile|\nboth|'
+  # Asked in round 1, on the fix's lines in round 2: the earlier round does not speak for it.
+  beside_run "$ONX" "[$(BF structure.z HIGH 15)]" && fr round "$RUN" > /dev/null || return 1
+  perl -pi -e 's/y = "2"/y = "3"/' "$RUN/clone/extra.tf"; printf 'fix: trigger\n' > "$RUN/rounds/2/commit-message.txt"
+  fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > /dev/null 2>&1 && fr compare "$RUN" --round 2 --findings "$TMP/fb.json" > "$TMP/c2.out" 2>&1 || { cat "$TMP/c2.out"; return 1; }
+  grep -q '^round 2: verdict open, 1 open, 1 new or rated higher$' "$TMP/c2.out" && ! grep -q '^not mergeable' "$TMP/c2.out" && ! GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c2.out"; return 1; }
+}
+run t_beside_refuse "on the fix's lines: another line of a changed block, words or an item that name what the fix changed, a null or impossible line, a rule that reads the file, the same tuple twice, and an item a later round changed stop the push, whatever ids are named"
 t_held_refuse_() { # the nearest shapes that stay introduced: any other code of the file, or what the file reads was dropped or changed
   local e
   for e in 's/redrivePermission = var.dlq_redrive_permission/redrivePermission = "denyAll"/;main.tf' \
@@ -3785,7 +3835,18 @@ mutate "a /* */ comment not a comment line" 's/my \$com = sub \{ \$cl->\[\$_\[0\
 mutate "CR stripped before the span comparison" 's/\$c = "" unless defined \$c;/\$c = "" unless defined \$c; \$c =~ s{\\r}{}g;/' t_late_refuse
 mutate "late tuples of two rounds summed" 's/\(\[\$c\[\] \| \.\[\$k\] \/\/ 0\] \| max\)/([\$c[] | .[\$k] \/\/ 0] | add)/' t_late
 mutate "the earlier rounds' late tuples left out" 's/\| mmax\x27 "\$\{fs\[@\]\}"/| [] \x27 "\${fs[@]}"/' t_late_r2
-mutate "the gate counting a surfaced-late finding as introduced" 's/\$b \| map\(fromjson\); \[\$v\[0\]\.late\[\]\? \| fp\(""\)\]\)/\$b | map(fromjson); [])/' t_late_e2e
+mutate "the gate counting a surfaced-late finding as introduced" 's/\[\.late\[\]\? \| fp\(""\)\] as \$late/[] as \$late/' t_late_e2e
+mutate "a finding on the author's lines pushed without its id" 's/  \[ "\$asks" = "\$\(printf/  true || [ "\$asks" = "\$(printf/' t_beside
+mutate "a finding to confirm not listed at the gate" 's/"confirm by id before a push: /"x: /' t_beside
+mutate "push silent on what stays open" 's/  \[ -z "\$asks" \] \|\| echo "not mergeable/  true || echo "not mergeable/' t_beside
+mutate "checks silent on what stays open" 's/\(\[\$v\[0\]\.asks\[\]\?\] \| select\(length > 0\)/([] | select(length > 0)/' t_beside
+mutate "a LOW finding asked about" 's/asks: \[\.beside\[\]\? \| select\(fp\(""\) \| IN\(\$all\[\]\)\)/asks: [.beside[]?/' t_beside
+mutate "a finding on the author's lines refused" 's/\$late \+ \$bs\)/\$late)/' t_beside
+mutate "a changed block taken for the author's lines" 's/\[ "\$\(span_same item "\$5" "\$6" "\$2" "\$RD\/span-t"\)" = same \]/span_same item "\$5" "\$6" "\$2" "\$RD\/span-t" > \/dev\/null/' t_beside_refuse
+mutate "what the finding names not read" 's/ \&\& ! names_in "\$1" "\$RD\/span-t"$//m' t_beside_refuse
+mutate "the finding's own words not read" 's/    jq -r --argjson i "\$3" \x27\.\[\$i\] \| \.summary, \.suggested_fix\x27 "\$4" >> "\$RD\/span-t" \&\&/    true \&\&/' t_beside_refuse
+mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
+mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
 mutate "the gate capping the surfaced-late lines" 's/\n    cat "\$RUN\/gate\/late\.txt"//' t_late_e2e
 mutate "progress as a strictly smaller open set again" 's/\(msub\(\$h\[\$n - 1\]; \$now\) \| length\) == 0/((\$now | length) >= (\$h[\$n - 1] | length)) or (msub(\$now; \$h[\$n - 1]) | length) > 0/' t_loop
 mutate "the severity left out of the count" 's/def introduced\(\$pin; \$now\):\n  \(\$pin \| counts\) as \$a/def introduced(\$pin; \$now):\n  (\$pin | map(.[0:3] + ["MEDIUM"]) | counts) as \$a/' t_attrib

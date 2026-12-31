@@ -21,7 +21,7 @@
 #   fix-run.sh verify <run> --round <n>  pr-review's verify-pass.sh on the round, and the review task
 #   fix-run.sh compare <run> --round <n> --findings <file>   fingerprints, verdict, loop decision
 #   fix-run.sh gate <run>                the content gate, the push precondition, the gate summary
-#   fix-run.sh push <run> --confirm-branch <ref> --expect-sha <sha>
+#   fix-run.sh push <run> --confirm-branch <ref> --expect-sha <sha> [--confirm-findings <id>,...]
 #   fix-run.sh checks <run>              the checks at the pushed SHA
 #   fix-run.sh replies <run> --file <replies.json> --confirm-items <id,...>
 #   fix-run.sh cleanup <run>             deletes the run directory
@@ -1577,12 +1577,12 @@ proven() { # round: the tuples known to be the pull request's: round 0's, and th
 }
 
 # The evidence span check (write-path.md, Surfaced Late): kind (item or file), the judged blob, the
-# pinned blob and the line. Prints "same" when the span holding the line, as raw bytes with CR kept,
+# pinned blob, the line, and a file for the span's bytes when they are wanted. Prints "same" when the span holding the line, as raw bytes with CR kept,
 # occurs at the pinned head at least as often as in the judged tree; anything it cannot read differs.
 span_same() {
   perl -e '
     use strict; use warnings;
-    my ($kind, $jf, $pf, $l) = @ARGV;
+    my ($kind, $jf, $pf, $l, $tf) = @ARGV;
     sub lines { open(my $h, "<:raw", $_[0]) or exit 2; local $/; my $c = <$h>; $c = "" unless defined $c; return split /(?<=\n)/, $c }
     my @j = lines($jf); my @p = lines($pf);
     exit 3 unless $l =~ /^[1-9][0-9]*$/ && $l <= @j;
@@ -1655,12 +1655,19 @@ span_same() {
     my ($s, $e) = (0, $#j);
     ($s, $e) = item(\@j, $l - 1) if $kind eq "item";
     my $span = join "", @j[$s .. $e]; my $w = $e - $s + 1;
+    if (defined $tf) { open(my $o, ">:raw", $tf) or exit 2; print {$o} $span or exit 2; close($o) or exit 2 }
     sub count { my ($a) = @_; my $c = 0; for my $x (0 .. @$a - $w) { $c++ if join("", @$a[$x .. $x + $w - 1]) eq $span } return $c }
     my $cp = count(\@p);
     print(($cp > 0 && $cp >= count(\@j)) ? "same\n" : "differs\n");
   ' "$@"
 }
 
+# Whether a finding is on the author's lines of a file the fix changed (write-path.md, On the Author's Lines of a Changed
+# File): its repository-relative path, line, index, the findings file, the judged blob and the pinned blob.
+beside_fix() {
+  [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && [ "$(span_same item "$5" "$6" "$2" "$RD/span-t")" = same ] &&
+    jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" >> "$RD/span-t" && ! names_in "$1" "$RD/span-t"
+}
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
 NEW_LABEL="new or rated higher, and the fix may be the cause"
 cmd_compare() {
@@ -1686,21 +1693,22 @@ cmd_compare() {
   # Attribution: the round's changed paths are those between the pinned head and the judged tree.
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$tree" > "$RD/changed" 2> /dev/null || fail "the round's changed paths cannot be read"
   # The evidence spans: raw blobs from git cat-file, so no attribute, filter or diff driver applies.
-  local same='[]' refs='[]' i fl ln kind r
+  local same='[]' refs='[]' beside='[]' named i fl ln kind r
   fix_facts "$tree" || fail "$FACTS_NO"
   while IFS=$'\t' read -r i fl ln kind; do
     G cat-file blob "$tree:${PREFIX:+$PREFIX/}$fl" > "$RD/span-j" 2> /dev/null || continue
-    if names_in "${PREFIX:+$PREFIX/}$fl" "$RD/span-j"; then refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"; [ "$kind" != whole ] || continue; fi
+    named=false; if names_in "${PREFIX:+$PREFIX/}$fl" "$RD/span-j"; then named=true; refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"; fi
     [ "$ln" != - ] && G cat-file blob "$PINNED:${PREFIX:+$PREFIX/}$fl" > "$RD/span-p" 2> /dev/null || continue
     if [ "$kind" != whole ]; then r="$(span_same "$kind" "$RD/span-j" "$RD/span-p" "$ln")"
-    elif [ "$ln" -ge 1 ] && [ "$ln" -le "$(awk 'END { print NR }' "$RD/span-j")" ] && whole_same "${PREFIX:+$PREFIX/}$fl" "$RD/span-j" "$RD/span-p"; then r=same
+    elif [ "$named" = false ] && [ "$ln" -ge 1 ] && [ "$ln" -le "$(awk 'END { print NR }' "$RD/span-j")" ] && whole_same "${PREFIX:+$PREFIX/}$fl" "$RD/span-j" "$RD/span-p"; then r=same
+    elif beside_fix "${PREFIX:+$PREFIX/}$fl" "$ln" "$i" "$f" "$RD/span-j" "$RD/span-p"; then r=differs; beside="$(jq -c --argjson i "$i" '. + [$i]' <<< "$beside")"
     else r=differs; fi
     [ "$r" != same ] || same="$(jq -c --argjson i "$i" '. + [$i]' <<< "$same")"
   done < <(J -r 'include "fix-run"; to_entries[] | .key as $i | .value | select(.file != "." and (.file | path_grammar))
     | [$i, .file, (if (.line | type) == "number" and .line == (.line | floor) then .line else "-" end), span_kind] | @tsv' "$f")
-  rm -f "$RD/span-j" "$RD/span-p"
-  J -n --slurpfile f "$f" --slurpfile pin "$RUN/round0-findings.json" --rawfile c "$RD/changed" --arg p "$PREFIX" --argjson same "$same" --argjson refs "$refs" 'include "fix-run";
-    {findings: $f[0], pinned: $pin[0], changed: ($c | module_paths($p)), prefix: $p, same: $same, refs: $refs} | attribution' > "$RD/attribution.json" ||
+  rm -f "$RD/span-j" "$RD/span-p" "$RD/span-t"
+  J -n --slurpfile f "$f" --slurpfile pin "$RUN/round0-findings.json" --rawfile c "$RD/changed" --arg p "$PREFIX" --argjson same "$same" --argjson refs "$refs" --argjson beside "$beside" 'include "fix-run";
+    {findings: $f[0], pinned: $pin[0], changed: ($c | module_paths($p)), prefix: $p, same: $same, refs: $refs, beside: $beside} | attribution' > "$RD/attribution.json" ||
     fail "the attribution could not be built"
   jq '.attributable' "$RD/attribution.json" > "$RD/attributable.json"
   for k in 0 1 2 3; do
@@ -1721,8 +1729,7 @@ cmd_compare() {
     $at[0].attributable as $now | ($now | verdict) as $v |
     {round: $round, head: $head, tree: $tree, verdict: $v,
      fingerprints: [$all[0][] | fp("")], open: $h[-1],
-     attributable: $now, unattributed: $at[0].unattributed, late: $at[0].late, fix_changed_code: $fc,
-     introduced: introduced_late([$pin[0][] | fp("")]; $lb; [$now[] | fp("")]; [$at[0].late[] | fp("")]),
+     attributable: $now, unattributed: $at[0].unattributed, late: $at[0].late, beside: $at[0].beside, fix_changed_code: $fc} + ($at[0] | new_of([$pin[0][] | fp("")]; $lb)) + {
      decision: ({history: $h, round: $round, limit: $limit, verdict: $v, nonactionable: $na,
        unattributed: ($at[0].unattributed | length)} | loop_decision)}' > "$RD/review.json" ||
     fail "the comparison could not be built"
@@ -1735,6 +1742,9 @@ cmd_compare() {
     (.unattributed | select(length > 10) | "unattributed: \(length - 10) more in \($rj)"),
     (.late[0:10] | held_lines($pv; $all)),
     (.late | select(length > 10) | "on code the fix did not change: \(length - 10) more in \($rj)"),
+    (.beside[0:10] | held_lines($pv; $all)),
+    (.beside | select(length > 10) | "on code the fix did not change: \(length - 10) more in \($rj)"),
+    (.asks | select(length > 0) | "not mergeable: \(length) to confirm by id before a push, unless a round fixes them: \(map(shown) | join(", "))"),
     "loop: " + (if .decision.stop then "stop, " else "" end) + .decision.reason' "$RD/review.json"
   decisions_hint "$ROUND"
 }
@@ -1811,14 +1821,17 @@ gate_check() {
   J -r 'include "fix-run"; .unattributed[] | select(.severity | open_sev | not) | "unattributed: \(.rule_id) \(.file | shown) \(.severity)"' "$RUN/rounds/$last/review.json" >> "$r/info.txt"
   # Every finding still open that the fix did not introduce: one round 0 raised, one a round found on a span the
   # fix had left alone, and each unattributed one of MEDIUM or higher, whatever its attribution.
-  J -c --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" 'include "fix-run"; (([$pin[0][], .late[]?] | map(fp(""))) + $lb) as $p
+  J -c --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" 'include "fix-run"; (([$pin[0][], .late[]?, .beside[]?] | map(fp(""))) + $lb) as $p
     | [.attributable[] | select(fp("") | IN($p[])) | .id]' "$RUN/rounds/$last/review.json" > "$r/held.json" || echo "the open findings cannot be listed"
   J -r --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" --argjson pv "$(proven "$last")" --argjson ca "$(carried_ids)" 'include "fix-run"; .attributable as $all
-    | (([$pin[0][], .late[]?] | map(fp(""))) + $lb) as $p
+    | (([$pin[0][], .late[]?, .beside[]?] | map(fp(""))) + $lb) as $p
     # A finding that took an answer over is shown whole in the block of that answer, so not here too.
     | def own_words: select(.id | IN($ca[]) | not) | finding_text; [.attributable[] | select(fp("") | IN($p[]))] as $held | [.unattributed[] | select(.severity | open_sev)] as $un
     | ([$held[] | select(.severity | open_sev)] + $un | select(length > 0) | "not mergeable: \(length) blocking " + (if length == 1 then "finding" else "findings" end) + " that the fix is not known to have caused still open; the push does not fix " + (if length == 1 then "it" else "them" end)),
       ($held | held_lines($pv; $all; own_words)), ($un[] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)", own_words)' "$RUN/rounds/$last/review.json" > "$r/late.txt" || echo "the open findings cannot be listed"
+  # What the user must confirm by id: the findings on the author's lines of a file the fix changed.
+  J --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" 'include "fix-run"; new_of([$pin[0][] | fp("")]; $lb).asks' "$RUN/rounds/$last/review.json" > "$r/asks.json" &&
+    J -r --slurpfile q "$r/asks.json" 'include "fix-run"; .attributable[] | select(.id | IN($q[0][])) | "confirm by id before a push: \(.id | shown) \(.rule_id) \(.file | shown):\(.line) \(.severity)"' "$RUN/rounds/$last/review.json" >> "$r/late.txt" || echo "the findings to confirm cannot be listed"
   # The push precondition: at least one item resolved, no MEDIUM or higher introduced.
   local disp='[]' k
   disp="$(counted_table dispositions.json)" || disp='[]'
@@ -1827,7 +1840,7 @@ gate_check() {
     $v[0].attributable as $now | [$pin[0][] | fp("") | tojson] as $a | [$now[] | fp("") | tojson] as $b |
     (if (msub($a; $b) | length) == 0 and ([$d[] | select(.decision == "apply" and (.item | test("^[TCV]-")))] | length) == 0
      then "no item is resolved" else empty end),
-    (introduced_late($a | map(fromjson); $lb; $b | map(fromjson); [$v[0].late[]? | fp("")])[] | "'"$NEW_LABEL"': \(.[0]) \(.[1] | shown) \(.[3])")'
+    ($v[0] | new_of($a | map(fromjson); $lb) | .introduced[] | "'"$NEW_LABEL"': \(.[0]) \(.[1] | shown) \(.[3])")'
 }
 
 # Each decision with what became of it: the latest disposition of a counted round after it. A choice no
@@ -2011,13 +2024,14 @@ GHENV=()
 gh_env() { GHENV=(env -i PATH="$PATH" HOME="$HOME"); [ -z "${GH_CONFIG_DIR-}" ] || GHENV+=(GH_CONFIG_DIR="$GH_CONFIG_DIR"); }
 
 cmd_push() {
-  local cb="" es="" ch="" cp="" tg=""
+  local cb="" es="" ch="" cp="" tg="" cf="" asks
   while [ $# -gt 0 ]; do
     case "$1" in
       --confirm-branch) cb="${2-}"; shift 2 || die "--confirm-branch needs a value" ;;
       --expect-sha) es="${2-}"; shift 2 || die "--expect-sha needs a value" ;;
       --confirm-head) ch="${2-}"; shift 2 || die "--confirm-head needs a value" ;;
       --confirm-patch) cp="${2-}"; shift 2 || die "--confirm-patch needs a value" ;;
+      --confirm-findings) cf="${2-}"; shift 2 || die "--confirm-findings needs a value" ;;
       --target) tg="${2-}"; shift 2 || die "--target needs a value" ;;
       *) die "unexpected argument" ;;
     esac
@@ -2039,6 +2053,10 @@ cmd_push() {
     fail "the patch differs from the digest the confirmation names"
   local why; why="$(gate_check 2>&1)"
   [ -z "$why" ] || { printf '%s\n' "$why" | head -n 10; fail "the gate refuses"; }
+  # Each finding the user has to decide about is named by its id, and no other; a generated-only run has none.
+  asks=""; [ ! -f "$RUN/gate/asks.json" ] || asks="$(jq -r 'sort | join(",")' "$RUN/gate/asks.json")" || fail "the findings to confirm cannot be read"
+  [ "$asks" = "$(printf '%s' "$cf" | tr ',' '\n' | jq -R . | jq -s -r 'sort | join(",")')" ] ||
+    fail "the confirmation does not name exactly the findings the gate lists to confirm by id (${asks:-none}); nothing pushed"
   assert_identity
   # Pre-push re-fetch (write-path.md, Pre-push), of the pull request the user named: every field
   # that moved aborts, and a destination that is not that pull request's head aborts.
@@ -2084,6 +2102,7 @@ cmd_push() {
   echo "pushed: $sha to $url $ref"
   if [ "$remote" = "$sha" ]; then echo "remote ref: $sha"; owner_decisions "$sha" | sed -n 1p
   else echo "remote ref: does not equal the pushed SHA; stop and report"; fi
+  [ -z "$asks" ] || echo "not mergeable: pushed with ${asks//,/, } open, as the user confirmed"
   echo "checks: pending right after a push, the run is not finished yet; next: checks $RUN"
   [ ! -s "$RUN/generate/commit.txt" ] || echo "next: a terraform-module-pr-review run at $sha, the new head"
 }
@@ -2139,7 +2158,8 @@ cmd_checks() {
     ([$v[0].unattributed[]? | select(.severity | open_sev)] | length) as $un |
     (if $c.class == "passing" and $un == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks; not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
      else "not finished: verdict \($v[0].verdict), checks \($c.class)" + (if $un > 0 then ", \($un) unattributed of MEDIUM or higher open" else "" end)
-       + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) end)'
+       + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) end),
+    ([$v[0].asks[]?] | select(length > 0) | "not mergeable: \(map(shown) | join(", ")) still open, on code the fix did not change; the cause may be the fix")'
   ! jq -e '.remote_ok' "$RUN/pushed.json" > /dev/null || owner_decisions "$sha"
 }
 

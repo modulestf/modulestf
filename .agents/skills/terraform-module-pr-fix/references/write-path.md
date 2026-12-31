@@ -383,7 +383,7 @@ An attributable finding may be [already in the pull request](#already-in-the-pul
 
 A tuple `(rule_id, file, block address, severity)` with severity MEDIUM or higher is introduced when its count among the round's attributable findings that are not already in the pull request is above its count at the pinned head: the larger of its counts among round 0's findings and among those an earlier reviewed round found already there, less the ones this round finds already there. Counting is by multiset, so a second finding with the same tuple and no address is introduced, and so is a LOW finding raised to MEDIUM on a span the fix changed. The local verdict, the open set and every [Loop](#loop) row read attributable findings only, the ones already in the pull request among them: the loop may fix such a finding, and it is not introduced. Comment items are frozen at `prepare` and unchanged. Each unattributed finding is recorded as `unattributed: <rule_id> <file> <severity>`, the file repository-relative, in the round's `review.json`; the gate puts a LOW one in its information file `$RUN/gate/info.txt` and shows every other uncapped. Each finding already in the pull request is recorded in `review.json` and in `$RUN/gate/late.txt`. `compare` prints the first ten of each kind, then the count of the rest and the path of `review.json`; the gate prints its information lines at Step 11, all of them when there are at most six, else the first five and the path of the information file, and then every line of [Already in the Pull Request](#already-in-the-pull-request), uncapped. pr-review's final review still reports every finding.
 
-`compare` and the gate print an introduced tuple as `new or rated higher, and the fix may be the cause: <rule_id> <file> ... <severity>`, and `compare` counts them as `<n> new or rated higher`. The words claim no more than the test shows: for most rules the span is the whole file, so a finding on the author's own lines of a file the fix changed is counted too. The gate refuses it all the same, since it cannot tell the two apart.
+`compare` and the gate print an introduced tuple as `new or rated higher, and the fix may be the cause: <rule_id> <file> ... <severity>`, and `compare` counts them as `<n> new or rated higher`. The words claim no more than the test shows. The gate refuses each. A finding on the author's own lines of a `.tf` file the fix changed is not one of them: the user decides about it, as [On the Author's Lines of a Changed File](#on-the-authors-lines-of-a-changed-file) says.
 
 ## Already in the Pull Request
 
@@ -394,7 +394,7 @@ A finding a round reports was not introduced by the fix when its evidence span i
 | Those of the next table, whose verdict reads the cited text alone | `item` or `file`, below | The span's bytes, as whole lines, occur at the pinned head at least once and at least as often as in the judged tree, so a copy the fix adds never counts |
 | Any other | Its whole file | The bytes are equal, or, for a `.tf` file, the fix removed only comment and blank lines from it, added none, and the engine reports no change of its code and no changed description of its own ([Declarations](#declarations)); and the file names nothing the fix dropped or changed |
 
-The last condition is what keeps a defect the fix caused from elsewhere: `wrappers/main.tf` is unchanged when a fix deletes a variable, and the finding that it passes that variable is the fix's. The names are those of the declarations the fix removed or changed, from the engine's reports, in any directory. A new declaration is left out. Two changes count for some files only: a validation added to a variable, for the files of other directories, since it can break a caller and never the module's own code; and a changed description or comment of a variable or output, for files other than `.tf`, since it can make a document wrong and no code. A variable and an output are named by their bare name, since a caller, a wrapper and a README row use that; the others by their address. What cannot be read matches every file. The test is on the whole file and not on the block, since the engine does not report where a block starts and ends: a finding on an untouched block of a file whose code the fix changed is introduced.
+The last condition is what keeps a defect the fix caused from elsewhere: `wrappers/main.tf` is unchanged when a fix deletes a variable, and the finding that it passes that variable is the fix's. The names are those of the declarations the fix removed or changed, from the engine's reports, in any directory. A new declaration is left out. Two changes count for some files only: a validation added to a variable, for the files of other directories, since it can break a caller and never the module's own code; and a changed description or comment of a variable or output, for files other than `.tf`, since it can make a document wrong and no code. A variable and an output are named by their bare name, since a caller, a wrapper and a README row use that; the others by their address. What cannot be read matches every file. The test is on the whole file and not on the block, since the engine does not report where a block starts and ends: a finding on an untouched block of a file whose code the fix changed is never already in the pull request, and the [next section](#on-the-authors-lines-of-a-changed-file) says when the user decides about it.
 
 Three shapes pass that can still be the fix's work: a defect caused by a new declaration, by a validation added in the finding's own directory, or by a change of a `terraform` or `provider` block; and one that reaches the file through a second declaration. The finding is not hidden then: it is open, printed at the gate, and the verdict stays open. The text never calls such a finding the pull request's without proof:
 
@@ -418,6 +418,23 @@ The gate still passes. The push precondition asks whether the fix improves the p
 | `structure.grouping` | file | It reads where a block sits among the other blocks of its file |
 
 The span is read from the raw blobs, `git cat-file blob` at the pinned head and in the judged tree: no attribute, filter, text conversion or diff driver applies, and a CR is a byte like any other. A `file` span is the whole file. An `item` span is the top-level item that holds the finding's line: the top-level block that holds it, from its opening line to the line that brings the brace depth back to 0, with the comment lines right above it; a comment line at depth 0, a line holding only `#`, `//` or `/* */` comments or any line of a `/* */` comment that spans lines, takes its run of comment lines through the next block, the blank and comment lines between included, or through the end of the file when no block follows, since a comment describes the code after it. Braces count outside strings, comments and heredocs, with each `${` or `%{` of a string opening an interpolation whose own braces and strings nest; a string or interpolation still open at the end of its line, a multi-line template among them, makes the span the whole file. A blank line at depth 0, a depth below 0, an unclosed string, comment or heredoc, or a depth that does not end at 0 makes the span the whole file. A finding with a null or out-of-range line, at the module level, on a malformed file, or on a file one of the two trees does not hold is never already in the pull request, so it is introduced when it is new.
+
+## On the Author's Lines of a Changed File
+
+A finding can be new, or rated higher, in a `.tf` file the fix changed and still be on code the fix left alone. The fix may be its cause or not, and no check here can tell. So the gate does not refuse it, and the user decides before the push. All of this must hold:
+
+- Its rule reads its whole file, the second row of the table [above](#already-in-the-pull-request). Its line is a number, both trees hold the file, and the bytes of the file differ.
+- The top-level item that holds the line, the `item` span above, occurs at the pinned head at least once and at least as often as in the judged tree. So a finding anywhere in a block the fix changed is on the fix's lines, whatever line it cites.
+- Neither that item nor the finding's own summary and fix names a declaration the fix dropped or changed, by the last condition of that table.
+
+Everything else in a changed file is introduced and stops the push: what cannot be read, an item whose span cannot be told, a file of another type, and a second finding of the tuple on lines the fix changed. The test is made anew in each round and not remembered: when a later round changes the item, the finding is on the fix's lines.
+
+Such a finding is not introduced. `review.json` holds it in `beside`, and in `asks` the id of each one of MEDIUM or higher that would be introduced without this section. It stays in the open set and is an item of the next round. `compare`, the gate, `push` and `checks` each say that the pull request is not mergeable with it:
+
+- `compare` and the gate print it as `on code the fix did not change; the cause may be the fix: <rule_id> <file>:<line> <severity>`, and the gate prints it with its words.
+- `compare` prints `not mergeable: <n> to confirm by id before a push, unless a round fixes them: <ids>`. The gate counts it under `not mergeable:` and prints one line for each: `confirm by id before a push: <id> <rule_id> <file>:<line> <severity>`.
+- `push` refuses unless `--confirm-findings` names exactly these ids ([Push](#push)), and after the push it prints `not mergeable: pushed with <ids> open, as the user confirmed`.
+- `checks` prints `not mergeable: <ids> still open`, and never `finished`.
 
 ## Loop
 
@@ -450,6 +467,7 @@ Part of `gate` and `push`, after the content gate:
 
 - At least one item is resolved: a fingerprint of the pinned head, of any severity, is gone from the last reviewed round's attributable findings, or a disposition of a [counted round](#refused-rounds) applied a comment item.
 - No tuple is introduced.
+- For `push`, the user's confirmation names by id each finding [on the author's lines of a changed file](#on-the-authors-lines-of-a-changed-file). The gate passes and lists them.
 
 An unattributed finding never stops the loop and never blocks the push. A finding [already in the pull request](#already-in-the-pull-request) joins the open set, so row 4 counts a round that closes an item as progress even when such a finding joins, and it never blocks the push.
 
@@ -494,7 +512,7 @@ Comments are not read again, so new comment traffic never aborts. Then `gh auth 
 
 ## Push
 
-`gate` prints `new SHA:`, the clone's head; `patch sha256:`, the SHA-256 of `fix.patch`, the diff from the pinned head to that SHA; `expected remote SHA:`, the pinned head; and, when there are reply drafts, `replies sha256:`. The user sees these lines, then confirms in a new message that names the push, the branch and the new SHA. Each argument has one source:
+`gate` prints `new SHA:`, the clone's head; `patch sha256:`, the SHA-256 of `fix.patch`, the diff from the pinned head to that SHA; `expected remote SHA:`, the pinned head; and, when there are reply drafts, `replies sha256:`. The user sees these lines, then confirms in a new message that names the push, the branch and the new SHA, and by its id each finding of a `confirm by id before a push:` line. Each argument has one source:
 
 | Argument | Source | Must equal |
 |---|---|---|
@@ -502,6 +520,7 @@ Comments are not read again, so new comment traffic never aborts. Then `gh auth 
 | `--confirm-branch` | The user's confirmation | The destination ref |
 | `--confirm-head` | The user's confirmation; a short SHA there is expanded only when it is a prefix of the gate's `new SHA:` line, else the confirmation does not count | The clone's head, whose tree must be the last reviewed tree, or of a [generated-only](#generated-only) run |
 | `--expect-sha` | The gate's `expected remote SHA:` line shown to the user | The pinned head, the remote ref's expected value |
+| `--confirm-findings <id>,<id>` | The ids the user's confirmation names; "all of them" or a plain yes names none | Exactly the ids of the gate's `confirm by id before a push:` lines, computed again; left out when there is none |
 | `--confirm-patch` | The gate's `patch sha256:` line shown to the user | The SHA-256 of the diff from the pinned head to `--confirm-head`, recomputed |
 
 Any one missing or different is a refusal, and the run is kept. So a commit made after the gate is never pushed, even by a process that rewrote the run's files. `push` re-runs the content gate and the push precondition, asserts the identity a second time, as pr-review's [Rule 4](../../terraform-module-pr-review/SKILL.md#rule-4-identity-is-asserted-twice), and runs the pre-push read of the target, so a destination that is not that pull request's head aborts. It then pushes the confirmed SHA from a new bare repository, `<run>/push.git`, made with `git init --bare --template=`. Its configuration must hold only `core.*` keys, checked once before and once immediately before the push command; it fetches the one commit from the fix clone through the wrapper, and must then hold exactly that SHA. So no key of the fix clone, such as `url.<x>.pushInsteadOf`, reaches the push:
