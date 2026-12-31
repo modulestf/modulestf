@@ -1,3 +1,22 @@
+## [0.24.3](https://github.com/modulestf/modulestf/compare/v0.24.1...v0.24.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Pin mtf-facts v0.25.1 ([#401](https://github.com/modulestf/modulestf/issues/401)) ([2f75cb8](https://github.com/modulestf/modulestf/commit/2f75cb8048e6997a3c023978531325825972c8d8))
+* **pr-review:** Read a lock file whole or refuse it, and check what each capture writes ([#398](https://github.com/modulestf/modulestf/issues/398)) ([0b81d5e](https://github.com/modulestf/modulestf/commit/0b81d5ef46459d95dcae567751aa4db7f23ca6eb)), closes [#379](https://github.com/modulestf/modulestf/issues/379) [#390](https://github.com/modulestf/modulestf/issues/390)
+
+
+
+## [0.24.2](https://github.com/modulestf/modulestf/compare/v0.24.1...v0.24.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Pin mtf-facts v0.25.1 ([#401](https://github.com/modulestf/modulestf/issues/401)) ([2f75cb8](https://github.com/modulestf/modulestf/commit/2f75cb8048e6997a3c023978531325825972c8d8))
+
+
+
 ## [0.24.1](https://github.com/modulestf/modulestf/compare/v0.24.0...v0.24.1) (2026-12-31)
 
 

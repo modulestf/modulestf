@@ -3188,7 +3188,7 @@ mutate "any category cleared" 's/and \(\[\.category, \(\.also_categories \/\/ \[
 mutate "a literal argument change cleared" 's/def demo_categories: \["dynamic-block-change"/def demo_categories: ["literal-argument-change", "dynamic-block-change"/' t_ux_lit
 mutate "the merged categories not read" 's/\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - demo_categories/[.category] - demo_categories/' t_ux_also
 mutate "a triage run accepted" 's/\(\(\$run\.triage \| not\) and \$run\.plan_ran/(\$run.plan_ran/' t_ux_triage
-mutate "a compat finding at LOW ignored" 's/\(\.rule_id \| startswith\("compat\."\)\) and \(\.file \| file_dir\)/(.rule_id | startswith("compat.")) and .severity != "LOW" and (.file | file_dir)/' t_ux_compat_low
+mutate "a compat finding at LOW ignored" 's/\(\.rule_id \| startswith\("compat\."\)\) and (?=\(\.file \| file_dir\) == \(\$t\.file)/(.rule_id | startswith("compat.")) and .severity != "LOW" and /' t_ux_compat_low
 mutate "only a compat finding at the same file read" 's/and \(\.file \| file_dir\) == \(\$t\.file \| file_dir\)/and .file == \$t.file/' t_ux_compat_low
 mutate "cleared triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or same_ok) | not)), .claims/' t_ux
 mutate "cleared triggers listed as not verified" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or same_ok) | not))/' t_ux

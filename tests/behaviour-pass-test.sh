@@ -2400,6 +2400,18 @@ else
   echo "skip example floor live: MTF_FACTS_BIN names no mtf-facts that lists behaviour.example-version-floor"
 fi
 
+# The capture of mtf-facts ends in head: a write head could not do is a failed run, never output.
+mkdir -p "$TMP/headfail"
+printf '#!/bin/sh\n[ "$1 $2" != "-c 1048577" ] || { /usr/bin/head "$@"; exit 1; }\nexec /usr/bin/head "$@"\n' > "$TMP/headfail/head"; chmod +x "$TMP/headfail/head"
+setup
+PATH="$TMP/headfail:$PATH" classify; evalp
+notrun "a capture head could not write" "mtf-facts failed"
+mkdir -p "$TMP/mut-head"; cp "$REF"/* "$TMP/mut-head/" 2> /dev/null
+sed 's/ || \[ "\${st\[1\]}" != 0 \]//' "$BP" > "$TMP/mut-head/behaviour-pass.sh"
+setup
+PATH="$TMP/headfail:$PATH" BP="$TMP/mut-head/behaviour-pass.sh" classify
+check "a capture head could not write: the mutation that ignores head parses and is caught" \
+  "$( ! cmp -s "$BP" "$TMP/mut-head/behaviour-pass.sh" && bash -n "$TMP/mut-head/behaviour-pass.sh" && grep '^behaviour: ran,' "$O/classify.txt" > /dev/null; echo $?)"
 # --- The constraint of a version floor trigger (behaviour-pass.md, The Run Object): what Check A's
 # reading of a provider floor may clear, never one on required_version.
 con() { # attribute, head expression or null, want -> 0 when the run trigger has that constraint ("none": has none)
