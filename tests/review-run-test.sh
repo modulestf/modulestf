@@ -946,7 +946,7 @@ t_rf_prefix "$RR"; check "render: the run file names the module root prefix, and
 prefix_mutant="$TMP/mutate-run-prefix"; mkdir -p "$prefix_mutant"
 cp "$RR" "$prefix_mutant/"
 if mutation_control "the run file prefix dropped" t_rf_prefix "$RR"; then
-  mutate_files "the run file prefix dropped" 's/ \+ \(if \$prefix != "" then \{prefix: \$prefix\} else \{\} end\)$//m' "$SK" "$prefix_mutant" review-run.sh &&
+  mutate_files "the run file prefix dropped" 's/ \+ \(if \\\$prefix != \\"\\" then \{prefix: \\\$prefix\} else \{\} end\)$//m' "$SK" "$prefix_mutant" review-run.sh &&
     ! t_rf_prefix "$prefix_mutant/review-run.sh"
   check "self-check: the run file prefix dropped is caught" $?
 fi
