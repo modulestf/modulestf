@@ -3761,7 +3761,10 @@ t_notes() { # what a reviewer saw and did not file
     printf '%s\n' "$E" > "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && [ ! -e "$RUN/rounds/1/seen.json" ] && fr cleanup "$RUN" > /dev/null || { echo "$E"; cat "$TMP/compare.out"; return 1; }
   done
   rm "$TMP/nr/notes.json"; ln -s "$TMP/nr/f.json" "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && fr cleanup "$RUN" > /dev/null || return 1
-  rm "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_not "$TMP/compare.out" 'seen, not filed' && fr cleanup "$RUN" > /dev/null
+  rm "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_not "$TMP/compare.out" 'seen, not filed' && fr cleanup "$RUN" > /dev/null || return 1
+  # A compare that refuses leaves no note behind, and the run goes on.
+  jq -n -c '[{rule_id: "compat.y", file: ".", line: null, reason: "No page."}]' > "$TMP/nr/notes.json"; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1; fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1; fr round "$RUN" > /dev/null; fix_edit; fr docs "$RUN" --round 1 > /dev/null 2>&1; fr commit "$RUN" --round 1 > /dev/null 2>&1
+  printf '[{"item": "X", "decision": "apply"}]\n' > "$RUN/rounds/1/dispositions.json"; ! fr compare "$RUN" --round 1 --findings "$TMP/nr/f.json" > "$TMP/c.out" 2>&1 && printf '[{"item": "F-001", "decision": "apply"}]\n' > "$RUN/rounds/1/dispositions.json" && fr compare "$RUN" --round 1 --findings "$TMP/nr/f.json" > "$TMP/c.out" 2>&1 && sq_has "$TMP/c.out" 'seen, not filed: compat.y .: No page.' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out"; return 1; }
 }
 run t_notes "seen, not filed: a review's notes are shown at compare and at the gate, each once and with control characters as ?, block nothing, and a file in another form is named"
 t_said_before_() { # what no round can do is said where the choice is offered
@@ -4143,7 +4146,7 @@ mutate "reword leaving the records behind" 's/ && cat "\$RUN\/chain\.tmp" > "\$R
 mutate "reword taking the user's decision unasked" 's/message_check "\$msg" "\$ow"/message_check "\$msg" owner/' t_reword
 mutate "the notes file not named to the reviewer" 's/, and the notes of what was seen and not filed [^"]*notes\.json\."/."/' t_final
 mutate "an applied answer silent on what the last review has" 's/select\(fp\(""\)\[0:2\] == \$p\)/select(false)/' t_other
-mutate "a reviewer's notes not shown" 's/  take_notes "\$f"\n//' t_notes
+mutate "a reviewer's notes not shown" 's/  take_notes "\$given"\n//' t_notes
 mutate "a note printed raw" 's/join\(" "\) \| shown\)";\ndef drafts_ok/join(" "))";\ndef drafts_ok/' t_notes
 mutate "a linked notes file read" 's/\[ -f "\$n" \] && \[ ! -L "\$n" \]/[ -f "\$n" ]/' t_notes
 mutate "a note of both reviews shown twice" 's/add \| unique \| \.\[0:20\]/add | .[0:20]/' t_notes

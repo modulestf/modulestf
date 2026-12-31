@@ -1331,6 +1331,7 @@ cmd_reword() {
   case "${1-}" in "") ;; --owner-words) ow=owner; shift ;; *) die "unexpected argument" ;; esac
   [ $# = 0 ] || die "unexpected argument"
   [ -s "$RD/commit.txt" ] && old="$(cat "$RD/commit.txt")" || fail "round $ROUND has no commit"
+  in_order "a new message"
   msg="$RD/commit-message.txt"; message_check "$msg" "$ow"
   name="$(jq -r '.commit_identity.name' "$RUN/state.json")"; email="$(jq -r '.commit_identity.email' "$RUN/state.json")"
   G rev-list --reverse "$PINNED..HEAD" > "$RUN/chain.txt" 2> /dev/null && grep -qx -- "$old" "$RUN/chain.txt" || fail "the commit of round $ROUND is not among those since the pinned head"
@@ -1715,22 +1716,23 @@ fix_texts() { # tree-ish under review: that list on one line, 60 places at most
 cmd_final() {
   [ -f "$RUN/reviewed.json" ] || fail "no round was reviewed, so there is nothing for a final review"
   local f n last c k from=""
-  f="$(final_round)"
+  f="$(final_round)"; last="$(last_reviewed)"
   if [ -n "$f" ]; then
     [ ! -f "$RUN/rounds/$f/review.json" ] || fail "this run had its one final review, round $f"
-    ROUND="$f"; RD="$RUN/rounds/$f"
-    echo "final review: round $f is started and has no result yet"; echo "review: workspace $RUN/clone${PREFIX:+/$PREFIX}, task $RD/review-task.md"
   else
     n=$(($(rounds_started) + 1)); in_order "the final review"
-    last="$(last_reviewed)"
     jq -e '.decision.finished_review' "$RUN/rounds/$last/review.json" > /dev/null || fail "the last review is not clean ($(jq -r '.decision.reason' "$RUN/rounds/$last/review.json")), so no final review is due"
-    c="$(round_commit)" && [[ "$c" =~ $sha_re ]] && [ "$(G rev-parse "$c^{tree}")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fail "the tree is not the last reviewed tree"
-    for k in $(counted_rounds); do [ "$(cat "$RUN/rounds/$k/verified.txt" 2> /dev/null)" != "$c" ] || from="$RUN/rounds/$k"; done
+  fi
+  c="$(round_commit)" && [[ "$c" =~ $sha_re ]] && [ "$(G rev-parse "$c^{tree}")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fail "the tree is not the last reviewed tree"
+  for k in $(counted_rounds); do [ "$(cat "$RUN/rounds/$k/verified.txt" 2> /dev/null)" != "$c" ] || from="$RUN/rounds/$k"; done
+  if [ -n "$f" ]; then
+    ROUND="$f"; RD="$RUN/rounds/$f"; echo "final review: round $f is started and has no result yet"
+  else
     ROUND="$n"; RD="$RUN/rounds/$n"; mkdir "$RD" && echo '[]' > "$RD/items.json" && : > "$RD/unchanged.txt" && : > "$RD/final.txt" || fail "the round directory cannot be made"
     trust_record
     echo "final review: round $n, of the tree round $last was reviewed on"
-    review_task "${from:-$RD}" "$c"
   fi
+  review_task "${from:-$RD}" "$c"
   echo "next: a new reviewer that is told nothing of an earlier review, then: compare $RUN --round $ROUND --findings $RD/findings.json"
 }
 final_line() { # for the gate: whether a final review ran, and on what
@@ -1902,12 +1904,12 @@ cmd_compare() {
   done
   round_done "$ROUND" || fail "round $ROUND has no commit: a refused round is not compared; start the next one"
   [ -f "$f" ] && J -e 'include "fix-run"; findings_ok' "$f" > /dev/null || fail "the findings are not a findings list"
-  take_notes "$f"
   if [ -f "$RD/dispositions.json" ]; then
     J -e --slurpfile it "$RD/items.json" 'include "fix-run"; dispositions_ok($it[0])' \
       "$RD/dispositions.json" > /dev/null || fail "the disposition table names an unknown item or decision, or no-request on an item that is no bot comment"
   fi
   # Ids are unique over the run: a round's findings carry its number.
+  local given="$f"
   jq --argjson r "$ROUND" 'map(.id = "R\($r)-" + .id)' "$f" > "$RD/findings-id.json"; f="$RD/findings-id.json"
   J --arg p "$PREFIX" 'include "fix-run"; map(.file = (fp($p)[1]))' "$f" > "$RD/findings-repo.json"
   local head tree hist=() k first=0 used max
@@ -1962,6 +1964,7 @@ cmd_compare() {
     fail "the comparison could not be built"
   carry "$ROUND" || { rm -f "$RD/review.json"; fail "the answers cannot be taken over"; }
   jq '{round, head, tree}' "$RD/review.json" > "$RUN/reviewed.json"
+  take_notes "$given"
   trust_record
   J -r --argjson pv "$(proven "$ROUND")" --arg rj "$RD/review.json" 'include "fix-run"; .attributable as $all | "round \(.round): verdict \(.verdict), \(.open | length) open, \(.introduced | length) new or rated higher",
     (.introduced[0:20][] | "  '"$NEW_LABEL"': \(.[0]) \(.[1] | shown) \(.[2] | shown) \(.[3])"),
