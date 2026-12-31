@@ -189,9 +189,13 @@ def floor_ok: .floor == true or example_floor_ok;
 def demo_ok: .demo == true;
 # A trigger the host reads as identical (mark_undemonstrated): no gap either.
 def same_ok: .same == true;
+# A trigger of a change outside Terraform and of nothing else. One merged with a Terraform category,
+# or with differences of its own, says more than a test run of that file can judge.
+def nonhcl_only: .category == "non-hcl-dependency" and (((.also_categories // []) - ["non-hcl-dependency"]) == []);
+def nonhcl_alone: nonhcl_only and (has("complete") or has("outstanding") or has("evidence_digest") | not);
 # A workflow that never started a job ran no test, so with one the trigger stays a gap.
 def mark_ci($checks): if . == null or .status != "ran" or (($checks.runs // 0) == 0) or (($checks.jobless // []) != []) then .
-  else .triggers |= map(if .category == "non-hcl-dependency" and .state == "unverifiable" then . + {ci: true} else . end) end;
+  else .triggers |= map(if nonhcl_alone and .state == "unverifiable" then . + {ci: true} else . end) end;
 def behaviour_gaps: if . == null then 0 elif .status == "not-run" then 1
   # The changes over the classifier cap are one cause, so one gap however many they are.
   else ([(.triggers[] | select((ci_gated or floor_ok or demo_ok or same_ok) | not)), .claims[] | select(.state == "unverifiable")] | length)
@@ -213,8 +217,8 @@ def claims_consistent($findings; $run):
 
 # The test pass (test-pass.md): a second source of evidence for the non-hcl-dependency triggers,
 # beside the Checks signal of mark_ci. A Python trigger in the tested directory, not verified, becomes
-# tested on "passed <n>", no gap, and refuted on "failed <n>", a block at rule 2; error and not
-# run leave it as it was.
+# tested on "passed <n>", no gap, when it is of that file and nothing else (nonhcl_alone), and
+# refuted on "failed <n>", a block at rule 2; error and not run leave it as it was.
 def tests_result_re: "^((passed|failed) [0-9]{1,6}|error [a-z-]{1,32}|not run: [a-z ]{1,32})$";
 def valid_tests: type == "object" and keys == ["dir", "result"]
   and (.dir == null or (.dir | plain_path)) and (.result | type == "string" and test(tests_result_re));
@@ -224,7 +228,7 @@ def tested_by($t): .state == "unverifiable" and in_tested_dir($t);
 def mark_tests($t):
   if . == null or .status != "ran" or $t == null or ($t.result | test("^(passed|failed) [1-9]") | not) then .
   else ($t.result | startswith("passed ")) as $ok
-    | .triggers |= map(if tested_by($t) then .state = (if $ok then "tested" else "refuted" end) else . end) end;
+    | .triggers |= map(if tested_by($t) and (($ok | not) or nonhcl_alone) then .state = (if $ok then "tested" else "refuted" end) else . end) end;
 
 # --- Provider floor changes (verdict.md, Behaviour evidence). No level verifies a
 # provider-version-floor-change trigger; Check A judges it. The trigger leaves the gaps when a
@@ -268,8 +272,7 @@ def cnr_count: ([.[] | select(.kind != "prose-truncated")] | length) + (if any(.
 # finding is eligible when its rule may explain, it sits at the trigger's file and line, every id
 # it explains is of this one trigger, and its digest is the trigger's. Out-of-set ids and
 # ineligible findings are ignored; partial or stale coverage leaves the trigger unverifiable.
-def explains_at($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line;
-def eligible($t): explains_at($t)
+def eligible($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line
   and (.explains // []) != [] and ([.explains[] | split("|")[0]] | unique) == [$t.id]
   and .evidence_digest == $t.evidence_digest;
 
@@ -478,9 +481,7 @@ def decided($findings; $ds):
 
 def valid_run:
   type == "object"
-  # The module root prefix, as host.json has it; render-comment.sh refuses another one.
-  and ((has("prefix") | not) or .prefix == "" or (.prefix | type == "string" and canon_path and . != "."))
-  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "prefix", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
+  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
   and ((has("earlier") | not) or (.earlier | valid_earlier))
   and ((has("owner_decisions") | not) or (.owner_decisions | valid_owner_decisions))
   # The reviewer's profile line, as the run checked it against its handover.
@@ -526,17 +527,44 @@ def valid_run:
                      "review.quoted-claim-unverifiable"]
         and all(.[]; nat)));
 
-# Model text, so it must not pass for another part of the body: printable ASCII and newlines,
-# at most two paragraphs and 700 characters in all, and no line that starts like a
-# heading (ATX or a setext underline), a bold verdict line, HTML, a list item, a quote or a
-# table row.
-def valid_assessment: type == "string" and length <= 4096
-  and test("^[\\x20-\\x7e\\n]*$") and test("[\\x21-\\x7e]")
-  and (sub("\n+$"; "") | split("\n\n") as $ps
-       | ($ps | length) <= 2
-       and ($ps | map(length) | add) <= 700
-       and all($ps[]; length > 0 and (test("^\\s|\\s$|\n\\s*\n") | not))
-       and all(split("\n")[]; test("^\\s*(#|\\*\\*|<|[-*+] |[0-9]+[.)] |>|\\||=+\\s*$|-+\\s*$)") | not));
+# --- Model text: the assessment, and the summary and suggested_fix of a finding.
+
+# As the body prints it: code spans and escaped text, so no word of it can imitate or hide another
+# part of the body. A code span is one pair of single backticks on one line; every other backtick is
+# escaped, so GitHub pairs the same ones. In the text between them each character that can start
+# markdown or HTML gets a backslash, a block's first character at the start of a line too. Two forms
+# a backslash alone does not stop: a bare URL becomes a link that swallows the characters after it,
+# backslashes and backticks included, so its "://" or "www." is broken with one, and GitHub looks for
+# math after it has dropped the backslashes, so a "$" stands in an element of its own. An at-mention
+# becomes a code span here, as wrap_mentions makes it in the rest of the body, and one with the code
+# span it touches, since two in a row would show the backticks between them.
+def mention_re: "@[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)?";
+def prose: . as $s
+  | reduce match("(?<code>(?<!`)`[^`\n]+`(?!`))|(?<mention>" + mention_re + ")|(?<math>\\$)"
+      + "|[\\\\`*_{}\\[\\]<>~|&]|:(?=//)|(?<=[wW]{3})\\.|(?:\\A|(?<=\n))(?:[#=:+-]|[0-9]+[.)])"; "g") as $m ({at: 0, out: ""};
+      ([$m.captures[] | select(.name != null and .length > 0) | .name][0]) as $k
+      | (.span == $m.offset) as $touch
+      | .out += $s[.at:$m.offset]
+      | .at = $m.offset + $m.length
+      | if $k == "code" or $k == "mention" then
+          (if $touch then .out |= .[:-1] else .out += "`" end)
+          | .out += ($m.string | if $k == "code" then .[1:-1] else . end) + "`" | .span = .at
+        else .out += ($m.string | if $k == "math" then "<span>$</span>" else .[:-1] + "\\" + .[-1:] end) end)
+  | .out + $s[.at:];
+
+# The assessment without white space at the start or end of a line, one blank line between paragraphs.
+def assessment_text:
+  sub("\\A[ \n]+"; "") | sub("[ \n]+\\z"; "")
+  | [splits(" *\n *\n[ \n]*") | [splits(" *\n *")] | join("\n")] | join("\n\n");
+# What is wrong with an assessment, a fixed text, null when nothing is. Escaping cannot express these:
+# a length, a number of paragraphs, and a character outside printable ASCII, which can look like
+# another one or turn the direction of the text.
+def assessment_wrong:
+  if test("[^\\x20-\\x7e\\n]") or (test("[\\x21-\\x7e]") | not) then "it is not printable ASCII text"
+  else (assessment_text | split("\n\n")) as $ps
+    | if ($ps | length) > 2 then "it has more than two paragraphs"
+      elif ($ps | map(length) | add) > 700 then "it is over 700 characters"
+      else null end end;
 
 # --- Paths: Step 8 puts the module root prefix back in front of a module-root-relative path.
 
@@ -614,9 +642,7 @@ def mark_undemonstrated($findings; $run):
              and $nocompat
           then . + {same: true} else . end)
   end;
-# Every reading that clears or refutes a trigger, in the render's order, on the module-relative
-# findings. The render calls it with the host file and the checks; host-pass.sh accept, through
-# run_no_unknown, with what the run file says of them, so the two never read a trigger by two rules.
+# Every reading that clears or refutes a trigger, in the render's order, on the module-relative findings.
 def judge($findings; $run; $h; $checks):
   behaviour_of($run) | with_reported($findings) | mark_tests($run.tests) | mark_ci($checks)
   | mark_floors($findings; $run; $h) | mark_example_floors($findings; $run; $h) | mark_undemonstrated($findings; $run);
@@ -626,18 +652,6 @@ def same_count: if . == null then 0 else [.triggers[] | select(same_ok)] | lengt
 # resource plans, not that existing callers get what they had, so it keeps the verdict off rule 8.
 def added_ok: .state == "covered" and any(.category, (.also_categories // [])[]; . == "resource-added-or-removed");
 def added_count: if . == null then 0 else [.triggers[] | select(added_ok)] | length end;
-# A rule 7 cause the render reads from the run file alone (verdict.md, The Ladder): a covered
-# trigger that adds or removes a resource, an unexercised, identical or example floor trigger, a trigger outside
-# Terraform that is not inert (nonhcl_cap), or covered skips of a change that is not inert. With
-# any of them the render never approves; host-pass.sh accept --run refuses an approve beside one. Input: the run file. It may be true where the render reads the cause
-# as an unknown instead, which is no approval either.
-# One trigger that is such a cause.
-def rule7_trigger: added_ok or .unexercised == true or (.identical | type == "array")
-  or has("example_floor")
-  or (.state != "inert" and any(.category, (.also_categories // [])[]; . == "non-hcl-dependency"));
-def run_rule7_cause: behaviour_of(.) as $b
-  | ($b != null and $b.status == "ran" and any($b.triggers[]; rule7_trigger))
-    or (((.coverage.covered_skips // []) != []) and (.coverage.inert | not) and ($b | triggers_inert | not));
 # A location is a code span; under --links (link_base set) a link to the file at the head when
 # the path is in the allowed set, and is not the module root `.`, so the URL holds no character the pull request could choose.
 def link_base: $ARGS.named.link_base // "";
@@ -1054,33 +1068,33 @@ def folds($p): (.entries | length) >= 3
 
 # Grouping rule 8: several entries whose suggested_fix is one text, byte for byte, print it once.
 def shared_fix: (.entries | length) >= 2 and ([.entries[][0].suggested_fix] | unique | length) == 1;
-def shared_fix_line: tx("fix-shared"; {fix: .entries[0][0].suggested_fix});
+def shared_fix_line: tx("fix-shared"; {fix: (.entries[0][0].suggested_fix | prose)});
 
 def full_group($p):
   (.items | length) as $n
   | if $n == 1 or (.entries | length) == 1 then
       .entries[0] as $e
-      | "- `\(.rule)`\(if $n == 1 then "" else " (\($n))" end) - \($e | locs($p)) - \($e[0].summary)\n"
-        + "  - Fix: \($e[0].suggested_fix)"
+      | "- `\(.rule)`\(if $n == 1 then "" else " (\($n))" end) - \($e | locs($p)) - \($e[0].summary | prose)\n"
+        + "  - Fix: \($e[0].suggested_fix | prose)"
     elif shared_fix then
       "- `\(.rule)` (\($n)):"
-      + ([.entries[] | "\n  - \(locs($p)) - \(.[0].summary)"] | join(""))
+      + ([.entries[] | "\n  - \(locs($p)) - \(.[0].summary | prose)"] | join(""))
       + "\n  - \(shared_fix_line)"
     elif folds($p) then
       "- `\(.rule)` (\($n)):"
-      + ([.entries[] | "\n  - \(locs($p)) - \(.[0].summary)"] | join(""))
+      + ([.entries[] | "\n  - \(locs($p)) - \(.[0].summary | prose)"] | join(""))
       + "\n\n<details><summary>\(tx("fix-fold"; {count: $n}))</summary>\n\n"
-      + ([.entries[] | "- \(locs($p)) - Fix: \(.[0].suggested_fix)"] | join("\n"))
+      + ([.entries[] | "- \(locs($p)) - Fix: \(.[0].suggested_fix | prose)"] | join("\n"))
       + "\n\n</details>"
     else
       "- `\(.rule)` (\($n)):"
-      + ([.entries[] | "\n  - \(locs($p)) - \(.[0].summary)\n    - Fix: \(.[0].suggested_fix)"] | join(""))
+      + ([.entries[] | "\n  - \(locs($p)) - \(.[0].summary | prose)\n    - Fix: \(.[0].suggested_fix | prose)"] | join(""))
     end;
 
 def collapsed_group($p):
   "<details><summary><code>\(.rule)</code> (\(.items | length))</summary>\n\n"
-  + (if shared_fix then [.entries[] | "- \(locs($p)) - \(.[0].summary)"] + ["- " + shared_fix_line]
-     else [.entries[] | "- \(locs($p)) - \(.[0].summary)\n  - Fix: \(.[0].suggested_fix)"] end | join("\n"))
+  + (if shared_fix then [.entries[] | "- \(locs($p)) - \(.[0].summary | prose)"] + ["- " + shared_fix_line]
+     else [.entries[] | "- \(locs($p)) - \(.[0].summary | prose)\n  - Fix: \(.[0].suggested_fix | prose)"] end | join("\n"))
   + "\n\n</details>";
 
 # Consecutive groups in full form one list; a collapsed block, and a group whose Fix block
@@ -1210,7 +1224,7 @@ def profile_lines($run): if $run | has("profile") then [tx("profile-line"; $run.
 # Rule 4 per depth (verdict.md): an example out of scope by the run's depth is no verification gap
 # and no example not planned, and at light the plan pass is out of scope, so no example is
 # unplanned; the depth lines list them instead. A plan step recorded as not run stays, whatever
-# the scope, as host-pass.sh accept --run reads it: it fails closed.
+# the scope: it fails closed.
 def scoped_run: if has("depth") | not then . else .depth.examples_out_of_scope as $o
   | .verify_gaps |= map(select(.dir | IN($o[]) | not))
   | .coverage.unplanned |= map(select((.dir | IN($o[]) | not) or (.reason | IN(plan_not_run_reasons[]))))
@@ -1459,16 +1473,17 @@ def section($title; $lines; $sep): if $lines == [] then [] else ["### \($title)\
 
 # --- At-mentions. Within a line, code spans pair backtick strings of equal length (CommonMark);
 # an opener with no closer is literal. A span that crosses a line is not seen, which only wraps
-# more. Every at-mention outside a span is wrapped in a code span.
-
-def mention_re: "@[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)?";
+# more. A backtick after an odd number of backslashes opens no span: the text escapes it (prose).
+# Every at-mention outside a span is wrapped in a code span.
 
 def spans:
-  [match("`+"; "g") | {o: .offset, l: .length}] as $r
+  . as $s
+  | [match("`+"; "g") | {o: .offset, l: .length}] as $r
   | def walk($i):
       if $i >= ($r | length) then []
-      else ([range($i + 1; $r | length) | select($r[.].l == $r[$i].l)][0]) as $j
-        | if $j == null then walk($i + 1) else [[$r[$i].o, $r[$j].o + $r[$j].l]] + walk($j + 1) end
+      else ($s[:$r[$i].o] | (match("\\\\+\\z") | .length) // 0 | . % 2) as $esc
+        | ([range($i + 1; $r | length) | select($r[.].l == $r[$i].l - $esc)][0]) as $j
+        | if $j == null then walk($i + 1) else [[$r[$i].o + $esc, $r[$j].o + $r[$j].l]] + walk($j + 1) end
       end;
     walk(0);
 
@@ -1567,8 +1582,8 @@ def compact_body($in; $l; $v; $c; $b; $p; $cov):
      + (if $cov != [] then " " + covered_sentence("compact-covered"; $run; $cov) else "" end)
      + (if $v.rule == 4 then " " + tx("compact-not-checked"; {causes: ([$c.admitted[] | tx("cause-" + .key; .)] | join(", "))}) else "" end)) as $verdict
   | (if $v.rule == 4 then action_line($c) else [] end) as $action
-  | [$o[] | select(routed | not) | tx("compact-finding"; {severity, rule_id, location: loc($p), summary})
-       + "\n" + tx("compact-fix"; {fix: .suggested_fix})] as $bullets
+  | [$o[] | select(routed | not) | tx("compact-finding"; {severity, rule_id, location: loc($p), summary: (.summary | prose)})
+       + "\n" + tx("compact-fix"; {fix: (.suggested_fix | prose)})] as $bullets
   | ((if $cov != [] then covered_lines("evidence-covered"; $cov; $run)
       elif $names == [] then []
       elif $run.coverage.by_triggers then
@@ -1579,9 +1594,9 @@ def compact_body($in; $l; $v; $c; $b; $p; $cov):
           | tx("evidence-reported"; {location: safe_loc($p), findings: (.judged_by | and_join), count: (.outstanding | length)})),
          ($b.claims | length | select(. > 0) | if . == 1 then tx("evidence-claims-one") else tx("evidence-claims-many"; {count: .}) end)]
         | if . == [] then [] else ["- " + join(" ")] end)
-     + [$o[] | select(routed) | tx("evidence-predates"; {rule_id, location: safe_loc($p), summary})]
+     + [$o[] | select(routed) | tx("evidence-predates"; {rule_id, location: safe_loc($p), summary: (.summary | prose)})]
      + [(depth_lines($run)[], profile_lines($run)[], state_lines($h; $in.checks; $in.event; earlier_of($in))[], conversation_lines($h.conversation; $run.counts)[]) | "- " + .]) as $notes
-  | {body: ([$in.assessment, $verdict] + (if is_closed($h) then [tx("clamp-closed")] else [] end) + reopen_line($h) + $action + (if $bullets == [] then [] else [$bullets | join("\n")] end)
+  | {body: ([($in.assessment | prose), $verdict] + (if is_closed($h) then [tx("clamp-closed")] else [] end) + reopen_line($h) + $action + (if $bullets == [] then [] else [$bullets | join("\n")] end)
             + (if $notes == [] then [] else ["<details><summary>\(tx("evidence-summary"))</summary>\n\n" + ($notes | join("\n")) + "\n</details>"] end)
             | join("\n\n") + "\n"),
      findings: ([$o[] | select(routed | not)] + [$o[] | select(routed)] | seven($p))};
@@ -1631,7 +1646,6 @@ def covered_of($in; $l; $b):
 # trigger is outside Terraform alone and no other rule 4 unknown is open, each example not planned
 # that the module profile proves runs none of the changed files leaves rule 4, whatever its reason;
 # every other example not planned stays an unknown. Covered skips take precedence.
-def nonhcl_only: .category == "non-hcl-dependency" and (((.also_categories // []) - ["non-hcl-dependency"]) == []);
 def nonhcl_triggers($b): [($b // {triggers: []}).triggers[] | select(.state != "inert")];
 def nonhcl_cap($b): $b != null and $b.status == "ran"
   and any(nonhcl_triggers($b)[]; .category == "non-hcl-dependency" or any((.also_categories // [])[]; . == "non-hcl-dependency"));
@@ -1660,48 +1674,13 @@ def nonhcl_lines($nh):
 # under examples/ is no class of its own: the module can load it, and a literal of example code the
 # classifier seals as caller code is already inert outside a module root prefix.
 
-# The unknowns the run file alone shows to be no, on the scoped run file and the findings. The render
-# and host-pass.sh accept read this one def, and it clears a trigger by judge, as the render does. $h
-# holds head_sha, merge_base and prefix. Two readings need what accept does not have, and are taken at
-# their best, so the def is never stricter than the render: the check runs that gate a change outside
-# Terraform, and what a finding explains, which findings.json does not carry (could_report).
-def could_report($findings): . as $t | .complete == true and (.outstanding // []) != [] and has("evidence_digest")
-  and any($findings[]; explains_at($t) and (has("explains") | not));
-def run_no_unknown($findings; $h):
-  . as $run | judge($findings; $run; $h; {runs: 1, jobless: []}) as $b | ($run.coverage.covered_skips // []) as $cs
-  | $run.triage or skipped_gap > 0 or plan_not_run_gap > 0 or $run.verify_gaps != []
-  or any($findings[]; .rule_id | IN(gap_rules[]))
-  or ($b != null and ($b.status != "ran" or $b.capped > 0
-       or any($b.claims[]; .state == "unverifiable")
-       or ($b | behaviour_refuted) > 0
-       or any($b.triggers[]; .state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)
-            and (could_report($findings) | not))))
-  # an example not planned, where the render needs plan coverage, that the module profile does not
-  # clear (nonhcl_of), with no witness entry or a witness list whose shape the render refuses
-  or (($run.coverage.inert | not) and ($b | triggers_inert | not)
-      and ([nonhcl_of({run: $run, host: $h}; {findings: $findings, signals: {}, triage: false, gaps: 0}; $b; [])[].dir] as $nh
-      | [$run.coverage.unplanned[] | select(.dir as $d | $nh | index($d) == null)] as $open
-      | $open != [] and ((skips_shape($run; $h) | not)
-           or any($open[]; . as $x | any($cs[]; .dir == $x.dir and entry_reason == $x.reason) | not))));
-
-# host-pass.sh accept: the run file as it came, the findings of findings.json, whose files are
-# repository-relative, and the head of result.json. The run file says the rest: the merge base its
-# depth is bound to, else the one its evidence names, and the module root prefix. A run file under a
-# prefix that does not say so clears no floor here.
-def module_path($p): if $p == "" then . elif . == $p then "." elif startswith($p + "/") then .[($p | length) + 1:] else . end;
-def accept_no_unknown($findings; $head):
-  scoped_run
-  | {head_sha: $head, merge_base: (.depth.binding.merge_base? // .floors.base_sha? // .nonhcl.base_sha? // .coverage.skip_base_sha?), prefix: (.prefix // "")} as $h
-  | run_no_unknown($findings | map(.file |= module_path($h.prefix)); $h);
-
 def binary_yes($in; $l; $b; $cov; $nh):
   $in.run as $run | $in.host as $h | $run.coverage as $c
   | ([$cov[].dir] + [$nh[].dir]) as $gone
   | (if $c.inert then [] else [$c.unplanned[] | select(.dir as $d | $gone | index($d) | not)] end) as $open
   | ($c.covered_skips // []) as $cs
   | skips_shape($run; $h) as $bound
-  | ($run | run_no_unknown($l.findings; $h) | not)
-  and ($run.triage | not) and $run.plan_ran
+  | ($run.triage | not) and $run.plan_ran
   and (any($l.signals[]; . == "unknown") | not)
   and (any($l.findings[]; .rule_id | IN(gap_rules[])) | not)
   and $l.unregistered == [] and $l.skipped == 0 and ($run | plan_not_run_gap) == 0
@@ -1782,7 +1761,7 @@ def render($in):
   # Decided findings alone block and the review is a comment: the body asks for no change.
   | ($donly and $event == "COMMENT") as $dc
   | ($in.findings | map(select(.id | IN($dids[]) | not))) as $listed
-  | ([$in.assessment, "**" + (if $conflict then tx("verdict-conflict") elif $dc then tx("verdict-decided") else $v.verdict | verdict_line end) + "**"]
+  | ([($in.assessment | prose), "**" + (if $conflict then tx("verdict-conflict") elif $dc then tx("verdict-decided") else $v.verdict | verdict_line end) + "**"]
      + (if is_closed($h) then [tx("clamp-closed")] else [] end)
      + reopen_line($h)
      + (if $in.run.triage then ["Triage only: the full review of this change has not run yet."] else [] end)
@@ -1796,7 +1775,7 @@ def render($in):
      # A decided finding keeps its rule, place, severity and summary; the owner's decision stands where its Fix would.
      + section("Decided by the owner"; if $dec == [] then [] else [tx("decided-intro"),
          ([$in.findings[] | . as $f | ($dec[] | select(.id == $f.id)) as $d
-           | tx("decided-finding"; {rule_id, location: loc($p), severity, summary}) + "\n"
+           | tx("decided-finding"; {rule_id, location: loc($p), severity, summary: (.summary | prose)}) + "\n"
              + tx(decidable[$f.rule_id]; {choice: (if $d.choice == null then tx("decided-choice-default") else "`" + $d.choice + "`" end)})]
           | join("\n"))] end; "\n\n")
      # Covered skips leave no gap, so section 5 then holds only their witness lines, which no

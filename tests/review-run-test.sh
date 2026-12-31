@@ -939,21 +939,6 @@ SCHEMA_STUB=deeppartial with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-nofl"
 check "render: no versions.json gives the run file no floors" "$(q "$RUN/render/run-file.json" 'has("floors") | not')"
 run_rr cleanup "$RUN" > /dev/null
-# The run file names the module root prefix, which host-pass.sh accept --run has no other source for.
-rf_prefix() { # review-run.sh copy, prefix -> the prefix key of the run file it builds, "none" without one
-  local d="$TMP/rfp"; rm -rf "$d"; mkdir -p "$d"; echo '{"dirs": []}' > "$d/selection.json"; echo '[]' > "$d/skipped.json"
-  ( export RUN="$d" PREFIX="$2" TRIAGE=false; bash -c "$(awk '/^build_run_file\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1")
-    plan_mode() { :; }; floors_of() { return 1; }; needs_tests() { return 1; }; GAPS_JQ='[]'; build_run_file null" ) 2> /dev/null | jq -r '.prefix // "none"'
-}
-t_rf_prefix() { [ "$(rf_prefix "$1" modules/x)" = modules/x ] && [ "$(rf_prefix "$1" "")" = none ]; }
-t_rf_prefix "$RR"; check "render: the run file names the module root prefix, and none at the repository root" $?
-prefix_mutant="$TMP/mutate-run-prefix"; mkdir -p "$prefix_mutant"
-cp "$RR" "$prefix_mutant/"
-if mutation_control "the run file prefix dropped" t_rf_prefix "$RR"; then
-  mutate_files "the run file prefix dropped" 's/ \+ \(if \\\$prefix != \\"\\" then \{prefix: \\\$prefix\} else \{\} end\)$//m' "$SK" "$prefix_mutant" review-run.sh &&
-    ! t_rf_prefix "$prefix_mutant/review-run.sh"
-  check "self-check: the run file prefix dropped is caught" $?
-fi
 # The run file names the examples whose own plan succeeded, so a covered example whose plan failed as it
 # did at the base is not among them (verdict.md, Terraform floors in examples).
 rf_planned() { # review-run.sh copy -> the planned key of the run file it builds from a coverage of every kind

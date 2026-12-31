@@ -132,11 +132,11 @@ Within one severity:
 7. A group of rule 5 with three or more entries, and fixes that rule 8 does not cover, keeps its entry lines and moves their Fix lines into one block under the group: a blank line, `<details><summary>Fix for each location (<n>)</summary>`, a blank line, one line per entry in entry order, `- <locations> - Fix: <suggested_fix>`, a blank line, then `</details>`. `<n>` is the number of findings in the group, and the summary text is the `fix-fold` row of [Host Render Strings](#host-render-strings). A blank line separates the block from what follows. A group of one or two entries keeps its nested Fix lines. So does any group where a summary, a `suggested_fix` or a location contains `<details` or `</details` in any case, or a newline, since that text could close the block early or open another.
 8. A group of rule 5 whose entries all have the same `suggested_fix`, byte for byte, prints that fix once. Its entry lines carry no Fix line, and one line follows them at the entry level: `  - Fix for each location above: <suggested_fix>`, the `fix-shared` row of [Host Render Strings](#host-render-strings). It takes the place of the nested Fix lines of rule 6 and the Fix block of rule 7, whatever the number of entries. When one entry's fix differs in any character, rules 6 and 7 apply as written.
 
-In these forms the separators are a space, a hyphen and a space, `<locations>` is the entry's list from rule 2, `<summary>` is the reviewer's summary, unchanged, and `<suggested_fix>` is the reviewer's `suggested_fix`, unchanged, a `needs decision:` or `no code change:` prefix included. The prefix is what tells a reader, and the maintainer skill, that a person has to choose or that no file changes.
+In these forms the separators are a space, a hyphen and a space, `<locations>` is the entry's list from rule 2, `<summary>` is the reviewer's summary and `<suggested_fix>` is the reviewer's `suggested_fix`, both in the reviewer's words and printed as [model text](#model-text), a `needs decision:` or `no code change:` prefix included. The prefix is what tells a reader, and the maintainer skill, that a person has to choose or that no file changes.
 
 Nothing else merges. Findings of different severities never share a line. Summaries that differ in any character stay apart, and so do identical summaries whose fixes differ, and each is shown in full: none is shortened, reworded, or picked over another. Deciding that two summaries mean the same thing would be a judgement, and this skill makes none. A summary that names its own path therefore never merges with its siblings. That costs length and keeps every rendered word the reviewer's.
 
-Grouping removes repetition, not words. Most of the length of a large review is in the summaries, which are the reviewer's and stay verbatim.
+Grouping removes repetition, not words. Most of the length of a large review is in the summaries, which are the reviewer's and keep their words.
 
 ### Example: pull request 410
 
@@ -422,9 +422,21 @@ The body is posted under a person's name, so it has to read like that person wro
 - The assessment may be warm and specific about the change in front of it. Inflated praise and thanks-for-your-contribution boilerplate stay out of it.
 - No emoji anywhere in the body.
 
-Apply these rules to the assessment, the verdict line and the rationale before the leak scan. Applying them inline while writing counts; running a separate humanizer skill over the same three parts, if one is installed, is optional. Finding summaries are the reviewer's and stay verbatim. Code spans, `rule_id` values and paths stay unchanged.
+Apply these rules to the assessment, the verdict line and the rationale before the leak scan. Applying them inline while writing counts; running a separate humanizer skill over the same three parts, if one is installed, is optional. Finding summaries are the reviewer's and keep their words. Code spans, `rule_id` values and paths stay unchanged.
 
 A finding summary is the reviewer's own words about the code and never reproduces text quoted from the pull request, so a summary that quotes discussion is a defect in the finding, not something to render.
+
+## Model Text
+
+The assessment and each finding's summary and `suggested_fix` are written by a model that has read the pull request. The body prints them as plain prose, so none of them can imitate a verdict or hide what follows. [render-comment.sh](render-comment.sh) does it (`prose` in `render-comment.jq`), and a reader sees the text as it was written:
+
+- A code span is one pair of single backticks on one line, and stays as it is. Every other backtick is escaped, a run of two or more too, so GitHub finds the same code spans.
+- Outside code spans a backslash goes before each of `` \ ` * _ { } [ ] < > ~ | & ``, and before the character that would start a block at the start of a line: `#`, `=`, `:`, `+`, `-`, or the mark after a list number.
+- A bare URL is printed as text, not as a link, with a backslash in its `://` or after its `www`. GitHub's link would take in the characters after it, backslashes and backticks too, and what follows could then open a tag.
+- A `$` stands in a `<span>` of its own, since GitHub looks for math after it has dropped the backslashes.
+- An at-mention becomes a code span, as in [At-mentions](#at-mentions), and one with a code span it touches.
+
+`findings.json`, the leak scan and the length limits use the text as it was written. Paths, `rule_id` values and the owner's wording render in code spans, which hold no backtick. A pull request title is never printed.
 
 ## Location Links
 
@@ -450,7 +462,7 @@ A match is reported as a bug in the render: say which pattern matched and where 
 
 ## At-mentions
 
-Finding summaries are rendered verbatim, and an at-sign can still reach the body through one, through a path, or through a code span. A quoted `@org/team` notifies a whole team that never asked.
+Finding summaries keep their words, and an at-sign can still reach the body through one, through a path, or through a code span. A quoted `@org/team` notifies a whole team that never asked.
 
 Before the body is shown, wrap every at-mention that is not already inside a code span in backticks: an at-sign followed by a name character, anywhere in the body. This neutralizes rather than blocks, because a path or a code span can legitimately contain one, and a blocked render would help nobody. The owner's wording of a decision renders inside a code span and holds no backtick, so an at-sign in it notifies nobody.
 
@@ -808,4 +820,4 @@ Nothing blocks merge. The items below are optional.
 Size the assessment to the change. A one-line spelling fix gets one sentence and stops:
 `Spelling fix in the README, correct as written.`
 
-The fields in the findings lines are the reviewer's, unchanged except for the path, which Step 8 rewrote from module-root-relative to repository-relative. Severity, `rule_id`, summary and `suggested_fix` are reproduced as returned: see [findings-schema.md](../../terraform-module-reviewer/references/findings-schema.md).
+The fields in the findings lines are the reviewer's, unchanged except for the path, which Step 8 rewrote from module-root-relative to repository-relative. Severity, `rule_id`, summary and `suggested_fix` are reproduced as returned, the last two printed as [model text](#model-text): see [findings-schema.md](../../terraform-module-reviewer/references/findings-schema.md).
