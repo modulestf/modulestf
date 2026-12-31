@@ -1694,7 +1694,7 @@ beside_fix() {
   [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && a="$(line_block "$1" "$5" "$2")" && all_blocks new && all_blocks head &&
     J -e --arg p "$1" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; left_alone($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c" > /dev/null &&
     jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" > "$RD/words" &&
-    J -e --rawfile t "$RD/words" 'include "fix-run"; names_one($t) | not' "$RUN/facts/head-new.c" > /dev/null || return 1
+    J -e --rawfile t "$RD/words" --argjson i "$3" --slurpfile f "$4" 'include "fix-run"; names_one($t; $f[0][$i] | fp("")[2]) | not' "$RUN/facts/head-new.c" > /dev/null || return 1
   names_in "$1" "$RD/words"; [ $? = 1 ] # 1 is a plain no; a check that could not run leaves the finding on the fix's lines
 }
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
@@ -2170,7 +2170,7 @@ owner_decisions() { # pushed SHA
   J -r --arg f "$f" --arg h "$1" --arg t "$(jq -r '"\(.repo)#\(.number)"' "$RUN/state.json")" 'include "fix-run";
     def where: "\(.item | shown)" + (if .rule_id == "" then "" else " \(.rule_id) \(.file | shown)" end) + (if .address == "" then "" else " \(.address | shown)" end);
     ([.take[] | "  \(where)"] | select(length > 0) | "owner decisions: \(length) kept as you decided, in \($f)", .[],
-      "a later review of \($t) at \($h) that is given this file does not ask again for a finding it reports under the same rule and the same block; it never approves because of the file",
+      "a later review of \($t) at \($h) that is given this file does not ask again for a finding it reports under the same rule and the same block, unless it reports two there or rates it CRITICAL; it never approves because of the file",
       "to run it: ask for a review of \($t) with the owner decisions \($f) (review-run.sh prepare --repo \($t | split("#")[0]) --pr \($t | split("#")[1]) --owner-decisions \($f))",
       "your own words in the file stay out of the comment unless you ask that review to show them"),
     ([.left[] | "  \(where): \(.why)"] | select(length > 0) | "the next review may ask again: \(length)", .[])' "$RUN/owner.json"

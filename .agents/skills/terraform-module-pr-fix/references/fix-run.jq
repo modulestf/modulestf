@@ -521,15 +521,17 @@ def left_alone($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | s
   def once: ([here | .parsed] | all) and ([here | .blocks[] | select(.address == $a)] | length) == 1;
   ([here | .parsed] | length > 0 and all) and ($new | once) and ($pin | once) and ([here | .blocks[] | select(.address == $a)] == []);
 # Input: that report. Whether the text $t names a declaration the fix changed, dropped or added, as whole words in any order:
-# its type and its name, or its kind and its name where the kind has one label, or its kind. A block of a kind the table
+# its type and its name, or its kind and its name where the kind has one label. The bare word of a kind with no label, such as
+# terraform, is no name in prose: only a finding whose own block address $own is that kind names it. A block of a kind the table
 # does not hold, or with other labels than its kind has, one missing or empty, may be named by any text.
-def names_one($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
+def names_one($t; $own): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
   | any(.files[].blocks[]; block_kinds[.kind] as $n | .kind as $k | ((.address | ascii_downcase | split(".")
         # With other labels than two the engine writes a resource with its kind, and a variable without var but for one label.
         | if $k == "resource" then select(.[0] != "resource") elif $k == "variable" then select(.[0] == "var") | .[1:] else .[1:] end) // null) as $l
       | if $n == null or $l == null or ($l | length) != $n or any($l[]; . == "") then true
+        elif $n == 0 then $own == $k
         elif $n == 2 then all($l[]; IN($w[]))
-        else any({variable: ["var", "variable", "input"], locals: ["local", "locals"]}[$k] // [$k] | .[]; IN($w[])) and all($l[]; IN($w[])) end);
+        else any({variable: ["var", "variable", "input"]}[$k] // [$k] | .[]; IN($w[])) and all($l[]; IN($w[])) end);
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
 # Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.

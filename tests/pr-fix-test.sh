@@ -2926,6 +2926,13 @@ t_beside_refuse() { # the fix's lines, and what it dropped or changed, still sto
     ! GATE && grep -qE '^new or rated higher, and the fix may be the cause: structure\.[a-z]+ (extra|cold)\.tf HIGH$' "$TMP/gate.last" && ! PUSH --confirm-findings R1-F-040 > "$TMP/p.out" 2>&1 && ! PUSH > "$TMP/p.out" 2>&1 && [ "$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)" = "$H" ] || { echo "$name"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
     fr cleanup "$RUN" > /dev/null
   done
+  # The fix writes a terraform block beside the author's: a finding in it, and one whose own block it is, stop the push; the word in prose does not.
+  local TB='s/\z/\nterraform {\n  required_version = ">= 1.5.7"\n}\n/' tl; tl="$(awk 'END { print NR + 3 }' "$MD/extra.tf")"
+  for name in in own; do
+    if [ "$name" = in ]; then beside_run "$TB" "[$(BF structure.z HIGH "$tl")]"; else beside_run "$TB" "[$(BF structure.z HIGH 15 'The `terraform` block asks for less.')]"; fi || { echo "$name"; return 1; }
+    ! GATE && grep -qx 'new or rated higher, and the fix may be the cause: structure.z extra.tf HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "terraform $name"; cat "$TMP/gate.last"; return 1; }
+  done
+  beside_run "$TB" "[$(BF structure.z HIGH 15 'Terraform reads this block twice.')]" && GATE && grep -qx 'confirm by id before a push: R1-F-040 structure.z extra.tf:15 HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
   # Beside the block that left its comment, the one that was code all along is the author's.
   beside_run "$UNC" "[$(BC 5)]" cold.tf && GATE && grep -qx 'confirm by id before a push: R1-F-040 structure.z cold.tf:5 HIGH' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
   # An address there twice, one the pinned head lacks, a file not read, and an answer that is no single edited block.
@@ -2937,16 +2944,17 @@ t_beside_refuse() { # the fix's lines, and what it dropped or changed, still sto
        (t([f("a.tf"; [b("x.b"; "edited")])], [f("a.tf"; [])], [f("a.tf"; [b("x.b"; "edited"), b("x.c"; "edited")])], [f("a.tf"; [b("x.b"; "added")])]) | one_edited)]')"
   [ "$got" = '[true,false,false,false,false,false,false,false,"x.b","","",""]' ] || { echo "$got"; return 1; }
   got="$(JL -n -r 'include "fix-run"; def ch($a): {files: [{blocks: [{address: $a, kind: ({data: "data", var: "variable", locals: "locals", module: "module"}[$a | split(".")[0]] // "resource")}]}]};
+    def names_one($t): names_one($t; "");
     [(ch("aws_sqs_queue.dlq") | names_one("the `dlq` of aws_sqs_queue", "dlq alone", "aws_sqs_queue_policy.dlq", "aws_sqs_queue.dlq2")), (ch("var.size") | names_one("variable \"size\"", "input `size`", "the size")),
-     (ch("data.aws_x.y") | names_one("data \"aws_x\" \"y\"", "aws_x")), (ch("locals") | names_one("local.a", "a")), (ch("module.m") | names_one("`m`, a module", "modules m"))] | map(if . then "y" else "n" end) | join("")')"
-  [ "$got" = ynnnyynynynyn ] || { echo "$got"; return 1; }
+     (ch("data.aws_x.y") | names_one("data \"aws_x\" \"y\"", "aws_x")), (ch("locals") | names_one("local.a", "the locals of Terraform")), (ch("locals") | names_one("a"; "locals", "terraform")), (ch("module.m") | names_one("`m`, a module", "modules m"))] | map(if . then "y" else "n" end) | join("")')"
+  [ "$got" = ynnnyynynnnynyn ] || { echo "$got"; return 1; }
   # Asked in round 1, on the fix's lines in round 2: the earlier round does not speak for it.
   beside_run "$ONX" "[$(BF structure.z HIGH 15)]" && fr round "$RUN" > /dev/null || return 1
   perl -pi -e 's/y = "2"/y = "3"/' "$RUN/clone/extra.tf"; printf 'fix: trigger\n' > "$RUN/rounds/2/commit-message.txt"
   fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > /dev/null 2>&1 && fr compare "$RUN" --round 2 --findings "$TMP/fb.json" > "$TMP/c2.out" 2>&1 || { cat "$TMP/c2.out"; return 1; }
   grep -q '^round 2: verdict open, 1 open, 1 new or rated higher$' "$TMP/c2.out" && ! grep -q '^not mergeable' "$TMP/c2.out" && ! GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c2.out"; return 1; }
 }
-run t_beside_refuse "on the fix's lines: another line of a changed block, a name of what the fix changed or added in any form and order, a block that left a comment, a line between blocks, a null or impossible line, a rule that reads the file, the same tuple twice, and an item a later round changed stop the push, whatever ids are named"
+run t_beside_refuse "on the fix's lines: another line of a changed block, a finding in or on a changed terraform block, though not one with the bare word in prose, a name of what the fix changed or added in any form and order, a block that left a comment, a line between blocks, a null or impossible line, a rule that reads the file, the same tuple twice, and an item a later round changed stop the push, whatever ids are named"
 t_block_kinds() { # every kind of block as the engine itself names it: the text that names it, texts that do not, and what a tree without it lacks
   local d="$TMP/kinds" got; rm -rf "$d"; mkdir -p "$d/a" "$d/b"
   { for got in resource data ephemeral action list; do printf '%s "a_%s" "n" {}\n' "$got" "$got"; done; for got in provider module variable output check; do printf '%s "n_%s" {}\n' "$got" "$got"; done
@@ -2954,7 +2962,7 @@ t_block_kinds() { # every kind of block as the engine itself names it: the text 
   "$BIN/mtf-facts" changes "$d/b" --base "$d/a" --json --timeout 60s > "$d/r.json" || return 1
   got="$(JL -r 'include "fix-run"; def only($i): .files[0].blocks |= [.[$i]];
     . as $r | (.files[0].blocks | to_entries[] | .key as $i | .value.kind as $k | $r | only($i)
-      | "\($k) " + ([names_one(({"0": $k, "1": "the `n_\($k)` \($k)", "2": "`n` of a_\($k)"}[block_kinds[$k] // 0 | tostring])), names_one("a_\($k), n_\($k)x and n-1"), names_one("nothing here")] | map(if . then "y" else "n" end) | join(""))),
+      | "\($k) " + ([names_one(({"0": "the \($k) block", "1": "the `n_\($k)` \($k)", "2": "`n` of a_\($k)"}[block_kinds[$k] // 0 | tostring]); if block_kinds[$k] == 0 then $k else "" end), names_one("a_\($k), n_\($k)x and n-1; \($k)"; ""), names_one("nothing here"; "")] | map(if . then "y" else "n" end) | join(""))),
       (net.added | sort | join(" "))' "$d/r.json")"
   [ "$got" = "$(printf '%s\n' 'resource ynn' 'data ynn' 'ephemeral ynn' 'action ynn' 'list ynn' 'provider ynn' 'module ynn' 'variable ynn' 'output ynn' 'check ynn' 'locals ynn' 'terraform ynn' 'moved ynn' 'import ynn' 'removed ynn' 'novel yyy' 'module yyy' 'resource yyy' 'resource yyy' 'data yyy' 'variable yyy' 'output yyy' 'output yyy' \
     '.e a_resource.n action.a_action.n check.n_check data.a_data.n data.only ephemeral.a_ephemeral.n import list.a_list.n module.n_module module.one.two moved novel.x.y output output. output.n_output provider.n_provider removed resource.only var.n_variable variable')" ] || { echo "$got"; return 1; }
@@ -3559,7 +3567,7 @@ t_owner_() { # after a push the user's answers that keep the pull request are a 
     '  F-011 scope.new-submodule main.tf variable "create": no round carried the answer out' '  F-012 scope.new-module main.tf output "queue": a round edited the code on this answer' '  F-013 scope.new-module main.tf output "dlq": the review would not find it by its block')
   # The final step: what a later review takes, how to run it, and what it may ask again. The user's words are not in it.
   fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" "owner decisions: 1 kept as you decided, in $f" '  F-002 scope.boundary main.tf resource "aws_cloudwatch_metric_alarm" "dlq"' \
-    "a later review of o/r#7 at $n that is given this file does not ask again for a finding it reports under the same rule and the same block; it never approves because of the file" \
+    "a later review of o/r#7 at $n that is given this file does not ask again for a finding it reports under the same rule and the same block, unless it reports two there or rates it CRITICAL; it never approves because of the file" \
     "to run it: ask for a review of o/r#7 with the owner decisions $f (review-run.sh prepare --repo o/r --pr 7 --owner-decisions $f)" 'your own words in the file stay out of the comment unless you ask that review to show them' \
 "${L[@]}" && sq_has "$TMP/p.out" "${L[@]}" && ! grep -q 'PRIVATE' "$TMP/k.out" "$TMP/p.out" && [ "$(wc -l < "$TMP/k.out")" -le 30 ] || { cat "$TMP/k.out"; return 1; }
   # The real reader: taken for this pull request, head and user, refused for another head and user; and it matches the finding.
@@ -3977,7 +3985,9 @@ mutate "a kind the table does not hold named by nothing" 's/if \$n == null or \$
 mutate "a block with other labels than its kind has named by its kind" 's/ or \(\$l \| length\) != \$n or any/ or any/' t_block_kinds
 mutate "a kind left out of the table" 's/ephemeral: 2, //' t_block_kinds
 mutate "a block of a kind the table does not hold not counted as removed" 's/select\(\.kind \| IN\("locals", "terraform"\) \| not\)/select(.kind | IN("locals", "terraform") or (IN(block_kinds | keys[]) | not) | not)/' t_block_kinds
-mutate "a name in another form not seen" 's/names_one\(\$t\) \| not/true/' t_beside_refuse
+mutate "the bare word terraform taken for the block's name" 's/elif \$n == 0 then \$own == \$k/elif \$n == 0 then \$k | IN(\$w[])/' t_beside_refuse
+mutate "a finding on a changed terraform block taken for one beside it" 's/elif \$n == 0 then \$own == \$k/elif \$n == 0 then false/' t_beside_refuse
+mutate "a name in another form not seen" 's/names_one\(\$t; \$f\[0\]\[\$i\] \| fp\(""\)\[2\]\) \| not/true/' t_beside_refuse
 mutate "the finding's own words not read" 's/\x27\.\[\$i\] \| \.summary, \.suggested_fix\x27/\x27""\x27/' t_beside_refuse
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
 mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
