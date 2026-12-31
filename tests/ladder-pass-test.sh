@@ -718,6 +718,27 @@ reset
 check "probe reports a proven sandbox" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1 && grep -q "^sandbox proven $SBXNAME" "$TMP/p.out" && grep -q '^terraform 1.9.8' "$TMP/p.out"; echo $?)"
 sed -i.bak 's/^denied loopback .*/open loopback tcp:127.0.0.1:9 ECONNREFUSED/' "$ST/canary.txt"
 check "probe exits 1 on a leak" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1; [ $? = 1 ] && grep -q '^sandbox unproven: leak or fault' "$TMP/p.out"; echo $?)"
+# The provider profile is part of the probe: a leak there alone is no proven sandbox
+reset; sed 's/^denied unix link .*/open unix link connected/' "$ST/canary.txt" > "$ST/canary.prov"
+check "probe exits 1 on a leak of the provider profile alone, and leaves nothing in the run" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1; [ $? = 1 ] && grep -q '^sandbox unproven: provider profile: leak or fault: open unix link' "$TMP/p.out" && ! grep -q '^sandbox proven' "$TMP/p.out" && [ ! -e "$RUND/verify" ] && [ ! -e "$RUND/plugin-cache" ]; echo $?)"
+# A socket path the canary could not check is its own refusal, and a leak beside it still a leak
+reset; echo "toolong scratch-bind 118" >> "$ST/canary.txt"; printf 'end canary\n' >> "$ST/canary.txt"; run > /dev/null
+check "a socket path too long for the canary is path-too-long, no leak and no proof" "$([ "$(r0 reason)" = "sandbox unproven" ] && q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "path-too-long"' | grep -qx 0; echo $?)"
+sed -i.bak 's/^denied ipv6 .*/open ipv6 tcp:x:443 connected/' "$ST/canary.txt"; run > /dev/null
+check "a leak beside such a path is a leak" "$(q "$TMP/l.json" '.runs[0].observations.sandbox.reason == "canary-leak"' | grep -qx 0; echo $?)"
+# un(), taken from the canary: at the limit of each system the whole path, one byte more a named refusal
+unl() { # script, os, length: "whole", "cut" or the line it prints
+  { echo 'use Socket qw(pack_sockaddr_un unpack_sockaddr_un); my $os = shift; my $p = "/" . "x" x (shift() - 1); sub line { print join(" ", @_), "\n" }'
+    grep '^sub un {' "$1"; echo 'my $a = un("w", $p); exit unless defined $a; my ($b) = unpack_sockaddr_un($a); $b =~ s/\0.*//s; print $b eq $p ? "whole\n" : "cut\n"'; } > "$TMP/un.pl"
+  perl "$TMP/un.pl" "$2" "$3" 2> /dev/null
+}
+unok() { [ "$(unl "$1" darwin 103)" = whole ] && [ "$(unl "$1" darwin 104)" = "toolong w 104" ] && [ "$(unl "$1" linux 107)" = whole ] && [ "$(unl "$1" linux 108)" = "toolong w 108" ]; }
+unok "$LP"; check "the canary measures each socket path, 103 bytes on macOS and 107 on Linux" $?
+sed 's/ if length(\$p) <= (\$os eq "darwin" ? 103 : 107)//' "$LP" > "$TMP/un-mut.sh"
+check "the mutation that lets perl cut a path is caught" "$(! cmp -s "$LP" "$TMP/un-mut.sh" && ! unok "$TMP/un-mut.sh"; echo $?)"
+check "every socket address of the canary comes from un()" "$([ "$(grep -c 'pack_sockaddr_un(' "$LP")" = 1 ]; echo $?)"
+reset; sed -i.bak 's/^denied loopback .*/open loopback tcp:127.0.0.1:9 ECONNREFUSED/' "$ST/canary.txt"
+check "probe exits 1 on a leak, again" "$(bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1; [ $? = 1 ] && grep -q '^sandbox unproven: leak or fault' "$TMP/p.out"; echo $?)"
 
 # --- the shipped pin file is valid
 check "the shipped pin file names pinned https URLs on its hosts" "$(jq -e '.schema_version == 1 and (.artifact_hosts | length) > 0 and all(.providers[].platforms[]; (.url | startswith("https://releases.hashicorp.com/")) and (.sha256 | test("^[0-9a-f]{64}$")))' "$REF/ladder-pins.json" > /dev/null; echo $?)"

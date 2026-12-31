@@ -315,7 +315,7 @@ c_probe_empty() { go PROBE=empty; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe
 c_probe_status() { go PROBE=status; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe ended with status 1" "restore /usr/bin/sandbox-exec, which macOS ships"; }
 c_probe_term() { # TERM during the probe: the run directory goes with the doctor
   local cp="$TMP/tt.sh" keep="$DOC" s=1 child
-  perl -pe 's/limit 240 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 360 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/tt" "$cp"; DOC="$TMP/tt/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=hang; DOC="$keep"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
@@ -327,7 +327,7 @@ c_probe_term() { # TERM during the probe: the run directory goes with the doctor
 }
 c_probe_int() { # Ctrl-C: INT to the doctor's group ends the probe's group and the doctor at once, not at the limit
   local cp="$TMP/ti.sh" keep="$DOC" s=1 child t0
-  perl -pe 's/limit 240 bash/limit 20 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 360 bash/limit 20 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/ti" "$cp"; DOC="$TMP/ti/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=hang ${INT_WITH-}; DOC="$keep"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
@@ -354,7 +354,7 @@ c_tmpdir_ro() { # refused at the start, before any check line
 }
 c_probe_timeout() { # the time limit lowered in a copy: the probe's whole process group ends with it
   local cp="$TMP/to.sh" keep="$DOC" t0=$SECONDS s=1 child
-  perl -pe 's/limit 240 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 360 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/to" "$cp"; DOC="$TMP/to/doctor.sh"; rm -f "$TMP/log.child"
   go PROBE=hang; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
   [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
@@ -374,7 +374,7 @@ chmod 755 "$TMP/t/gnutimeout/timeout"
 c_timeout_unused() { go with=gnutimeout; [ "$RC" = 0 ] && has "doctor: ready" && ! grep -q '^timeout used' "$TMP/log"; }
 c_probe_orphan() { # a probe child in a process group of its own holds stdout open: the doctor still ends at the limit
   local cp="$TMP/po.sh" keep="$DOC" s=1 child
-  perl -pe 's/limit 240 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 360 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/po" "$cp"; DOC="$TMP/po/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=orphan; DOC="$keep"
   for _ in $(seq 100); do grep -q '^doctor: ' "$TMP/out" && break; sleep 0.2; done
@@ -386,7 +386,7 @@ c_probe_orphan() { # a probe child in a process group of its own holds stdout op
 }
 c_probe_deaf() { # TERM ignored: the limit ends the probe all the same
   local cp="$TMP/pd.sh" keep="$DOC" t0=$SECONDS s=1 child
-  perl -pe 's/limit 240 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/limit 360 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/pd" "$cp"; DOC="$TMP/pd/doctor.sh"; rm -f "$TMP/log.child"
   go PROBE=deaf; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
   [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
@@ -644,7 +644,7 @@ mutate "an empty, . or .. install segment taken" 's/^  case "\$install\/" in[^\n
 mutate "a multi-line gh api user answer taken" 's/^    case "\$id" in[^\n]*\n//m' c_gh_multiline
 mutate "a timeout on PATH taken" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_timeout_unused
 [ -z "$GNU_TIMEOUT" ] || mutate "GNU timeout taken, out of the foreground group" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_probe_int_timeout
-mutate "the probe output read through a pipe" 's/^  limit 240 bash -c [^\n]*/  out="\$(limit 240 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out"/m' c_probe_orphan
+mutate "the probe output read through a pipe" 's/^  limit 360 bash -c [^\n]*/  out="\$(limit 360 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out"/m' c_probe_orphan
 mutate "the exit status ignores failures" 's/^echo "doctor: \$fails check\(s\) failed"; exit 1$/echo "doctor: \$fails check(s) failed"; exit 0/m' c_git
 mutate "a bash below the minimum taken" 's/else bad bash "\$\{v:-not installed\}/else note bash "\${v:-not installed}/' c_bash_old
 mutate "the jq presence dropped" 's/^if ! command -v jq > \/dev\/null 2>&1; then bad jq "not installed" "\$\(pkg jq jq jq\)"\nelif/if/m' c_jq_missing

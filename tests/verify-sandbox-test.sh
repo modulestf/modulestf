@@ -13,8 +13,8 @@ set -uo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/verify-sandbox-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
-LPID=
-trap '[ -z "$LPID" ] || kill "$LPID" 2> /dev/null; chflags -R nouchg "$TMP" 2> /dev/null; chmod -R u+w "$TMP" 2> /dev/null; rm -rf "$TMP"' EXIT
+LPID=; LEN=; REAL=
+trap '[ -z "$LEN" ] || { chmod -R u+w "$LEN"; rm -rf "$LEN"; }; [ -z "$REAL" ] || rm -rf "$REAL"; [ -z "$LPID" ] || kill "$LPID" 2> /dev/null; chflags -R nouchg "$TMP" 2> /dev/null; chmod -R u+w "$TMP" 2> /dev/null; rm -rf "$TMP"' EXIT
 fails=0
 check() { # name, command status (0 = holds)
   if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
@@ -61,6 +61,7 @@ if (\$cmd eq "init") {
   system "mkdir", "-p", \$ENV{TF_DATA_DIR}; open my \$i, "<", "$TMP/provider" or exit 1; open my \$o, ">", \$p or exit 1; print \$o \$_ while <\$i>; close \$o;
   chmod 0755, \$p; symlink \$p, "\$ENV{TF_DATA_DIR}/provider"; exit 0;
 }
+if (!-e "main.tf") { print "Success! The configuration is valid.\n"; exit 0 } # the probe's empty example
 my \$p = readlink "\$ENV{TF_DATA_DIR}/provider" or die "no data directory";
 my \$out = qx{\$p}; \$out = "the provider did not run" unless length \$out; chomp \$out;
 print "Error: \$out\n\n  on main.tf line 1:\n"; exit 1;
@@ -76,7 +77,7 @@ SHA="$(git -C "$up" rev-parse HEAD)"
 echo '[{"filename":"examples/one/main.tf","status":"modified"},{"filename":"examples/a/main.tf","status":"modified"}]' > "$TMP/files.json"
 
 run() { # references directory, more arguments: sets LINE, the record and line of the head side
-  R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$up" "$R/clone"
+  R="$(mktemp -d "${PARENT:-$TMP}/pr-review.XXXXXX")"; git clone -q "$up" "$R/clone"
   HOME="$TMP/home" MTF_MARKER=secret-var PATH="$TMP/bin:$PATH" bash "$1/verify-pass.sh" run "$R" --files "$TMP/files.json" --base "$SHA" \
     --out "$R/v.json" --dir examples/one ${2:-} > "$R/log" 2>&1
   LINE="$(jq -r '.dirs[0].head | "\(.record) \(.line)"' "$R/v.json" 2> /dev/null)"
@@ -117,6 +118,57 @@ shared() { # name, file, perl substitution: a copy that shares a directory betwe
 if [ "$(uname -s)" = Darwin ]; then
   shared "that shares the socket directory" verify-pass.sh 's/VBT="\$\(mktemp -d \/tmp\/vp\.XXXXXX\)" && chmod 700 "\$VBT"/VBT=\$VPT/; s/vrc=\$\?; drop_tmp "\$VBT"; VBT=/vrc=\$?/'
   shared "that shares the scratch" ladder-pass.sh 's/L="\$\(mktemp -d "\$RUN\/verify\/sandbox\.XXXXXX"\)" \|\| die "[^"]*"/{ L="\$RUN\/verify\/sandbox"; mkdir -p "\$L"; }/; s/\[ "\$OS" != darwin \] \|\| chflags -R nouchg "\$S" 2> \/dev\/null; //'
+fi
+
+# The run directory's parent at many lengths. A unix socket address holds 104 bytes on macOS and 108 on Linux,
+# and a longer path is cut: in steps, and where the cut falls on each side of a boundary of the path
+# <parent>/pr-review.XXXXXX/verify/sandbox.XXXXXX/scratch/<socket>, 48 bytes from the parent to the socket.
+LEN="$(cd "$(mktemp -d /tmp/vs.XXXXXX)" && pwd -P)"; cap=104; [ "$(uname -s)" = Darwin ] || cap=108
+LENGTHS="60 70 80 90 100 110 120 130"; for o in 0 1 17 18 24 25 39 40 47 48; do LENGTHS="$LENGTHS $((cap - o))"; done
+parent() { # length: a directory whose path has it
+  local d=$LEN n; while n=$(($1 - ${#d} - 1)); [ $n -gt 0 ]; do [ $n -le 60 ] || n=30; d="$d/$(printf "%${n}s" '' | tr ' ' p)"; done
+  mkdir -p "$d"; printf '%s' "$d"
+}
+sweep() { # references directory, lengths: "<length> <record and line>" for each, in $SW
+  local n=0 l; rm -rf "$TMP/sw"; mkdir "$TMP/sw"
+  for l in $2; do
+    (PARENT="$(parent "$l")"; [ "${#PARENT}" = "$l" ] || exit 1; run "$1"; echo "$l $LINE" > "$TMP/sw/$l") &
+    n=$((n + 1)); [ $((n % 4)) != 0 ] || wait $(jobs -p | grep -vx "$LPID")
+  done
+  wait $(jobs -p | grep -vx "$LPID"); SW="$(cat "$TMP/sw"/*)"
+}
+every() { [ "$(printf '%s\n' "$SW" | grep -c .)" = "$(printf '%s\n' $1 | sort -u | grep -c .)" ] && ! printf '%s\n' "$SW" | cut -d' ' -f2- | grep -v -- "^$2" >&2; } # lengths, how each line starts
+sweep "$REF" "$LENGTHS"; check "the sandbox is proven, and the provider confined, at every length of the run directory's path" "$(every "$LENGTHS" "$WANT\$"; echo $?)"
+# The temporary directory of the system as it is, where a review keeps its run directory
+REAL="$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null)" && [ -d "$REAL" ] || REAL=/tmp
+REAL="$(mktemp -d "${REAL%/}/pr-review.XXXXXX")"; R=$REAL; git clone -q "$up" "$R/clone"
+HOME="$TMP/home" MTF_MARKER=secret-var PATH="$TMP/bin:$PATH" bash "$REF/verify-pass.sh" run "$R" --files "$TMP/files.json" --base "$SHA" --out "$R/v.json" --dir examples/one > "$R/log" 2>&1
+LINE="$(jq -r '.dirs[0].head | "\(.record) \(.line)"' "$R/v.json" 2> /dev/null)"
+check "and under the system's own temporary directory" "$([ "$LINE" = "$WANT" ] || { echo "$LINE" >&2; false; }; echo $?)"
+probes() { # references directory, length: the last line of the doctor's probe there
+  local d; d="$(mktemp -d "$(parent "$2")/pr-review.XXXXXX")"; PATH="$TMP/bin:$PATH" bash "$1/ladder-pass.sh" probe "$d" 2> /dev/null | tail -n 1
+}
+check "the probe says so too, at the default length and at one that is cut" "$(for l in 60 $((cap - 48)) $((cap - 18)); do probes "$REF" $l | grep '^sandbox proven ' > /dev/null || exit 1; done; echo $?)"
+if [ "$(uname -s)" = Darwin ]; then
+  # A profile that lets a socket be bound in scratch is refused at every length, by the probe too. With the
+  # absolute path and no limit, as it was, some lengths refuse the good profile and some prove the leaking one.
+  CUTS="56 57 58 72 79 90 110"
+  copyof() { local m; m="$(mktemp -d "$TMP/mut.XXXXXX")"; cp -R "$1/." "$m/"; [ -z "$2" ] || perl -0pi -e "$2" "$m/ladder-pass.sh"; ! cmp -s "$1/ladder-pass.sh" "$m/ladder-pass.sh" || echo "no edit: $2" >&2; printf '%s' "$m"; }
+  LEAK='s/(    if \[ -n "\$\{2:-\}" \]; then # the provider tree)/    printf \x27(allow network* (local unix-socket (subpath "%s")))\\n\x27 "\$S"\n$1/'
+  ABS='s/\(undef, "b\.sock"\)/(undef, "\$okf.sock")/'; NOLIMIT='s/ if length\(\$p\) <= \(\$os eq "darwin" \? 103 : 107\)//'
+  leaky="$(copyof "$REF" "$LEAK")"
+  sweep "$leaky" "$LENGTHS"; check "a profile that lets a socket be bound in scratch is refused at every length" "$(every "$LENGTHS" "not-run-environment sandbox unproven: canary-leak"; echo $?)"
+  PL="$(probes "$leaky" 58)"; check "and by the probe" "$([ "$PL" = "sandbox unproven: provider profile: leak or fault: open unix scratch-bind bound" ] || { echo "$PL" >&2; false; }; echo $?)"
+  noprobe="$(copyof "$leaky" 's/\n    probe_validate\n/\n    WHY=\n/')"
+  check "the mutation of a probe without the provider profile is caught" "$(probes "$noprobe" 58 | grep '^sandbox proven ' > /dev/null; echo $?)"
+  sweep "$(copyof "$(copyof "$REF" "$ABS")" "$NOLIMIT")" "$CUTS"; check "the mutation that binds a cut path refuses the good profile at some length" "$(printf '%s\n' "$SW" | grep 'canary-leak' > /dev/null; echo $?)"
+  sweep "$(copyof "$(copyof "$leaky" "$ABS")" "$NOLIMIT")" "$CUTS"; check "and proves the leaking one at another" "$(printf '%s\n' "$SW" | grep -F "$WANT" > /dev/null; echo $?)"
+  sweep "$(copyof "$leaky" "$ABS")" "72 90 110"; check "a path over the limit is path-too-long, never a proof" "$(every "72 90 110" "not-run-environment sandbox unproven: path-too-long"; echo $?)"
+  # The plugin directory: 86 characters leave room for go-plugin's socket name, 87 do not
+  plug() { local r o; r="$(mktemp -d "$TMP/pr-review.XXXXXX")"; mkdir "$r/verify" "$r/plugin-cache" "$r/x" "$r/data"; : > "$r/proof"; o="$(parent "$1")"; rm -rf "${o:?}"/*
+    PATH="$TMP/bin:$PATH" bash "$REF/ladder-pass.sh" validate "$r" --tree "$r/x" --example "$r/x" --data "$r/data" --terraform "$TMP/bin/terraform" --tmp "$o" --timeout 60 --proof "$r/proof" --out "$r/out" > /dev/null 2>&1; echo "$? $(head -n 1 "$r/out")"; }
+  rm -rf "${LEN:?}"/*; check "a plugin directory of 86 characters serves" "$([ "$(plug 86)" = "0 Success! The configuration is valid." ]; echo $?)"
+  rm -rf "${LEN:?}"/*; check "and one of 87 is path-too-long" "$([ "$(plug 87)" = "3 sandbox unproven: path-too-long" ]; echo $?)"
 fi
 
 # The mutations: each weakens one layer, and the provider's answer shows it.
