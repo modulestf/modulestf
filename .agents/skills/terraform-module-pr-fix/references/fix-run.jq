@@ -127,6 +127,8 @@ def fp($prefix):
   [.rule_id, (if $prefix == "" then .file elif .file == "." then $prefix else $prefix + "/" + .file end), addr, .severity];
 def open_sev: IN("CRITICAL", "HIGH", "MEDIUM");
 def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity];
+# Whether a finding may stand for $o: the same first $n of rule, file and block, rated as high or higher.
+def like($o; $n): fp("")[0:$n] == ($o | fp("")[0:$n]) and rank >= ($o | rank);
 def verdict: if length == 0 then "clean" elif all(.[]; .severity == "LOW") then "nits" else "open" end;
 def counts: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
 # The MEDIUM or higher tuples whose count at $now is above their count at $pin.
@@ -726,10 +728,16 @@ def last_answers($items): ([$items[] | select(.role == "bot" and .source != "fin
   | reduce (.[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t);
 # Input: the frozen items. The comment items one reply each is written for: all but a bot's notice that asks for nothing.
 def to_answer($table): . as $items | ($table | last_answers($items)) as $last | [.[] | select(.source != "finding" and $last[.id].decision != "no-request")];
-# Input: the reviews of one tree, the last one first, each {round, findings}. The findings no later review repeats, each once:
-# one finding is answered by one, that on the same line first.
-def unrepeated: def rest($seen): [group_by(fp(""))[] | . as $g | [$seen[] | select(fp("") == ($g[0] | fp(""))) | .line] as $l
-    | $g | sort_by(if .line | IN($l[]) then 0 else 1 end) | .[($l | length):][]];
+# Input: the reviews of one tree, the last one first, each {round, findings}. The findings no later review repeats, each once. One
+# finding is answered by one: with the same words, that on the same line first, else by the only one of its rule on its line, when
+# it is the only one there itself. The tree is the same, so the line is unchanged.
+def unrepeated: def at: [fp("")[0:2], .line];
+  def pass(f): reduce .left[] as $x ({left: [], seen: .seen}; ([.seen | to_entries[] | select([.value, $x] | f) | .key] | first) as $i
+    | if $i == null then .left += [$x] else .seen |= .[:$i] + .[$i + 1:] end);
+  def rest($seen): [.[] | at] as $a | [$seen[] | at] as $b | {left: ., seen: $seen}
+    | pass(.[1] as $x | .[0] | like($x; 2) and .summary == $x.summary and .line == $x.line)
+    | pass(.[1] as $x | .[0] | like($x; 2) and .summary == $x.summary)
+    | pass(.[1] as $x | .[0] | like($x; 2) and .line != null and .line == $x.line and all($a, $b; map(select(. == ($x | at))) | length == 1)) | .left;
   . as $all | reduce $all[1:][] as $r ({seen: ($all[0].findings // []), out: []}; .seen as $s | ($r.findings | rest($s)) as $new | .out += ($new | map(. + {round: $r.round})) | .seen += $new) | .out;
 # Input: a text that becomes public. Why it is not fit for that, one string for each reason: $w holds the ids and rules of
 # the run, the user's answers and own, the text of the change itself; $commit says that it is a commit message, $owner that the
@@ -741,13 +749,17 @@ def public_hits($w; $commit; $owner): . as $t | def plain: [ascii_downcase | sca
     ([$w.rules[] | select(. as $r | $t | contains($r))] | select(length > 0) | "it names the review rule \(.[0] | shown)"),
     (select($commit and ($t | test("(^|\\n)[ \\t]*\\|[^\\n]*\\|[ \\t]*(\\n|$)"))) | "it holds a table"),
     (select($l | test("\\b(review(er)?('s)?|duplicate( of)?( the| a)?) finding\\b|\\bfindings? (of|in|from) (the|a|an|this|our) ([a-z]+ )?review|\\bthe review(er)? (also )?(questioned|asked|found|flagged|noted|raised|says|said)\\b|\\bdisposition (table|row)|\\bdispositions\\.json|(^|\\n) ?disposition:")) | "it points at a review or a finding that its reader cannot see"),
-    (select($owner | not) | select(($l | gsub("\\s+"; " ") | test("\\b(decided|chosen|confirmed|approved|requested|asked for|preferred|wanted|answered) by (the |our )?(owner|maintainer)s?\\b|\\bthe (owner|maintainer)s? (has |have |had |also )?(decided|chose|chosen|prefers?|preferred|wants?|wanted|asked|asks|requested|requests|confirmed|agreed|picked|answered|approved)\\b|\\bper (the (owner|maintainer)\\b|(owner|maintainer)('s)? (decision|request|choice|wish|answer))|\\bthe (owner|maintainer)'s ([a-z]+ )?(decision|choice|answer|wish|request|words)\\b"))
-        or ($l | test("(^|[.!?:;(] ?|\\n ?)(- )?(owner|maintainer) (has |had |also )?(decided|chose|asked|wants|wanted|requested|prefers|preferred)\\b|(^|\\n)[^a-z\\n]*decided[^a-z\\n]*:"))
-        or any($w.choices[]; . as $c | any($c | runs(5); . as $r | ($n | contains($r)) and ($own | contains($r) | not))
-          or (($c | [scan("[A-Za-z0-9_]+")] | length) as $all | $all > 1 and any($c | runs([3, $all] | min); . as $r | $n | contains($r)) and ($l | gsub("\\s+"; " ") | test("\\bby the user\\b|\\bthe user (has |had |also )?(decided|chose|asked|wants|wanted|requested|answered)\\b"))))) | "it says who decided, or holds the user's own words");
-# The notes of a review, what it saw and did not file: {rule_id, file, line, reason} each, and one in a line.
-def notes_ok: type == "array" and length <= 200 and all(.[]; type == "object" and keys == ["file", "line", "reason", "rule_id"]
-  and all(.file, .reason, .rule_id; type == "string" and length <= 2000) and (.line == null or (.line | type == "number" and . == floor)));
+    (select($owner | not) | ($l | gsub("\\s+"; " ")) as $one | [($one | match("\\b(decided|chosen|confirmed|approved|requested|asked for|preferred|wanted|answered) by (the |our )?(owners?(?! of\\b)|maintainers?)\\b|\\bthe (owner|maintainer)s? (has |have |had |also )?(decided|chose|chosen|prefers?|preferred|wants?|wanted|asked|asks|requested|requests|confirmed|agreed|picked|answered|approved)\\b|\\b(agreed|confirmed|approved|decided|chosen) with (the |our )?(owners?(?! of\\b)|maintainers?)\\b|\\bper (the (owners?(?! of\\b)|maintainers?)\\b|(owner|maintainer)('s)? (decision|request|choice|wish|answer))|\\bthe (owner|maintainer)'s ([a-z]+ )?(decision|choice|answer|wish|request|words)\\b").string),
+        ($l | match("(^|[.!?:;(] ?|\\n ?)(- )?(owner|maintainer) (has |had |also )?(decided|chose|asked|wants|wanted|requested|prefers|preferred|confirmed|approved|agreed)\\b|(^|[.!?] |\\n ?)(- )?(the )?(owner|maintainer)('s)? (decision|choice|request|answer) ?:|(^|\\n)[^a-z\\n]*decided[^a-z\\n]*:").string),
+        (select($w.choices | length > 0) | $l | match("(^|[.!?] |\\n ?)(- )?(the )?user (has |had |also )?(decided|chose|chosen|confirmed|approved|agreed|asked|wants|wanted|requested)\\b").string),
+        ($w.choices[] | . as $c | first($c | runs(5) | select(. as $r | ($n | contains($r)) and ($own | contains($r) | not))),
+          (([scan("[A-Za-z0-9_]+")] | length) as $all | select($all > 1 and ($one | test("\\bby the user\\b|\\bthe user (has |had |also )?(decided|chose|asked|wants|wanted|requested|answered)\\b"))) | first($c | runs([3, $all] | min) | select(. as $r | $n | contains($r)))))]
+      | map(gsub("^\\s+|\\s+$"; "") | shown) | select(length > 0) | "it says who decided, or holds the user's own words: " + (unique | .[0:3] | map("\"\(.)\"") | join(", ")));
+# The notes of a review, what it saw and did not file, as the reviewer's findings-schema.md has them: at most 10, {rule_id, file,
+# line, reason} each, a reason of at most 200 characters, a path inside the module and a line from 1 or none.
+def notes_ok: type == "array" and length <= 10 and all(.[]; type == "object" and keys == ["file", "line", "reason", "rule_id"]
+  and all(.file, .reason, .rule_id; type == "string" and test("\\S") and length <= 200) and (.file | test("^/|(^|/)\\.\\.(/|$)") | not)
+  and (.line == null or (.line | type == "number" and . == floor and . >= 1)));
 def note_line: "seen, not filed: \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + ": \(.reason[0:400] | split("\n") | join(" ") | shown)";
 def drafts_ok: type == "array" and all(.[]; type == "object" and (.item | type == "string") and (.body | type == "string" and test("\\S"))) and (map(.item) | unique | length) == length;
 # Input: the reply drafts, {item, body}, $want the ids to answer. Each with its endpoint; out says why one is not offered.

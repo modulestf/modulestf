@@ -83,7 +83,7 @@ This skill owns the review loop: the maintainer gets `Review loop: caller` and m
 | F | Once, when `compare` prints `final review: needed`: `final`; a new reviewer; `compare` |
 | 9b | Once, when the loop has ended: `drafts`; maintainer, one reply per comment on the final tree |
 | 10 | `gate` |
-| 11 | Show the gate, with each commit message, whether a final review ran, and its `every caller:`, `the body on breaking changes:`, `still open:`, `to look up:`, `outside findings:`, `not-convention:`, `unattributed:`, `decided:`, `open item:`, `not validated:`, `not mergeable:`, `already in the pull request:`, `on code the fix did not change; the cause may be the fix:` and `confirm by id before a push:` lines; confirm, with the id of each finding the last kind lists; `push`; `checks`, with what a later review knows of the user's decisions |
+| 11 | Show the gate, with each commit message, whether a final review ran, and its `every caller:`, `the body on breaking changes:`, `still open:`, `still open, from the review of round <n> of this same tree:`, `to look up:`, `outside findings:`, `not-convention:`, `unattributed:`, `decided:`, `open item:`, `not validated:`, `not mergeable:`, `already in the pull request:`, `on code the fix did not change; the cause may be the fix:` and `confirm by id before a push:` lines; confirm, with the id of each finding the last kind lists; `push`; `checks`, with what a later review knows of the user's decisions |
 | 12 | Confirm and post the review through pr-review, which gets the [owner decisions file](references/write-path.md#owner-decisions-file) of this run; confirm and `replies`; `cleanup` |
 
 ## Read When

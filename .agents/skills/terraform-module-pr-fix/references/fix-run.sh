@@ -397,7 +397,7 @@ cmd_items() {
     case "$rev" in /?*) ;; *) die "--review must be the absolute round-0 output directory" ;; esac
     [ -f "$rev/result.json" ] && [ -f "$rev/findings.json" ] || fail "the round-0 review has no result.json and findings.json"
     [ "$(jq -r '.head_sha' "$rev/result.json")" = "$PINNED" ] || fail "the round-0 review is of another head"
-    J -e 'include "fix-run"; findings_ok' "$rev/findings.json" > /dev/null || fail "the round-0 findings are not a findings list"
+    J -e -s 'include "fix-run"; length == 1 and (.[0] | findings_ok)' "$rev/findings.json" > /dev/null 2>&1 || fail "the round-0 findings are not a findings list"
     prose_of "$hand" > "$RUN/prose.tmp" || fail "the round-0 handover holds no untrusted block in pr-review's form"
     F="$rev/findings.json"
   fi
@@ -701,6 +701,7 @@ in_order() { # what would start
   local k
   for k in $ROUNDS; do
     [ -d "$RUN/rounds/$k" ] && round_done "$k" && [ ! -f "$RUN/rounds/$k/review.json" ] || continue
+    ! there "$RUN/rounds/$k/final.txt" || ! there "$RUN/rounds/$k/findings.json" || fail "round $k, the final review, has a result that nothing compared, so $1 cannot start; next: compare $RUN --round $k --findings $RUN/rounds/$k/findings.json"
     ! there "$RUN/rounds/$k/final.txt" || fail "round $k, the final review, has no result yet, so $1 cannot start; next: the reviewer with $RUN/rounds/$k/review-task.md, then compare $RUN --round $k --findings <file>"
     fail "round $k has its work in the tree and no review has judged it, so $1 cannot start; next: verify $RUN --round $k, the reviewer, then compare $RUN --round $k --findings <file>. When compare refuses, correct what it names, a new review of the round included, and run it again; a round that cannot be compared ends this run: cleanup $RUN and start a new one"
   done
@@ -1762,6 +1763,7 @@ cmd_final() {
   f="$(final_round)"; last="$(last_reviewed)"
   if [ -n "$f" ]; then
     [ ! -f "$RUN/rounds/$f/review.json" ] || fail "this run had its one final review, round $f"
+    ! there "$RUN/rounds/$f/findings.json" || fail "round $f, the final review, has a result that nothing compared; next: compare $RUN --round $f --findings $RUN/rounds/$f/findings.json"
   else
     n=$(($(rounds_started) + 1)); in_order "the final review"
     jq -e '.decision.finished_review' "$RUN/rounds/$last/review.json" > /dev/null || fail "the last review is not clean ($(jq -r '.decision.reason' "$RUN/rounds/$last/review.json")), so no final review is due"
@@ -1776,14 +1778,14 @@ cmd_final() {
     trust_record
     echo "final review: round $n, of the tree round $last was reviewed on"
   fi
-  rm -f -- "$RD/findings.json" "$RD/notes.json" # a result is one written after this task
   review_task "${from:-$RD}" "$c"
   echo "next: a new reviewer that is told nothing of an earlier review, then: compare $RUN --round $ROUND --findings $RD/findings.json"
 }
 final_done() { local f; f="$(final_round)"; [ -n "$f" ] && [ -f "$RUN/rounds/$f/review.json" ]; } # a final review counts once it was compared
 final_line() { # for the gate: whether a final review ran, and on what
   local f last; f="$(final_round)"; last="$(last_reviewed)"
-  if [ -n "$f" ] && ! final_done; then echo "no final review ran: round $f was started for it and has no result: final $RUN prints its task again; finish it, compare it, then this gate again"
+  if [ -n "$f" ] && ! final_done && there "$RUN/rounds/$f/findings.json"; then echo "no final review ran: round $f was started for it and nothing compared its result: compare $RUN --round $f --findings $RUN/rounds/$f/findings.json, then this gate again"
+  elif [ -n "$f" ] && ! final_done; then echo "no final review ran: round $f was started for it and has no result: final $RUN prints its task again; finish it, compare it, then this gate again"
   elif [ -z "$f" ]; then
     jq -r --arg r "$RUN" '"no final review ran: " + (if .decision.finished_review then "it is due, since the last review is \(.verdict): final \($r), then this gate again" elif .decision.stop then "the loop stopped before, with \(.decision.reason)" else "the last review still has open findings" end)' "$RUN/rounds/$last/review.json"
   elif [ "$(jq -r '.tree' "$RUN/rounds/$f/review.json")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ]; then echo "final review: round $f, of this very tree, by a second reviewer who was not told the first result"
@@ -1945,7 +1947,7 @@ cause() {
   [ "$l" != - ] && [ "$l" -ge 1 ] && [ "$l" -le "$(awk 'END { print NR }' "$j")" ] || l=-
   # An earlier finding of its rule, file and block, rated as high or higher, and what it says of this one: same with the same
   # words, those of its fix too in a caller, lower when only this one's rating fell, else other or rated and its words.
-  e="$(J -r --argjson i "$5" --arg x "$PREFIX" --arg c "$7" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(fp("")[0:3] == $k[0:3] and rank >= ($f | rank))] as $old
+  e="$(J -r --argjson i "$5" --arg x "$PREFIX" --arg c "$7" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(like($f | .file = $k[1]; 3))] as $old
     | [$old[] | select(.summary == $f.summary and ($c == "" or .suggested_fix == $f.suggested_fix))] as $eq | if $old == [] then "none" elif any($eq[]; fp("") == $k) then "same" elif $eq != [] then "lower" else (if any($old[]; fp("") == $k) then "other " else "rated " end) + ($old[0] | if .summary == $f.summary then "Fix: " + .suggested_fix else .summary end)[:200] end' "$6")" ||
     { ask false "the earlier findings cannot be read"; return; }
   [ "$e" != lower ] || { echo '{"r": "same", "said": true}'; return; }
@@ -1991,12 +1993,12 @@ cause() {
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
 NEW_LABEL="new or rated higher, and the fix may be the cause"
 # The findings file is this round's: no link, and no file of another round or of round 0. The final review's is the one its
-# task names, in a directory final emptied before it wrote the task.
+# task names, in a directory final made for it.
 own_findings() {
   local d real; [ -n "$(find "$1" -maxdepth 0 -type f -links 1 2> /dev/null)" ] || fail "the findings are not a file of their own: a link, or no file"
   d="$(cd -P -- "$(dirname -- "$1")" 2> /dev/null && pwd -P)" && real="$d/$(basename -- "$1")" || fail "the findings file cannot be read"
   if there "$RD/final.txt"; then [ "$real" = "$RD/findings.json" ] || fail "the final review's findings are the file its task names, $RD/findings.json, and no other"; return; fi
-  case "$real" in "$RD"/*) ;; "$RUN"/rounds/* | "$OUT"/round-0/* | "$RUN"/round0-*) fail "that is the findings file of another review; round $ROUND's task names $RD/findings.json" ;; esac
+  case "$real" in "$RD"/*) ;; "$RUN"/rounds/* | "$OUT"/round-0/* | "$OUT"/findings-round-* | "$RUN"/round0-*) fail "that is the findings file of another review; round $ROUND's task names $RD/findings.json" ;; esac
 }
 cmd_compare() {
   local f=""
@@ -2009,7 +2011,7 @@ cmd_compare() {
   done
   round_done "$ROUND" || fail "round $ROUND has no commit: a refused round is not compared; start the next one"
   own_findings "$f"
-  [ -f "$f" ] && J -e 'include "fix-run"; findings_ok' "$f" > /dev/null || fail "the findings are not a findings list"
+  J -e -s 'include "fix-run"; length == 1 and (.[0] | findings_ok)' "$f" > /dev/null 2>&1 || fail "the findings are not one findings list; the reviewer writes $f again"
   if [ -f "$RD/dispositions.json" ]; then
     J -e --slurpfile it "$RD/items.json" 'include "fix-run"; dispositions_ok($it[0])' \
       "$RD/dispositions.json" > /dev/null || fail "the disposition table names an unknown item or decision, or no-request on an item that is no bot comment"
@@ -2524,14 +2526,16 @@ cmd_checks() {
   if [ "$last" = 0 ]; then echo '{"verdict": "generated-only"}' > "$RAW/v.json"; vf="$RAW/v.json"
   else oi="$(open_items "$last" | jq -c 'map(.id)')"; fi
   local fr=""; final_done || fr=", and no final review ran"
-  local ff='[]'; [ "$last" = 0 ] || ff="$(earlier_findings)" || ff='[{"severity": "HIGH"}]'
+  ! final_done || [ "$(jq -r '.tree' "$RUN/rounds/$(final_round)/review.json")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fr=", and a round after the final review changed the tree"
+  local ff='[]'; [ "$last" = 0 ] || ff="$(earlier_findings)" || ff=null
   J -n -r --argjson ok "$ok" --arg fr "$fr" --argjson ff "$ff" --argjson oi "${oi:-["unknown"]}" --slurpfile r "$RAW/runs.json" --slurpfile s "$RAW/statuses.json" --slurpfile st "$RUN/state.json" \
     --slurpfile v "$vf" 'include "fix-run"; include "stage-contract";
     ({ok: $ok, runs: ($r[0] // []), statuses: ($s[0] // []), pinned_total: $st[0].checks_pinned.total} | checks_class) as $c |
     "checks: \($c.class), \($c.reason)",
-    ([$v[0].unattributed[]?, $ff[] | select(.severity | open_sev)] | length) as $un |
-    (if $c.class == "passing" and $un == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks\($fr); not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
+    ([$v[0].unattributed[]? | select(.severity | open_sev)] | length) as $un | (if $ff then [$ff[] | select(.severity | open_sev)] | length else null end) as $en |
+    (if $c.class == "passing" and $un == 0 and $en == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks\($fr); not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
      else "not finished: verdict \($v[0].verdict), checks \($c.class)" + (if $v[0].verdict == "generated-only" then "" else $fr end) + (if $un > 0 then ", \($un) unattributed of MEDIUM or higher open" else "" end)
+       + (if $en == null then ", the findings of the earlier reviews of this tree cannot be read" elif $en > 0 then ", \($en) of MEDIUM or higher open that a later review of this same tree does not repeat" else "" end)
        + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) end),
     ([$v[0].asks[]?] | select(length > 0) | "not mergeable: \(map(shown) | join(", ")) still open, and the fix may be the cause")'
   ! jq -e '.remote_ok' "$RUN/pushed.json" > /dev/null || owner_decisions "$sha"
