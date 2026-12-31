@@ -189,6 +189,8 @@ case "$1" in
     [ ! -f validate.fail ] || { echo "Error: stub failure"; exit 1; } ;;
 esac
 EOF
+unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
+bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$TMP/bin/terraform" "$TMP/bin/terraform" || exit 1
 # mtf-facts: `depth` prints the depth DEPTH_STUB names for the real depth.sh, `affected` a document
 # depth.sh accepts (verify-pass.sh finds it invalid and selects every example), anything else fails.
 cat > "$TMP/bin/mtf-facts" <<'EOF'
@@ -280,7 +282,7 @@ ghfiles() { # state, merged, own review state
 }
 
 RR="$SK/review-run.sh"
-export MTF_TERRAFORM="$TMP/bin/terraform" PATH="$TMP/bin:$PATH" TMPDIR="$TMP/root" HOST_PASS_WAIT=0 XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
+export PATH="$TMP/bin:$PATH" TMPDIR="$TMP/root" HOST_PASS_WAIT=0 XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
 mkdir -p "$TMPDIR"
 unset CI GITHUB_ACTIONS GITHUB_RUN_ID
 SH=bash; [ ! -x /bin/bash ] || SH=/bin/bash # the system bash: 3.2 on macOS, whose regex refuses a bound over 255

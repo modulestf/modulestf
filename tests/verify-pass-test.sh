@@ -92,10 +92,8 @@ validate)
 esac
 exit 0
 EOF
-chmod +x "$TMP/bin/terraform"
-# The stub is a script, so it is named by the user's own setting; tests/tf-resolve-test.sh has the
-# cases with native binaries and version managers.
-export MTF_TERRAFORM="$TMP/bin/terraform"
+unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
+bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$TMP/bin/terraform" "$TMP/bin/terraform" || exit 1
 
 # mtf-facts affected, stubbed: logs its arguments and prints facts.out, or fails.
 mkdir -p "$TMP/facts"
@@ -397,19 +395,19 @@ for sh in bash zsh; do
   uncertain() { # code, text of the message
     [ "$(q "$Rs/v.json" ".terraform_version == null and ($(d codeok ".head.record == \"not-run-environment\" and .head.init == 127 and .head.validate == null and .base == null and (.head.line | startswith(\"no certain terraform binary: $1; MTF_TERRAFORM \"))"))")" = 0 ] &&
       [ ! -s "$TMP/tf.log" ] && [ ! -e "$TMP/wrap.log" ] && grep "^verify-pass.sh: .*$2" "$TMP/tf.msg" > /dev/null && ! grep -F "$TMP" "$Rs/v.json" > /dev/null; }
-  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin"; uncertain unknown-file "$TMP/wrap/terraform is neither")
+  (tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin"; uncertain unknown-file "$TMP/wrap/terraform is neither")
   check "$sh: a wrapper on PATH is not run: environment, never started, and only the message names it" $?
   Rs="$(ls -td "$TMP"/pr-review.* | head -n 1)"
   check "$sh: results with no terraform binary pass the shape check" \
     "$([ "$(run check "$Rs" --files "$TMP/files.json" --base "$BASE" --head "$HEAD" --results "$Rs/v.json" | grep -c 'rejected: shape')" = 0 ]; echo $?)"
   mkdir -p "$TMP/caller/bin"; cp "$TMP/wrap/terraform" "$TMP/caller/bin/terraform"
-  (unset MTF_TERRAFORM; WHERE="$TMP/caller"; tfrun "$VP" codeok "bin:$TMP/bin:/usr/bin:/bin"; uncertain relative-path "no absolute path: bin")
+  (WHERE="$TMP/caller"; tfrun "$VP" codeok "bin:$TMP/bin:/usr/bin:/bin"; uncertain relative-path "no absolute path: bin")
   check "$sh: a relative PATH entry of the caller's directory that holds terraform is refused" $?
   # A relative entry never reaches a command in the clone, where the head could put a git of its own.
   headgit() { # script
     Rs="$(newrun)"; mkdir "$Rs/clone/examples/codeok/bin"; printf '#!/bin/sh\ntouch "%s"\n' "$TMP/headgit" > "$Rs/clone/examples/codeok/bin/git"
     chmod +x "$Rs/clone/examples/codeok/bin/git"; rm -f "$TMP/headgit"
-    (cd "$TMP" && PATH="bin2:bin:$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1)
+    (cd "$TMP/none" && PATH="bin2:bin:$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1)
     [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/headgit" ]; }
   check "$sh: a relative PATH entry runs no program of the head" "$(headgit "$VP"; echo $?)"
   perl -ne 'print unless /^PATH="\$\(printf .*export PATH$/' "$VP" > "$TMP/vp-relpath.sh"
@@ -422,14 +420,25 @@ for sh in bash zsh; do
   tfrun "$TMP/vp-ver.sh" codeok "$TMP/bin:/usr/bin:/bin"
   check "$sh: the mutation without the version comparison is caught" "$( ! cmp -s "$VP" "$TMP/vp-ver.sh" && ! otherv; echo $?)"
   rm -f "$TMP/other"
+  asdf_shim() { # directory, what asdf does: terraform as asdf's shim, in the layout of its bash releases
+    mkdir -p "$1/shims" "$1/bin" "$1/lib/commands"; : > "$1/lib/commands/command-exec.bash"
+    printf '#!/bin/bash\n%s\n' "$2" > "$1/bin/asdf"
+    printf '#!/usr/bin/env bash\n# asdf-plugin: terraform 1.9.8\nexec %s exec "terraform" "$@" # asdf_allow: '"' asdf '"'\n' "$1/bin/asdf" > "$1/shims/terraform"
+    chmod +x "$1/bin/asdf" "$1/shims/terraform"
+  }
+  # A path outside ASCII reaches the run as it is.
+  AKE="$TMP/$(printf '\303\205ke')" # a name outside ASCII
+  mkdir -p "$AKE"; cp "$TMP/bin/terraform" "$AKE/terraform"
+  tfrun "$VP" codeok "$AKE:/usr/bin:/bin"
+  check "$sh: a terraform under a path outside ASCII gives a result" "$([ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ]; echo $?)"
   # A resolution that uses up the budget is not-run-budget: the machine is not what to change.
   spent() { # script: a manager that hangs, under a budget of 3 seconds
-    mkdir -p "$TMP/hang"; printf '#!/bin/sh\nsleep 6\n' > "$TMP/hang/tfenv"; cp "$TMP/hang/tfenv" "$TMP/hang/terraform"; chmod +x "$TMP/hang/tfenv" "$TMP/hang/terraform"
-    (unset MTF_TERRAFORM; tfrun "$1" codeok "$TMP/hang:$TMP/bin:/usr/bin:/bin" --budget 3; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ]); }
+    asdf_shim "$TMP/hang" 'sleep 6'
+    (export ASDF_DATA_DIR="$TMP/hang"; tfrun "$1" codeok "$TMP/hang/shims:$TMP/bin:/usr/bin:/bin" --budget 3; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ]); }
   check "$sh: a budget spent on finding terraform is not-run-budget" "$(spent "$VP"; echo $?)"
   # --resolved: the answer of a caller that asked before it cleared the environment.
   printf 'ok\t1.9.8\t%s\n' "$TMP/bin/terraform" > "$TMP/resolved"
-  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
+  (tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
   check "$sh: --resolved names the binary, and nothing is resolved again" $?
   # A located error is the configuration's own, whatever network or plugin error stands beside it.
   located() { # script: a located error after an unlocated network error, at init and at validate
@@ -769,7 +778,7 @@ for sh in bash zsh; do
 
   # No terraform at all.
   R3="$(newrun)"
-  MTF_TERRAFORM= PATH="$TMP/none:/usr/bin:/bin" "$sh" "$VP" run "$R3" --files "$TMP/files.json" --base "$BASE" --out "$R3/v.json" > /dev/null 2>&1
+  PATH="$TMP/none:/usr/bin:/bin" "$sh" "$VP" run "$R3" --files "$TMP/files.json" --base "$BASE" --out "$R3/v.json" > /dev/null 2>&1
   check "$sh: without terraform the version is null" "$(q "$R3/v.json" '.terraform_version == null')"
   check "$sh: without terraform every verified example is terraform-absent" \
     "$(q "$R3/v.json" 'all(.dirs[] | select(.reason == "verified"); .head == {init:null, validate:null, record:"terraform-absent", line:null} and .base == null)')"
