@@ -1,3 +1,12 @@
+## [0.26.4](https://github.com/modulestf/modulestf/compare/v0.26.3...v0.26.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Count plan evidence beside a verified provider floor raise ([#412](https://github.com/modulestf/modulestf/issues/412)) ([8fdfe83](https://github.com/modulestf/modulestf/commit/8fdfe833038463409c971fc5b90a3a110095bd6d))
+
+
+
 ## [0.26.3](https://github.com/modulestf/modulestf/compare/v0.26.2...v0.26.3) (2026-12-31)
 
 
