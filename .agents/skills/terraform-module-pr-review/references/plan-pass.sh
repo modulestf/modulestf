@@ -791,6 +791,10 @@ for (grep { !/$ok/ } @p) {
 }
 close(STDOUT) or die "write\n";
 '
+# In a hit "G1 <lock file>:<provider>" names a provider outside the list. Line 0, "G1 <lock
+# file>:0", is no provider: the file is not in the form terraform writes (or a link, over 1 MiB or
+# unreadable), or there is none after init. The cure is to remove it and run terraform init, which
+# writes it again; runner mode refuses the same file.
 lock_hits() { # lock file: providers outside the mode's allowlist
   [ -e "$1" ] || [ -L "$1" ] || return 0 # a missing file is the hit of post_init
   perl -e "$LOCK_PL" "$1" "$PROV_RE" "$GMODE" 2> /dev/null || echo "G1 $1:0"
@@ -858,31 +862,33 @@ post_init() { # example key, absolute example directory
   done
 }
 CAP_PL='
-setpgrp(0, 0); my $out = shift; my $cap = $ENV{CAP_BYTES} || 1048576;
+my $was = getpgrp(); setpgrp(0, 0); my $out = shift; my $cap = $ENV{CAP_BYTES} || 1048576;
 open(my $o, ">", $out) or exit 125;
 my $pid = open(my $in, "-|"); exit 125 unless defined $pid;
 if (!$pid) {
   if ($ENV{CAP_QUIET_ERR}) { open(STDERR, ">", "/dev/null") } else { open(STDERR, ">&", \*STDOUT) }
   open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127;
 }
-# A read, write or close that fails leaves no capture: the file is emptied and the status is 125.
-my ($n, $buf, $bad) = (0, "", 0);
+# A read, write or close that fails ends the command at once and leaves no capture: the file is
+# emptied and the status is 125. This reader leaves the group first, so the kill spares it.
+my $fail = sub { truncate($out, 0); my $g = getpgrp();
+  if ($was != $g && setpgrp(0, $was)) { kill "KILL", -$g } else { kill "KILL", $pid } exit 125 };
+my ($n, $buf) = (0, "");
 sub put { my ($len) = @_; my $at = 0; while ($at < $len) { my $w = syswrite($o, $buf, $len - $at, $at);
-  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $bad = 1; return } } }
+  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $fail->() } } }
 while (1) {
   my $r = sysread($in, $buf, 65536);
-  if (!defined $r) { next if $!{EINTR}; $bad = 1; last }
+  if (!defined $r) { next if $!{EINTR}; $fail->() }
   last unless $r;
   if ($n + $r >= $cap) {
-    put($cap - $n); close $o;
+    put($cap - $n); close($o) or $fail->();
     open(my $m, ">", "$out.cap"); close $m;
     kill "KILL", -getpgrp();
   }
   put($r); $n += $r;
 }
-close($o) or $bad = 1;
+close($o) or $fail->();
 close $in;
-if ($bad) { truncate($out, 0); exit 125 }
 exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 run_capped() { # seconds, output file, then the command

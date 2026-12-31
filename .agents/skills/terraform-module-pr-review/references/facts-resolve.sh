@@ -89,7 +89,9 @@ facts_resolve() {
         FACTS_STATE=refused
       fi ;;
     124) FACTS_STATE=timeout ;;
-    125) FACTS_STATE=refused ;;
+    # Above 124 the capture or the process failed (125 past the cap, 126 a read or a write, a
+    # signal): no answer about the binary, never a release before the report.
+    12[5-9] | 1[3-9]? | 2??) FACTS_STATE=refused ;;
     *)
       # No version report: a release before it. Its plain version line names the release.
       FACTS_STATE=old

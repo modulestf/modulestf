@@ -2041,7 +2041,8 @@ check "plan diff reasons: the list of host-pass.sh" \
 # is written out. The faults are injected into the program the script runs.
 PDFAULT='BEGIN { my ($w, $r) = (0, 0);
   *CORE::GLOBAL::syswrite = sub (*$;$$) { my ($fh, undef, $len, $off) = @_; $off //= 0; $len //= length($_[1]) - $off;
-    if (++$w == 1) { return undef if $ENV{FAULT} eq "full"; $len = int($len / 2) if $ENV{FAULT} eq "short" } CORE::syswrite($fh, $_[1], $len, $off) };
+    if (++$w == 1) { return undef if $ENV{FAULT} eq "full"; $len = int($len / 2) if $ENV{FAULT} eq "short" }
+    return undef if $w == 2 && $ENV{FAULT} eq "later"; CORE::syswrite($fh, $_[1], $len, $off) };
   *CORE::GLOBAL::sysread = sub (*\$$;$) { return undef if ++$r == 2 && $ENV{FAULT} eq "read"; CORE::sysread($_[0], ${$_[1]}, $_[2]) } }'
 pdcap() { # shell, script, fault -> "<status> <content>"
   { sed -n "/^CAP_PL='\$/,/^'\$/p" "$2"; sed -n '/^run_capped() {/,/^}$/p' "$2"
@@ -2057,14 +2058,39 @@ for sh in bash zsh; do
   check "$sh: capture: a short write is written out, never a shorter value" "$([ "$(pdcap "$sh" "$PP" short)" = '0 [1111111111,2]' ]; echo $?)"
   check "$sh: capture: a failed write is status 125 and no capture" "$([ "$(pdcap "$sh" "$PP" full)" = '125 ' ]; echo $?)"
   check "$sh: capture: a failed read is status 125 and no capture" "$([ "$(pdcap "$sh" "$PP" read)" = '125 ' ]; echo $?)"
+  check "$sh: capture: a later failed write leaves no capture either" "$([ "$(pdcap "$sh" "$PP" later)" = '125 ' ]; echo $?)"
 done
 pdcapm() { # name, perl substitution, fault, what the real capture gives
   perl -0pe "$2" "$PP" > "$TMP/pp-cap.sh"
-  check "capture: the mutation $1 is caught" "$( ! cmp -s "$PP" "$TMP/pp-cap.sh" && [ "$(pdcap bash "$TMP/pp-cap.sh" "$3")" != "$4" ]; echo $?)"
+  check "capture: the mutation $1 is caught" \
+    "$( [ "$(pdcap bash "$PP" "$3")" = "$4" ] && ! cmp -s "$PP" "$TMP/pp-cap.sh" && bash -n "$TMP/pp-cap.sh" && [ "$(pdcap bash "$TMP/pp-cap.sh" "$3")" != "$4" ]; echo $?)"
 }
 pdcapm "that takes a short write as whole" 's/if \(\$w\) \{ \$at \+= \$w \}/if (\$w) { \$at = \$len }/' short '0 [1111111111,2]'
-pdcapm "that keeps a capture after a failed write" 's/if \(\$bad\) \{ truncate\(\$out, 0\); exit 125 \}\n//' full '125 '
-pdcapm "that reads a failed read as the end" 's/\$bad = 1; last \}/last }/' read '125 '
+pdcapm "that keeps a capture after a failed write" 's/truncate\(\$out, 0\); //' later '125 '
+pdcapm "that reads a failed read as the end" 's/\$fail->\(\) \}\n  last unless/last }\n  last unless/' read '125 '
+# A failed write ends the command at once: no later time limit or output cap turns it into a
+# partial capture, and nothing it started stays.
+STAY='echo $$ > "$0"; sleep 30 & echo $! >> "$0"; printf "[1111111111"; sleep 30'
+pdstay() { # script -> "<status> <content>|<processes left>"
+  { sed -n "/^CAP_PL='\$/,/^'\$/p" "$1"; sed -n '/^run_capped() {/,/^}$/p' "$1"
+    printf 'CAP_PL=%q"$CAP_PL"\n' "$PDFAULT
+"
+    printf 'PGIDS=; run_capped 3 "$1" sh -c %q "$2"\n' "$STAY"; } > "$TMP/pdstay.sh"
+  rm -f "$TMP/pdcap.out" "$TMP/pdstay.pids"; FAULT=full bash "$TMP/pdstay.sh" "$TMP/pdcap.out" "$TMP/pdstay.pids" 2> /dev/null
+  local s=$? n=0 p; sleep 1
+  while read -r p; do ! kill -0 "$p" 2> /dev/null || { n=$((n + 1)); kill -KILL "$p" 2> /dev/null; }; done < "$TMP/pdstay.pids"
+  echo "$s $(cat "$TMP/pdcap.out")|$n"
+}
+check "capture: a failed write ends the command at once, 125, no capture and no process left" "$([ "$(pdstay "$PP")" = '125 |0' ]; echo $?)"
+pdstaym() { # name, perl substitution
+  perl -0pe "$2" "$PP" > "$TMP/pp-cap.sh"
+  sed -n "/^CAP_PL='\$/,/^'\$/p" "$TMP/pp-cap.sh" | sed '1d;$d' > "$TMP/pdcap.pl"
+  check "capture: the mutation $1 parses and is caught" \
+    "$( ! cmp -s "$PP" "$TMP/pp-cap.sh" && perl -c "$TMP/pdcap.pl" > /dev/null 2>&1 && [ "$(pdstay "$TMP/pp-cap.sh")" != '125 |0' ]; echo $?)"
+}
+pdstaym "that reads on after a failed write" 's/\{ \$fail->\(\) \} \} \}\n/{ return } } }\n/'
+pdstaym "that kills the reader with its command" 's/if \(\$was != \$g && setpgrp\(0, \$was\)\)/if (1)/'
+pdstaym "that leaves what the command started" 's/if \(\$was != \$g && setpgrp\(0, \$was\)\)/if (0)/'
 pdcls() { # script -> the class of a capture that failed, with a plan line in its output
   { sed -n '/^class_of() {/,/^}$/p' "$1"; echo 'printf "Plan: 1 to add, 0 to change, 0 to destroy.\n" > "$1"; class_of 125 "$1" plan'; } > "$TMP/pdcls.sh"
   bash "$TMP/pdcls.sh" "$TMP/pdcls.out" 2> /dev/null
