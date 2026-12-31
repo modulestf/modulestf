@@ -196,9 +196,9 @@ else
   d="$(mktemp -d "$tmp_root/pr-review.XXXXXX")" || die "no temporary directory"
   # The output goes to a file: the runner's anchor process, in a group of its own the limit does
   # not end, may keep it open, and a pipe it held would keep the doctor waiting. The file is
-  # opened inside the limit, so the shell's own note of a killed job stays out of it. 240
+  # opened inside the limit, so the shell's own note of a killed job stays out of it. 360
   # seconds hold the probe's sandboxed steps of 60 seconds each.
-  limit 240 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null; rc=$?
+  limit 360 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null; rc=$?
   proven="$(grep '^sandbox proven' "$d/probe.out" 2> /dev/null | head -n 1 | cut -c1-200)"
   why="$(grep '^sandbox unproven:' "$d/probe.out" 2> /dev/null | head -n 1)"
   [ -n "$why" ] || why="$(grep -v '^canary' "$d/probe.out" 2> /dev/null | grep . | tail -n 1)"
