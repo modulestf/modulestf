@@ -415,10 +415,54 @@ def earlier_of($in): $in.host as $h | ($in.run.earlier // null) as $e
     else {record: "mismatch", items: []} end;
 def earlier_cleared($e): $e != null and $e.record == "ok" and $e.items != [] and all($e.items[]; .judgment == "resolved");
 
+# --- Owner decisions (verdict.md, Owner Decisions): the run file's owner_decisions, what the owner
+# decided in the fix this head carries, taken by review-run.sh prepare from a file named to it.
+# The rules a decision may match, each with the line its finding takes: a closed list of the scope
+# rules a maintainer's decision or the base's docs/SCOPE.md settles. The rule registry marks no
+# security rule, so the list says what may match; every rule outside it never matches, claim.*,
+# compat.*, review.* and every security rule included, and a CRITICAL finding of any rule never does.
+# tests/render-comment-test.sh holds the list to the registry: each a scope.* row that is never CRITICAL.
+def decidable: {"scope.boundary": "decided-record", "scope.new-submodule": "decided-record",
+  "scope.composition": "decided-merge", "scope.new-module": "decided-merge"};
+# The block address of a finding, as the fix skill takes it (stage-contract.md): the first code span
+# of its summary, then of its fix, that is a block address; "" when none is.
+def block_addr:
+  [(.summary // ""), (.suggested_fix // "") | [scan("`([^`]+)`")[0]] | .[]
+   | select(test("^(resource|data) \"[^\"]+\" \"[^\"]+\"$|^(variable|output|module) \"[^\"]+\"$|^(locals|terraform)$"))]
+  | .[0] // "";
+# choice is the owner's own wording, null unless the run opted in to showing it.
+def valid_owner_decisions:
+  type == "array" and length > 0 and length <= 20 and all(.[]; type == "object"
+    and keys == ["address", "choice", "file", "rule_id"]
+    and (.rule_id | type == "string" and test("^" + rule_pat + "$"))
+    and (.file | plain_path and length <= 300)
+    and (.address | type == "string" and length <= 300 and (test("[\\x00-\\x1f\\x7f`]") | not))
+    and (.choice == null or (.choice | type == "string" and length <= 200 and test("^[\\x20-\\x7e]+$") and (test("`") | not))));
+# The findings a decision matches, [{id, choice}]. A finding that names a block matches the one
+# decision of its rule, file and block address when no other finding shares the three. Else, when
+# the finding or the decision names no block, it matches only as the one finding of its rule and
+# file against the one decision of that rule and file: two empty addresses are no exact match, so a
+# second decision or a second finding of the rule and file leaves nothing matched. Two addresses
+# that differ, two candidates on either side, a rule outside the list or a CRITICAL finding: no
+# match, and the finding renders as without the file.
+def decided($findings; $ds):
+  ($findings | map(. + {addr: block_addr})) as $all
+  | [ $all[] | . as $f
+      | select(.severity != "CRITICAL" and (decidable | has($f.rule_id)))
+      | [$ds[] | select(.rule_id == $f.rule_id and .file == $f.file)] as $d2
+      | [$all[] | select(.rule_id == $f.rule_id and .file == $f.file)] as $f2
+      | [$d2[] | select(.address == $f.addr)] as $d3
+      | [$f2[] | select(.addr == $f.addr)] as $f3
+      | (if $f.addr != "" and ($d3 | length) == 1 and ($f3 | length) == 1 then $d3[0]
+         elif ($d2 | length) == 1 and ($f2 | length) == 1 and ($d2[0].address == "" or $f.addr == "") then $d2[0]
+         else null end) as $d
+      | select($d != null) | {id: $f.id, choice: $d.choice} ];
+
 def valid_run:
   type == "object"
-  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "plan_mode", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
+  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
   and ((has("earlier") | not) or (.earlier | valid_earlier))
+  and ((has("owner_decisions") | not) or (.owner_decisions | valid_owner_decisions))
   # The reviewer's profile line, as the run checked it against its handover.
   and ((has("profile") | not) or (.profile | type == "object" and keys == ["label", "tree"]
         and (.label | type == "string" and test("^(shipped:[a-z0-9-]{1,64}|custom)$"))
@@ -621,6 +665,14 @@ def proposed_event($state; $own; $replace):
 def conflict_only: .signals.mergeability == "fail" and ladder.rule == 3
   and ((.signals.mergeability = "pass" | ladder).verdict != "block");
 
+# Decided findings alone block (verdict.md, Owner Decisions): the ladder blocks, and the same ladder
+# read without the findings the owner decided lands at rule 7 or 8 with a Checks signal that is not
+# jobless. The verdict stays block; the event is COMMENT. Any other blocker, any unknown, a witnessed
+# one at rule 4 included, an open thread or a workflow that started no job leaves the event as it
+# was. Input: the ledger the ladder reads, with decided_ids.
+def decided_only: .decided_ids as $ids | $ids != [] and ladder.verdict == "block" and .signals.checks != "jobless"
+  and ((.findings |= map(select(.id | IN($ids[]) | not)) | ladder.rule) | IN(7, 8));
+
 def count_word: if . == 1 then "A"
   else (["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"][. - 2] // tostring) end;
 def and_join: if length <= 1 then .[0] else (.[:-1] | join(", ")) + " and " + .[-1] end;
@@ -640,6 +692,14 @@ def texts: {
   "rationale-3-conflict-unknown": "Some checks could not run, so a maintainer must also check them.",
   "rationale-4-yes": "Some examples were not planned, and a planned example witnessed each, as listed below. Such gaps alone mean approve with nits, with their risk named (ladder rule 4).",
   "verdict-conflict": "Rebase needed before merge.",
+  "verdict-decided": "Blocked only by findings the owner has decided. No change is requested.",
+  "rationale-decided": "The owner decided every finding that blocks, as listed below, so this review is a comment and requests no changes.",
+  "todo-lead-decided": "No change is requested. The items below are optional.",
+  "decided-intro": "The owner decided the findings below after an earlier review. Each rule still applies, and this review does not ask for them again.",
+  "decided-finding": "- `{rule_id}` - {location} - {severity} - {summary}",
+  "decided-record": "  - Decided by the owner: {choice}. The rule still applies; record the exception in `docs/SCOPE.md` on the base branch, or change the code.",
+  "decided-merge": "  - Decided by the owner: {choice}. The rule still applies and no record clears it; merging the change accepts the exception.",
+  "decided-choice-default": "kept as is",
   "rationale-4-triage": "A triage run leaves its deferred checks unknown. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).",
   "rationale-4-checks": "The check results could not be read, so a failing check may exist. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).",
   "rationale-4-checks-jobless": "A workflow ended without starting a job, so the repository's CI did not run. An unknown other than an example a planned example witnessed is a point a maintainer must check (ladder rule 4).",
@@ -876,9 +936,11 @@ def rationale($in):
       | if $n == 1 then tx("rationale-open-one"; {severity: $s, rule: $r})
         else tx("rationale-open-many"; {count: ($n | count_word), severity: $s, rule: $r}) end;
   $in.signals as $g
+  # The decided wording says the review is a comment, so it needs the event to be one.
+  | (if ($in | decided_only) and $in.event == "COMMENT" then " " + tx("rationale-decided") else "" end) as $dec
   | if $r == 0 then tx("rationale-0")
     elif $r == 1 then open("CRITICAL")
-    elif $r == 2 then (if any($f[]; .severity == "HIGH") then open("HIGH") else tx("rationale-2-refuted") end) elif $r == 6 then open("MEDIUM")
+    elif $r == 2 then (if any($f[]; .severity == "HIGH") then open("HIGH") + $dec else tx("rationale-2-refuted") end) elif $r == 6 then open("MEDIUM") + $dec
     elif $r == 3 then
       # The conflict wording says the review is a comment, so it needs the event to be one.
       if ($in | conflict_only) and $in.event == "COMMENT" then tx("rationale-3-conflict")
@@ -1009,7 +1071,8 @@ def loc_list($p): # the first eight locations, then the count of the rest
 def workflow_name: if .workflow == null then "(unnamed)" else "`\(.workflow)`" end;
 
 def todo_items($l; $rule; $p; $gaps):
-  ($l.findings | map(select(.rule_id != "review.tool-disputed"))) as $f
+  # A finding the owner decided is no item: nobody is asked for it again (verdict.md, Owner Decisions).
+  ($l.findings | map(select(.rule_id != "review.tool-disputed" and (.id | IN($l.decided_ids[]) | not)))) as $f
   | $l.signals as $g
   | def compat_item: (.rule | startswith("compat.")) and .rule != "compat.claim-contradicts-analysis" and (all(.items[]; .file == ".") | not);
   def grp($k): (.items | length) as $n
@@ -1032,7 +1095,8 @@ def todo_items($l; $rule; $p; $gaps):
      + [ $l.refuted_todo[] | {box: true, t: tx("todo-refuted"; trigger_at($p))} ]) as $abc
   | ($abc
      + [ $gs[] | select(.sev == "LOW") | {box: false, quiet: true, t: grp("todo-optional")} ]
-     + (if any($l.findings[]; .suggested_fix | stale_live) then [{box: any($abc[]; .box), t: tx("todo-generated")}] else [] end)
+     # The Fix of a decided finding is not shown and nobody is asked for it, so it brings no generated-content item.
+     + (if any($l.findings[] | select(.id | IN($l.decided_ids[]) | not); .suggested_fix | stale_live) then [{box: any($abc[]; .box), t: tx("todo-generated")}] else [] end)
      + (if $rule != 4 then [] else
           [ (select($l.triage) | "todo-triage"),
             (select($g.checks == "unknown" and $l.jobless == []) | "todo-checks-unknown"),
@@ -1045,8 +1109,9 @@ def todo_items($l; $rule; $p; $gaps):
         end));
 
 # $closed: the pull request is closed and not merged, so the block lead says what applies on a reopen.
-def todo_md($rule; $items; $closed):
-  tx(if $rule == 0 then "todo-lead-0" elif $rule == 4 then "todo-lead-4"
+# $decided: decided findings alone block and the review is a comment, so nothing is asked for.
+def todo_md($rule; $items; $closed; $decided):
+  tx(if $decided then "todo-lead-decided" elif $rule == 0 then "todo-lead-0" elif $rule == 4 then "todo-lead-4"
        elif $rule == 7 and any($items[]; .jobless) then "todo-lead-7-jobless" elif $rule == 7 then "todo-lead-7"
        elif $closed then "todo-lead-closed" else "todo-lead-block" end)
     + (if $items == [] then "" else "\n\n" + ($items | map((if .box then "- [ ] " else "- " end) + .t) | join("\n")) end);
@@ -1390,7 +1455,7 @@ def causes($l; $h; $run; $b):
 
 def compact_ok($l; $v; $c; $run; $b):
   ($l.findings | map(select(routed | not))) as $counted
-  | ($v.rule | IN(4, 7, 8)) and $l.signals.checks != "jobless" and ($l.own_block | not)
+  | ($v.rule | IN(4, 7, 8)) and $l.signals.checks != "jobless" and ($l.own_block | not) and $l.decided_ids == []
   and $l.added == 0
   and (any($l.findings[]; .severity | IN("CRITICAL", "HIGH", "MEDIUM")) | not)
   and ($counted | length) <= 3
@@ -1587,6 +1652,10 @@ def render($in):
   | ($in.findings | map(select(ladder_read($in.registry)))) as $known
   | ($in.findings | map(select(ladder_read($in.registry) | not))) as $unreg
   | ($in.findings | map(select(registered($in.registry) | not))) as $unreg_all
+  # The findings the owner decided: out of What to do and the Findings list, into their own section.
+  # The ladder still reads every one of them, so a decision never changes the verdict.
+  | decided($in.findings; $in.run.owner_decisions // []) as $dec
+  | ($dec | map(.id)) as $dids
   | (behaviour_of($in.run) | with_reported($known) | mark_tests($in.run.tests) | mark_ci($in.checks)
      | mark_floors($known; $in.run; $in.host) | mark_undemonstrated($known; $in.run)) as $b
   | def ledger($in): {findings: $known, unregistered: $unreg, unregistered_all: $unreg_all, signals: (signals_of($h) + {checks: checks_signal($in.checks)}),
@@ -1598,7 +1667,8 @@ def render($in):
      skipped: ($in.run | skipped_gap),
      gaps: (($in.run | skipped_gap) + ($in.run | plan_not_run_gap) + ($h.could_not_run | cnr_count) + ($unreg | length) + ($in.run.verify_gaps | length) + ($b | behaviour_gaps)),
      unplanned: (if $in.run.coverage.inert then 0 else $in.run.coverage.unplanned | length end),
-     undemonstrated: ($b | demo_count), identical: ($b | same_count), added: ($b | added_count), own_block: own_block($h)};
+     undemonstrated: ($b | demo_count), identical: ($b | same_count), added: ($b | added_count), own_block: own_block($h),
+     decided_ids: $dids};
   # Triggers that are all inert make the change inert for plan coverage (triggers_inert), unless
   # another rule 4 unknown is present: then the coverage stays required.
   ledger($in) as $l0
@@ -1619,6 +1689,9 @@ def render($in):
        or ($v.verdict == "approve with nits" and (($l | .findings = [] | ladder).rule == 8)))) as $replace
   | ($l | conflict_only) as $conflict
   | (if $conflict then "COMMENT" else $v.verdict | proposed_event($h.state; own_block($h); $replace) end) as $proposed
+  # Decided findings alone block (verdict.md, Owner Decisions): the verdict stays, the event is COMMENT.
+  | ($l | decided_only) as $donly
+  | (if $donly then "COMMENT" else $proposed end) as $proposed
   # The body follows the event the user confirmed when they confirmed another: section 6 and the
   # Earlier review section say whether it replaces our earlier review (comment-format.md, section 6).
   | ($in.confirmed // $proposed) as $event
@@ -1631,7 +1704,10 @@ def render($in):
        + $l.unplanned_open + ($b | behaviour_gaps) + ($unreg | length) + $l.skipped + (if $l.unplanned_open == 0 then $in.run | plan_not_run_gap else 0 end)) end) as $items
   # At rule 4 a list of quiet items alone, which section 5 already holds, gives way to the action line.
   | ($v.rule == 4 and all($items[]; .quiet)) as $quiet
-  | ([$in.assessment, "**" + (if $conflict then tx("verdict-conflict") else $v.verdict | verdict_line end) + "**"]
+  # Decided findings alone block and the review is a comment: the body asks for no change.
+  | ($donly and $event == "COMMENT") as $dc
+  | ($in.findings | map(select(.id | IN($dids[]) | not))) as $listed
+  | ([$in.assessment, "**" + (if $conflict then tx("verdict-conflict") elif $dc then tx("verdict-decided") else $v.verdict | verdict_line end) + "**"]
      + (if is_closed($h) then [tx("clamp-closed")] else [] end)
      + reopen_line($h)
      + (if $in.run.triage then ["Triage only: the full review of this change has not run yet."] else [] end)
@@ -1640,8 +1716,14 @@ def render($in):
      + evidence_lines($b)
      + tests_lines($in.run.tests; $b)
      # Rule 7 reached by covered skips alone has no optional item to list.
-     + (if $v.rule == 8 or $quiet or (($cov != [] or $l.undemonstrated > 0 or $l.identical > 0 or $l.added > 0 or $l.nonhcl_cap) and $items == []) then [] else ["### What to do\n\n" + todo_md($v.rule; $items; $h.state.state == "closed" and ($h.state.merged | not))] end)
-     + (if $in.findings == [] then [] else ["### Findings\n\n" + ($in.findings | findings_md($v.rule; 10; $p))] end)
+     + (if $v.rule == 8 or $quiet or (($cov != [] or $l.undemonstrated > 0 or $l.identical > 0 or $l.added > 0 or $l.nonhcl_cap) and $items == []) or ($dids != [] and $items == []) then [] else ["### What to do\n\n" + todo_md($v.rule; $items; $h.state.state == "closed" and ($h.state.merged | not); $dc)] end)
+     + (if $listed == [] then [] else ["### Findings\n\n" + ($listed | findings_md($v.rule; 10; $p))] end)
+     # A decided finding keeps its rule, place, severity and summary; the owner's decision stands where its Fix would.
+     + section("Decided by the owner"; if $dec == [] then [] else [tx("decided-intro"),
+         ([$in.findings[] | . as $f | ($dec[] | select(.id == $f.id)) as $d
+           | tx("decided-finding"; {rule_id, location: loc($p), severity, summary}) + "\n"
+             + tx(decidable[$f.rule_id]; {choice: (if $d.choice == null then tx("decided-choice-default") else "`" + $d.choice + "`" end)})]
+          | join("\n"))] end; "\n\n")
      # Covered skips leave no gap, so section 5 then holds only their witness lines, which no
      # check that could not run describes.
      + section(if $cov != [] or ($nh != [] and $l.unplanned_open == 0) then "Examples not planned" else "Checks that could not run" end; gap_lines($h; $in.run; $b; $p; $cov)
@@ -1670,8 +1752,9 @@ def render($in):
   | (if $tier == "COMPACT" then compact_body($in; $l; $v; $c; $b; $p; $cov)
      else {body: $standard, findings: ($in.findings | body_order($p))} end) as $out
   | {rule: $v.rule, verdict: $v.verdict, event: $proposed, tier: $tier,
-     fallback: $over,
+     fallback: $over, decided: (if $in.run | has("owner_decisions") then $dec | length else null end),
      body: $out.body, findings: $out.findings,
      parts: ([{src: "the assessment", text: $in.assessment}]
              + [$in.findings[] | {src: "finding \(.id)", text: "\(.file) \(.summary) \(.suggested_fix)"}]
+             + [$dec[] | select(.choice != null) | {src: "the owner's decision on finding \(.id)", text: .choice}]
              + [{src: "the host records", text: $out.body}])};

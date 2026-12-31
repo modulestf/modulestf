@@ -67,6 +67,14 @@
 #   not-resolved or not-judged and at {"file", "line"} only when resolved; any other shape is
 #   refused. Bound to host.json's own_review id and commit, it decides APPROVE or COMMENT over that
 #   block and renders the Earlier review section (verdict.md, Our Earlier Block).
+#   One optional key more, "owner_decisions": [{"rule_id", "file", "address", "choice"}], at most
+#   20, what the owner decided in the fix this head carries, which review-run.sh prepare took from
+#   the file named to it: file relative to the module root, address a block address or "", choice
+#   null, or the owner's wording, printable ASCII of at most 200 characters with no backtick, only
+#   when the run opted in to showing it. A finding a decision matches leaves What to do and the
+#   Findings list for the Decided by the owner section; when such findings alone block, the
+#   verdict stays block and the proposed event is COMMENT (verdict.md, Owner Decisions). It never
+#   changes a verdict. Any other shape is refused.
 #   One optional key more, "floors": {"head_sha", "base_sha", "dirs": [{"dir", "provider",
 #   "old_floor", "floor", "read"} and an optional "old_floor_none"]}, the provider floors the schema pass read, written by
 #   review-run.sh; with Check A run and its SHAs equal to --head and host.json's merge_base, a
@@ -117,7 +125,8 @@
 #
 # Writes comment.md, findings.json and result.json, in that order, result.json last by a rename,
 # and prints "rendered <verdict> (ladder rule <n>), proposed event <EVENT>, tier <TIER>", after the
-# COMPACT fallback line when there is one. Exit 2 is a usage
+# COMPACT fallback line when there is one and, with owner_decisions in the run file,
+# "owner decisions: <n> matched a finding". Exit 2 is a usage
 # error or a refused input, and nothing is written. Exit 1 is a leak scan match or a bare
 # at-mention left after the wrap, and nothing is written, or a failed write, which leaves what
 # was written and no result.json.
@@ -268,4 +277,5 @@ jq --slurpfile h "$host" '{target: "\($h[0].repo)#\($h[0].number)", number: $h[0
   && mv -- "$OUT/result.json.tmp" "$OUT/result.json" || stop "writing result.json failed"
 
 jq -r '.fallback // empty | "rendered STANDARD, \(.)"' "$TMP/render.json"
+jq -r '.decided // empty | "owner decisions: \(.) matched a finding"' "$TMP/render.json"
 jq -r '"rendered \(.verdict) (ladder rule \(.rule)), proposed event \(.event), tier \(.tier)"' "$TMP/render.json"
