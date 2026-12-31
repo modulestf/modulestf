@@ -630,10 +630,24 @@ evaluate() {
                and any($el[]; .p.addresses as $pa | calls(.p.module_calls; $d)[] as $x
                      | if $k == "argument" then any($pa[]; . == $x + $a) else any($pa[]; startswith($x)) end)
             then [$el[].e.dir | repo_dir] | unique | .[:20] else [] end end;
+    # What a version floor trigger constrains (behaviour-pass.md, The Run Object): "terraform", the
+    # provider as "<namespace>/<name>", or "provider" for one whose source is not read from the entry.
+    # Nothing for any other shape. The entry is text of the head: comments to the end of a line are
+    # cut, a block comment, a heredoc or an escape is not read, and so is a second mention of source.
+    def constraint($t): if $t.category != "provider-version-floor-change" or $t.address != "terraform" or ($t.attribute | type != "string") then {}
+      elif $t.attribute == "required_version" then {constraint: "terraform"}
+      elif ($t.attribute | test("^required_providers\\.[^.]+$") | not) then {}
+      else (($t.head_expr // "") | gsub("(#|//)[^\n]*"; "")) as $x
+        | (if ($x == "") or ($x | test("/\\*|<<|\\\\")) then null
+           else [$x | scan("\\bsource\\b")] as $n
+             | if $n == [] then "hashicorp/" + ($t.attribute | ltrimstr("required_providers."))
+               elif ($n | length) > 1 then null
+               else [$x | scan("[{,\\n]\\s*\"?source\"?\\s*[=:]\\s*\"([^\"\\n]*)\"") | .[0] | ltrimstr("registry.terraform.io/")][0] end end) as $s
+        | {constraint: (if $s != null and ($s | test("^[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,63}\\z")) then $s else "provider" end)} end;
     {run: {status: "ran", reason: null,
        triggers: [$b.triggers[] as $t | first($e.triggers[] | select(.id == $t.id)) as $et
                   | {id: $t.id, file: $t.file, line: $t.line, category: $t.category, state: $et.state}
-                    + ($t | with_entries(select(.key == "also_categories")))
+                    + ($t | with_entries(select(.key == "also_categories"))) + constraint($t)
                     + ($et | with_entries(select(.key | IN("complete", "outstanding", "evidence_digest", "limit"))))
                     + (if unex($t; $et) then {unexercised: true} else {} end)
                     + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then {identical: $i} else {} end)],

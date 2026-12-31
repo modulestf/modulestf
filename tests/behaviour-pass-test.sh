@@ -2247,5 +2247,43 @@ wmutate "base tree: the base report not checked" 's/ok\) if jq -e --slurpfile d 
 wmutate "stats: passed without the feature" 's/\[ -z "\$stats" \] \|\| ! facts_has flag:behaviour:stats-file \|\| st=/[ -z "\$stats" ] || st=/' t_stats_nofeat
 wmutate "stats: eval passed without the feature" 's/! facts_has flag:claims-eval:stats-file \|\| set --/set --/' t_eval_nofeat
 
+# --- The constraint of a version floor trigger (behaviour-pass.md, The Run Object): what Check A's
+# reading of a provider floor may clear, never one on required_version.
+con() { # attribute, head expression or null, want -> 0 when the run trigger has that constraint ("none": has none)
+  setup; jq --arg a "$1" --argjson h "$2" '.triggers = [.triggers[0] | del(.also_categories, .cases)
+      | . + {file: "main.tf", category: "provider-version-floor-change", address: "terraform", attribute: $a, head_expr: $h, levels: ["compat"]}] | .entries[0].trigger_ids = ["T-001"]' \
+    "$TMP/behaviour-556.json" > "$TMP/behaviour.out"
+  jq '.triggers |= .[:1] | .claims = [] | .discarded_claims = []' "$TMP/eval-556.json" > "$TMP/eval.out"
+  classify; evalp; [ "$(jq -r '.triggers[0].constraint // "none"' "$O/run-behaviour.json")" = "$3" ]
+}
+cone() { con required_providers.aws "$(printf "$1" | jq -Rs .)" "$2"; } # printf text of the entry, constraint
+t_con_core() { con required_version '"\">= 1.9\""' terraform && con required_version null terraform; }
+t_con_prov() {
+  cone '{\n  source  = "hashicorp/aws"\n  version = ">= 6"\n}' hashicorp/aws && cone '{ version = ">= 6", source = "example/aws" }' example/aws &&
+    cone '{ "source" : "registry.terraform.io/hashicorp/aws" }' hashicorp/aws && cone '{ version = ">= 6" }' hashicorp/aws && cone '">= 6"' hashicorp/aws
+}
+t_con_comment() { # a source in a comment is no source, and one beside it does not count twice
+  cone '{\n  # x, source = "hashicorp/random"\n  source = "hashicorp/aws"\n}' hashicorp/aws
+}
+t_con_twice() { cone '{ source = "hashicorp/aws", version = "source" }' provider; }
+t_con_block() { cone '{\n/*\n  source = "hashicorp/aws"\n*/\n}' provider; }
+t_con_escape() { con required_providers.aws "$(jq -n '"{ \"sourc\\u0065\" = \"example/x\" }"')" provider; }
+t_con_host() { cone '{ source = "example.com/hashicorp/aws" }' provider && cone '{ source = "HashiCorp/aws" }' provider && cone '{ source = local.x }' provider; }
+t_con_other() { con experiments '"[]"' none; }
+t_con_core; check "constraint: required_version is terraform, removed too" $?
+t_con_prov; check "constraint: a provider entry is its source, or hashicorp/<local name> with none" $?
+t_con_comment; check "constraint: a source in a line comment is not read" $?
+t_con_twice; check "constraint: a second mention of source is a provider not named" $?
+t_con_block; check "constraint: an entry with a block comment is a provider not named" $?
+t_con_escape; check "constraint: an entry with an escape is a provider not named" $?
+t_con_host; check "constraint: a source outside the grammar is a provider not named" $?
+t_con_other; check "constraint: any other attribute has none" $?
+wmutate "constraint: required_version read as a provider" 's/then \{constraint: "terraform"\}/then {constraint: "provider"}/' t_con_core
+wmutate "constraint: line comments kept" 's/ \| gsub\("\(#\|\/\/\)\[\^\\n\]\*"; ""\)//' t_con_comment
+wmutate "constraint: a second mention of source taken" 's/elif \(\$n \| length\) > 1 then null/elif false then null/' t_con_twice
+wmutate "constraint: a block comment or an escape read" 's/ or \(\$x \| test\("\/\\\\\*\|<<\|\\\\\\\\"\)\)//' t_con_block
+wmutate "constraint: an escape read" 's/\|<<\|\\\\\\\\"/|<<"/' t_con_escape
+wmutate "constraint: a source outside the grammar named" 's/if \$s != null and \(\$s \| test\([^\n]*?\)\) then \$s/if \$s != null then \$s/' t_con_host
+
 echo
 if [ "$fails" -eq 0 ]; then echo "behaviour pass: all checks hold"; else echo "behaviour pass: $fails failed"; exit 1; fi

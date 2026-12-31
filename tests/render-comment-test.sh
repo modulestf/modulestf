@@ -3032,7 +3032,7 @@ mutate "the jobless lead dropped" 's/elif \$rule == 7 and any\(\$items\[\]; \.jo
 # trigger leaves rule 4 when a compat.provider-floor-raised finding names its file, or when Check A
 # ran and the run file's floors, bound to the head and the merge base, read both floors in its
 # directory; otherwise it stays an unknown.
-FT='{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}'
+FT='{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws"}'
 RFL() { runf "fl-$1" '.behaviour.triggers = ['"$FT"'] | '"${2:-.}"; }
 FLR='{head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: ".", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true}]}'
 FLF="$(f compat.provider-floor-raised LOW versions.tf 7 "The AWS provider floor moves from 6.42 to 6.44." "no code change: state the new floor in the description." | list flf)"
@@ -3086,6 +3086,57 @@ mutate "floors of another head accepted" 's/\$fl\.head_sha == \$h\.head_sha\n   
 mutate "another category cleared" 's/\n             and \(\(\(\.also_categories \/\/ \[\]\) - \["provider-version-floor-change"\]\) == \[\]\)//' t_fl_also
 mutate "Check A not run ignored" 's/check_a_ran\(\$findings; \$run\) and \$fl != null/\$fl != null/' t_fl_cnr
 mutate "judged triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or demo_ok or same_ok) | not)), .claims/' t_fl_read
+
+# Check A's reading of a provider floor speaks of that provider alone: it clears no trigger on
+# required_version, on another provider or with no constraint, and a finding, which names a file and
+# no provider, clears only the one provider trigger of its file.
+FTT='{id: "T-002", file: "versions.tf", line: 2, category: "provider-version-floor-change", state: "unverifiable", constraint: "terraform"}'
+FTR='{id: "T-002", file: "versions.tf", line: 11, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/random"}'
+fl_gap() { [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] && grep -qxF -- "- Behaviour change at \`versions.tf:$1\` (provider-version-floor-change): not verified." "$O/comment.md"; }
+fl_no_gap() { ! grep -qF -- "- Behaviour change at \`versions.tf:$1\`" "$O/comment.md"; }
+t_fl_core() { # beside a provider floor that was read, only the provider's trigger is judged
+  render "$NONE" "" "" "$(RFL core ".behaviour.triggers += [$FTT] | .floors = $FLR")"; fl_gap 2 && fl_no_gap 7 && grep -qxF "$JUDGED" "$O/comment.md"
+}
+t_fl_core_places() { # a submodule and an example alike, with the trigger's own directory read
+  local d
+  for d in modules/a examples/one; do
+    render "$NONE" "" "" "$(RFL "cp$oc" ".behaviour.triggers = [$FTT | .file = \"$d/versions.tf\"] | .floors = $FLR | .floors.dirs[0].dir = \"$d\"")"
+    [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF "$d/versions.tf:2\` (provider-version-floor-change): not verified." "$O/comment.md" || return 1
+  done
+}
+t_fl_core_finding() { render "$FLF" "" "" "$(RFL coref ".behaviour.triggers += [$FTT]")"; fl_gap 2 && fl_no_gap 7; }
+t_fl_noconstraint() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0] |= del(.constraint)"; }
+t_fl_noconstraint_finding() { render "$FLF" "" "" "$(RFL ncf ".behaviour.triggers[0] |= del(.constraint)")"; fl_gap 7; }
+t_fl_otherprov() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].constraint = \"hashicorp/random\""; }
+t_fl_unnamed() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].constraint = \"provider\""; }
+t_fl_unnamed_finding() { render "$FLF" "" "" "$(RFL unf ".behaviour.triggers[0].constraint = \"provider\"")"; [ "$(rule)" = 7 ] && grep -qxF "$JUDGED" "$O/comment.md"; }
+t_fl_two_finding() { render "$FLF" "" "" "$(RFL two ".behaviour.triggers += [$FTR]")"; fl_gap 7 && fl_gap 11; }
+t_fl_two_floors() { # with both providers read, both are judged
+  render "$NONE" "" "" "$(RFL two2 ".behaviour.triggers += [$FTR] | .floors = $FLR | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: true}]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && grep -qxF "${JUDGED/%1./2.}" "$O/comment.md"
+}
+t_fl_core; check "floor: a provider floor that was read clears no required_version trigger beside it" $?
+t_fl_core_places; check "floor: nor one in a submodule or an example" $?
+t_fl_core_finding; check "floor: a provider floor finding clears the provider's trigger and not the required_version one of its file" $?
+t_fl_noconstraint; check "floor: a trigger with no constraint is not cleared by floors" $?
+t_fl_noconstraint_finding; check "floor: a trigger with no constraint is not cleared by a finding" $?
+t_fl_otherprov; check "floor: the floors of another provider do not clear a trigger" $?
+t_fl_unnamed; check "floor: a provider the step could not name is not cleared by floors" $?
+t_fl_unnamed_finding; check "floor: a finding clears the one provider trigger of its file, named or not" $?
+t_fl_two_finding; check "floor: a finding clears neither of two provider triggers of its file" $?
+t_fl_two_floors; check "floor: two providers, each read, are both judged" $?
+t_fl_bad_cat() { render "$NONE" "" "" "$(RFL bc1 '.behaviour.triggers[0].category = "literal-argument-change"')"; [ "$ST" = 2 ]; }
+t_fl_bad_val() { render "$NONE" "" "" "$(RFL bc2 '.behaviour.triggers[0].constraint = "aws"')"; [ "$ST" = 2 ]; }
+t_fl_bad_cat; check "refused: a constraint on a trigger of another category" $?
+t_fl_bad_val; check "refused: a constraint outside its grammar" $?
+mutate "a required_version trigger judged by a provider's floor" 's/\n             and \(\.constraint \| type == "string" and \. != "terraform"\)//; s/ and any\(\$e\[\]; \.provider == \$t\.constraint\)//' t_fl_core
+mutate "a required_version trigger judged by a provider floor finding" 's/(and \(\.constraint \| type == "string") and \. != "terraform"\)/$1)/' t_fl_core_finding
+mutate "a trigger with no constraint judged" 's/and \(\.constraint \| type == "string" and \. != "terraform"\)/and .constraint != "terraform"/' t_fl_noconstraint_finding
+mutate "the floors of another provider accepted" 's/ and any\(\$e\[\]; \.provider == \$t\.constraint\)//' t_fl_otherprov
+mutate "a finding clearing two provider triggers" 's/\n                   and \(\[\$pf\[\] \| select\(\. == \$t\.file\)\] \| length\) == 1\)/)/' t_fl_two_finding
+mutate "a required_version trigger counted beside the provider's" 's/ and \.constraint != "terraform"\) \| \.file\] as \$pf/) | .file] as \$pf/' t_fl_core_finding
+mutate "a constraint of another category accepted" 's/\(\.category == "provider-version-floor-change" and \(\.constraint \| type == "string"/((.constraint | type == "string"/' t_fl_bad_cat
+mutate "a constraint outside its grammar accepted" 's/\n              and \(IN\("terraform", "provider"\) or test\([^\n]*/)))/' t_fl_bad_val
 
 # --- Undemonstrated features (verdict.md, Undemonstrated features): a trigger behaviour-pass.sh
 # marked unexercised is undemonstrated coverage, as a covered skip is: approve with nits at best,
@@ -3365,7 +3416,7 @@ t_cov_exc_reason() { unch x "$(F556C)" "$(R556X xr '.coverage.covered_skips[0].g
 t_cov_exc_reason; check "covered: an exception entry under another exception is ignored" $?
 t_cov_exc_part() { unch x "$(F556C)" "$(R556X xp '.coverage.unplanned += [{dir: "examples/b", reason: "exception: example assumes a role in another account"}]')"; }
 t_cov_exc_part; check "covered: one exception not covered leaves every exception an unknown" $?
-t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
+t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
 t_cov_exc_floor; check "covered: a floor trigger judged by Check A does not stop the covered skip" $?
 refused "a covered gate outside the list" "$(F556C)" "$H556N" "" "$(R556X xbad '.coverage.covered_skips[0].gate = "G4"')" "$TMP/assess-556.txt"
 mutate "exceptions never covered" 's/"role": "exception: example assumes a role in another account", //' t_cov_exc

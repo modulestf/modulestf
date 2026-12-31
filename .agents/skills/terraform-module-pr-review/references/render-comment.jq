@@ -124,7 +124,7 @@ def valid_behaviour:
         and ([.[] | select(type == "object" and (((.category | IN("provider-version-floor-change", "moved-or-renamed-address"))
                and (has("also_categories") | not)) | not))] | length) <= 40
         and all(.[]; type == "object"
-        and (keys - ["also_categories", "complete", "evidence_digest", "identical", "limit", "outstanding", "unexercised"]) == ["category", "file", "id", "line", "state"]
+        and (keys - ["also_categories", "complete", "constraint", "evidence_digest", "identical", "limit", "outstanding", "unexercised"]) == ["category", "file", "id", "line", "state"]
         # Contract 8: the review tool limit that alone keeps an unverifiable trigger unverified.
         and ((has("limit") | not) or ((.limit | IN(behaviour_limits[])) and .state == "unverifiable"))
         and (.id | type == "string" and test("^T-[0-9]{3}$"))
@@ -133,6 +133,9 @@ def valid_behaviour:
         # The categories of triggers merged into this one (contract 2), each a category once.
         and ((has("also_categories") | not) or (.also_categories | type == "array" and length > 0
               and all(.[]; IN(behaviour_categories[])) and length == (unique | length)))
+        # What a version floor trigger constrains: Terraform, one provider, or a provider not named.
+        and ((has("constraint") | not) or (.category == "provider-version-floor-change" and (.constraint | type == "string"
+              and (IN("terraform", "provider") or test("^[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,63}\\z")))))
         # Outstanding differences and a digest belong to an unverifiable trigger only.
         and ((.state | IN("verified", "covered", "inert")) as $pass | ($pass and ((.outstanding // []) != [] or has("evidence_digest"))) | not)
         and (.state | IN("inert", "verified", "covered", "refuted", "unverifiable"))
@@ -215,10 +218,12 @@ def mark_tests($t):
 
 # --- Provider floor changes (verdict.md, Behaviour evidence). No level verifies a
 # provider-version-floor-change trigger; Check A judges it. The trigger leaves the gaps when a
-# compat.provider-floor-raised finding names its file, at any severity, or when Check A ran and
-# the run file's floors, bound to the head and host.json's merge base, say the schema pass read
-# both floors of every provider whose floor moved in the trigger's directory. A trigger that also
-# carries another category stays a gap.
+# compat.provider-floor-raised finding names its file, at any severity, and it is the one provider
+# trigger of that file, or when Check A ran and the run file's floors, bound to the head and
+# host.json's merge base, say the schema pass read both floors of every provider whose floor moved in
+# the trigger's directory, the trigger's own provider among them. Both speak of a provider, so neither
+# clears a trigger on required_version or one that does not say what it constrains. A trigger that
+# also carries another category stays a gap.
 def floor_ver: type == "string" and test("^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$");
 def valid_floors: type == "object" and keys == ["base_sha", "dirs", "head_sha"]
   and (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and (.base_sha | type == "string" and test("^[0-9a-f]{40}$"))
@@ -488,12 +493,16 @@ def mark_floors($findings; $run; $h):
     ($run.floors // null) as $fl | $h.prefix as $p
     | (check_a_ran($findings; $run) and $fl != null and $fl.head_sha == $h.head_sha
        and $h.merge_base != null and $fl.base_sha == $h.merge_base) as $bound
+    # The files of the triggers not known to be on required_version, one entry per trigger.
+    | [.triggers[] | select(.category == "provider-version-floor-change" and .constraint != "terraform") | .file] as $pf
     | .triggers |= map(. as $t
         | if .state == "unverifiable" and .category == "provider-version-floor-change"
+             and (.constraint | type == "string" and . != "terraform")
              and (((.also_categories // []) - ["provider-version-floor-change"]) == [])
-             and (any($findings[]; .rule_id == "compat.provider-floor-raised" and .file == $t.file)
+             and ((any($findings[]; .rule_id == "compat.provider-floor-raised" and .file == $t.file)
+                   and ([$pf[] | select(. == $t.file)] | length) == 1)
                   or ($bound and ([$fl.dirs[] | select(.dir == ($t.file | file_dir | repo_path($p)))] as $e
-                      | $e != [] and all($e[]; .read))))
+                      | $e != [] and all($e[]; .read) and any($e[]; .provider == $t.constraint))))
           then . + {floor: true} else . end)
   end;
 
