@@ -128,7 +128,7 @@ trap 'stop_all; exit 130' INT TERM
 # output cap: either kill takes the whole group and leaves <out>.cap, and run_capped then
 # returns 124. With CAP_QUIET_ERR set, standard error is dropped instead of kept.
 CAP_PL='
-setpgrp(0, 0); my ($out, $dir, $lim) = splice(@ARGV, 0, 3);
+my $was = getpgrp(); setpgrp(0, 0); my ($out, $dir, $lim) = splice(@ARGV, 0, 3);
 my $stop = sub { open(my $m, ">", "$out.cap"); close $m; kill "KILL", -getpgrp() };
 $SIG{ALRM} = $stop; alarm($lim > 0 ? $lim : 1);
 chdir $dir or exit 125;
@@ -138,12 +138,24 @@ if (!$pid) {
   if ($ENV{CAP_QUIET_ERR}) { open(STDERR, ">", "/dev/null") } else { open(STDERR, ">&", \*STDOUT) }
   open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127;
 }
+# A read, write or close that fails ends the command at once and leaves no capture: the file is
+# emptied and the status is 125. This reader leaves the group first, so the kill spares it. The
+# time limit goes before that: its signal would reach the group of the caller.
+my $fail = sub { alarm 0; $SIG{ALRM} = "IGNORE"; truncate($out, 0); my $g = getpgrp();
+  if ($was != $g && setpgrp(0, $was)) { kill "KILL", -$g } else { kill "KILL", $pid } exit 125 };
 my ($n, $buf) = (0, "");
-while (my $r = sysread($in, $buf, 65536)) {
-  if ($n + $r >= 1048576) { syswrite($o, $buf, 1048576 - $n); close $o; $stop->() }
-  syswrite($o, $buf); $n += $r;
+my $put = sub { my ($len) = @_; my $at = 0; while ($at < $len) { my $w = syswrite($o, $buf, $len - $at, $at);
+  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $fail->() } } };
+while (1) {
+  my $r = sysread($in, $buf, 65536);
+  if (!defined $r) { next if $!{EINTR}; $fail->() }
+  last unless $r;
+  if ($n + $r >= 1048576) { $put->(1048576 - $n); close($o) or $fail->(); $stop->() }
+  $put->($r); $n += $r;
 }
-close $in; exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+close($o) or $fail->();
+close $in;
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 run_capped() { # seconds, output file, directory, then the command
   rlim=$1; rout=$2; rdir=$3; shift 3
@@ -915,6 +927,8 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
     INIT=$?
   fi
   TFCFG=/dev/null
+  # 125: no capture (CAP_PL), which says nothing about the code
+  if [ "$INIT" -eq 125 ]; then SIDEJ="$(side "$INIT" "" not-run-environment "")"; return; fi
   if [ "$INIT" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side "$INIT" "" "$(limited)" "")"; return; fi
   if [ "$INIT" -ne 0 ]; then
     classify "$W/out.txt" "$2"
@@ -925,6 +939,7 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
   if [ "$(left)" -le 0 ]; then SIDEJ="$(side 0 "" not-run-budget "")"; return; fi
   tf 180 "$1/$3" validate -no-color
   VALID=$?
+  if [ "$VALID" -eq 125 ]; then SIDEJ="$(side 0 "$VALID" not-run-environment "")"; return; fi
   if [ "$VALID" -eq 124 ] && [ -e "$W/out.txt.cap" ]; then SIDEJ="$(side 0 "" "$(limited)" "")"; return; fi
   [ "$VALID" -eq 0 ] && { SIDEJ="$(side 0 0 code-result "")"; return; }
   classify "$W/out.txt" "$2"

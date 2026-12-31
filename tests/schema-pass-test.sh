@@ -808,4 +808,14 @@ mutant cache-untrimmed 's/^    cache_trim; return 0$/    return 0/' c_tcache k_t
 mutant cache-read-not-marked 's/ touch -c "\$e" 2> \/dev\/null;//' c_tcache k_trim
 mutant since-overflow-silent 's/^MAX_SINCE_DOWNLOADS=12$/MAX_SINCE_DOWNLOADS=1/; s/{ print p, \$1, "unresolved", \$3 }/{ next }/' c_since k_sover
 
+# The unpacked schema ends in head: a write head could not do is no schema.
+mkdir -p "$TMP/headfail"
+printf '#!/bin/sh\n[ "$1 $2" != "-c 134217729" ] || { /usr/bin/head "$@"; exit 1; }\nexec /usr/bin/head "$@"\n' > "$TMP/headfail/head"; chmod +x "$TMP/headfail/head"
+PATH="$TMP/headfail:$PATH" D="$(mk demo_thing "$PROV" "$TOK" "")" run head-fail
+esc "a schema head could not write" json-shape
+mkdir -p "$TMP/head-m" && cp "$REF/schema-facts.jq" "$REF/schema-handoff.jq" "$TMP/head-m/" && sed '/^  \[ "\${st\[1\]}" = 0 \] || /d' "$SP" > "$TMP/head-m/schema-pass.sh"
+PATH="$TMP/headfail:$PATH" SPX="$TMP/head-m/schema-pass.sh" D="$(mk demo_thing "$PROV" "$TOK" "")" run head-fail-m
+check "a schema head could not write: the mutation that ignores head parses and is caught" \
+  "$( ! cmp -s "$SP" "$TMP/head-m/schema-pass.sh" && /bin/bash -n "$TMP/head-m/schema-pass.sh" && [ "$RC" = 0 ]; echo $?)"
+
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
