@@ -128,6 +128,10 @@ fi
 # invariant, where, detail.
 index_check() {
   local d="$1" x spec sum rf="$1/references/rule-facts.md"
+  # A text a fix offers is judged before it is offered, in the fix contract itself.
+  awk '/^## / { on = ($0 == "## Suggested Fix Contract") } on' "$d/references/findings-schema.md" |
+    grep -F 'Before you offer a text in a fix, in any option of it, check what it says against the code as you would a change to that text: a description, an error message or a README sentence the code does not bear out is offered by no option.' > /dev/null ||
+    printf 'offered text\treferences/findings-schema.md\tno check of an offered text against the code\n'
   heads "$d" > "$TMP/ix-heads"
   IDS=1 heads "$d" > "$TMP/ix-named"
   (cd "$d" && find . -type f | sed 's|^\./||') > "$TMP/ix-files"
@@ -497,6 +501,7 @@ while IFS='~' read -r name inv target script; do
   esac
   cut -f1 "$TMP/mut-out" | grep -F -x -q "$inv" || fail "self-check" "$target" "$name is not reported as $inv"
 done <<'EOF'
+an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
 a row deleted~missing row~references/run/check-c.md~/^| `structure.grouping` /d
 a row duplicated~missing row~references/run/check-g.md~/^| `claim.refuted` /p
 an empty condition~condition~references/run/check-e.md~s/^\(| `profile.changelog-handwritten` |\)[^|]*|/\1 |/

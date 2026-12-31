@@ -625,7 +625,7 @@ check "handover: Workspace first, Depth line before the block, record inside it"
      awk '/^Depth: /{d=NR} /^UNTRUSTED-[0-9a-f]{12} BEGIN$/{b=NR} /^RECORD-[0-9a-f]{12}$/{r=NR} END{exit !(d < b && b < r)}' "$T"; echo $?)"
 check "handover: the merge base line names the bound merge base, the output line the review directory" \
   "$(grep -qx "Merge base: $(jq -r .binding.merge_base "$RUN/depth.json")" "$T" &&
-     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt and the facts comparison note to $RUN/review/facts-comparison.txt, and nothing else." "$T" &&
+     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt, the facts comparison note to $RUN/review/facts-comparison.txt and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to $RUN/review/notes.json, and nothing else." "$T" &&
      [ -d "$RUN/review" ]; echo $?)"
 check "handover: the base tree line names the merge base worktree after the merge base line" \
   "$(grep -qx "Base tree: $RUN/base" "$T" && awk '/^Merge base: /{m=NR} /^Base tree: /{t=NR} END{exit !(m && m + 1 == t)}' "$T"; echo $?)"
@@ -664,6 +664,50 @@ run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summ
 check "render: no profile line for a selected profile is refused" "$([ $? = 1 ] && [ ! -e "$TMP/render-pnone/comment.md" ]; echo $?)"
 printf 'summary: critical:0 high:0 medium:0 low:0\nprofile: shipped:in-repo-modules profile_tree_sha256:%s\n' "$STREE" > "$TMP/sum-ok.txt"
 run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$TMP/render-pok" > "$TMP/rp.out" 2>&1
+# The reviewer's notes are named to the maintainer and reach no output.
+printf '[{"rule_id": "Check C", "file": "main.tf", "line": 1, "reason": "note-canary one"}, {"rule_id": "Check A", "file": ".", "line": null, "reason": "note-canary two"}]' > "$RUN/review/notes.json"
+run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$TMP/render-notes" > "$TMP/rn.out" 2>&1
+check "render: the notes of what was not filed are counted and named, and reach no output" \
+  "$(grep -qxF "seen, not filed: 2, read $RUN/review/notes.json" "$TMP/rn.out" && [ -f "$TMP/render-notes/comment.md" ] &&
+     ! grep -r 'note-canary' "$TMP/render-notes" > /dev/null; echo $?)"
+rm -f "$RUN/review/notes.json"
+# seen_notes <script>: the function taken from the script, over one notes file of each kind.
+seen_notes_case() {
+  local d="$TMP/seen" f; rm -rf "$d"; mkdir -p "$d/review"; f="$d/review/notes.json"
+  sn() { RUN="$d" bash -c "$(awk '/^seen_notes\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1"); seen_notes"; }
+  local bad="seen, not filed: $f is not a list of at most 10 notes"
+  [ -z "$(sn "$1")" ] || return 1
+  echo '[]' > "$f"; [ -z "$(sn "$1")" ] || return 1
+  jq -n '[range(10) | {}]' > "$f"; [ "$(sn "$1")" = "seen, not filed: 10, read $f" ] || return 1
+  jq -n '[range(11) | {}]' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  echo '{"a": 1}' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  echo '[] []' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  echo '[{}]' > "$d/other.json"; rm -f "$f"; ln -s "$d/other.json" "$f"; [ "$(sn "$1")" = "$bad" ]
+}
+seen_notes_case "$RR"; check "render: a notes file is counted, an empty or absent one says nothing, and any other shape is named" $?
+# seen_render <script>: a render by it names the notes of the run.
+seen_render() {
+  local o="$TMP/render-seen" out; rm -rf "$o"
+  printf '[{}]' > "$RUN/review/notes.json"
+  out="$(cd "$TMP/cwd" && "$SH" "$1" render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$o" 2>&1)"
+  rm -f "$RUN/review/notes.json"
+  printf '%s\n' "$out" | grep -xF "seen, not filed: 1, read $RUN/review/notes.json" > /dev/null
+}
+sn_mut() { # name, Perl substitution, case taking the script path
+  local d="$TMP/mutate-seen" copy="$SK/review-run-seen-mut.sh" s
+  mutation_control "$1" "$3" "$RR" || return 1
+  mkdir -p "$d"; cp "$RR" "$d/"
+  mutate_files "$1" "$2" "$SK" "$d" review-run.sh || { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  cp "$d/review-run.sh" "$copy"
+  "$3" "$copy" > /dev/null 2>&1; s=$?
+  rm -f "$copy"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+}
+sn_mut "a render that says nothing of the notes" 's/^  seen_notes$/  :/m' seen_render
+sn_mut "eleven notes counted" 's/type == "array" and length <= 10\)/type == "array")/' seen_notes_case
+sn_mut "two documents of notes counted" 's/if length == 1 and \(\.\[0\] \| type == "array"/if length >= 1 and (.[0] | type == "array"/' seen_notes_case
+sn_mut "a linked notes file read" 's/\[ -f "\$f" \] && \[ ! -L "\$f" \] && head -c 65537 "\$f"/head -c 65537 "\$f"/' seen_notes_case
+sn_mut "an empty list of notes reported" 's/\[ "\$n" = 0 \] \|\| echo "seen/echo "seen/' seen_notes_case
 check "render: the matching profile line renders, and the run file carries it" \
   "$([ $? = 0 ] && grep -qF "Profile: \`shipped:in-repo-modules\`, profile_tree_sha256 \`$STREE\`." "$TMP/render-pok/comment.md" &&
      [ "$(q "$RUN/render/run-file.json" '.profile == {label: "shipped:in-repo-modules", tree: "'"$STREE"'"}')" = 0 ]; echo $?)"

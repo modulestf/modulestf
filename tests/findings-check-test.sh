@@ -547,4 +547,80 @@ mutate "the key list changed" 's/"suggested_fix", "summary"\];\ndef host_keys/"s
 mutate "a host key dropped from the list" 's/def host_keys: \["candidate_id", "confirmed_by", "predates_change", "source", "subject"\]/def host_keys: ["candidate_id", "confirmed_by", "predates_change", "source"]/' \
   'parity "$SC"'
 
+# --- The notes of what was seen and not filed (findings-schema.md, Seen, Not Filed).
+. "$SRC/tests/helpers/mutations.sh"
+NOTE='{"rule_id": "Check C", "file": "main.tf", "line": 12, "reason": "R."}'
+notes() { # name, jq expression over the list [NOTE] -> file
+  jq -c --argjson n "$NOTE" -n "[\$n] | $2" > "$TMP/n-$1.json"
+  echo "$TMP/n-$1.json"
+}
+okf="$(listf notes-ok '.')"
+nsaid() { said --notes "$1" "$okf"; }
+nbad() { # name, jq expression, the one violation line
+  local f; f="$(notes "$1" "$2")"
+  [ "$(nsaid "$f" | grep -v '^note ' | grep -v '^findings-check:')" = "$3" ] && [ "$(rc_of checker --notes "$f" "$okf")" = 1 ]
+}
+KEYS='notes #1: not an object with exactly rule_id, file, line and reason'
+RSN='notes #1 reason: not one line of 1 to 200 characters'
+t_notes_ok() {
+  local f
+  for f in "$(notes one .)" "$(notes none '[]')" "$(notes ten '[range(10) as $i | .[0]]')" \
+    "$(notes full '[.[0] | .rule_id = "structure.input-ignored-in-branch" | .file = "." | .line = null | .reason = ("a" * 200)]')"; do
+    [ "$(rc_of checker --notes "$f" "$okf")" = 0 ] && [ "$(nsaid "$f")" = "$(said "$okf")" ] || return 1
+  done
+}
+t_notes_cap() { nbad cap '[range(11) as $i | .[0]]' 'notes: 11 notes, limit 10'; }
+t_notes_list() { nbad list '.[0]' 'notes: not one JSON list'; }
+t_notes_keys() { nbad extra '[.[0] | .severity = "LOW"]' "$KEYS" && nbad missing '[.[0] | del(.line)]' "$KEYS" && nbad scalar '[1]' "$KEYS"; }
+t_notes_rule() { nbad rule '[.[0] | .rule_id = "Check Z"]' 'notes #1 rule_id: neither a rule_id nor Check A to Check H'; }
+t_notes_file() { nbad file '[.[0] | .file = "../x.tf"]' 'notes #1 file: not a path relative to the module root, or `.`'; }
+t_notes_line() { nbad line '[.[0] | .line = 0]' 'notes #1 line: neither null nor a 1-based line number'; }
+t_notes_reason() { nbad long '[.[0] | .reason = ("a" * 201)]' "$RSN" && nbad two '[.[0] | .reason = "a\nb"]' "$RSN" && nbad empty '[.[0] | .reason = ""]' "$RSN"; }
+t_notes_bytes() {
+  printf '[' > "$TMP/n-broken.json"; { printf '[]'; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$TMP/n-big.json"
+  [ "$(nsaid "$TMP/n-broken.json" | grep '^notes')" = "notes: not valid JSON" ] && [ "$(nsaid "$TMP/n-big.json" | grep '^notes')" = "notes: over the 1 MiB size cap" ]
+}
+t_notes_link() {
+  ln -sf "$(notes one .)" "$TMP/n-link.json"
+  [ "$(rc_of checker --notes "$TMP/n-link.json" "$okf")" = 2 ] && [ "$(rc_of checker --notes "$TMP/n-absent.json" "$okf")" = 2 ]
+}
+t_notes_beside() { # a note violation beside a finding violation: both are printed
+  local out; out="$(said --notes "$(notes beside '[.[0] | .line = 0]')" "$f501")"
+  printf '%s\n' "$out" | grep '^notes #1 line:' > /dev/null && printf '%s\n' "$out" | grep '^F-001 summary:' > /dev/null
+}
+t_notes_ok; check "notes: none, one, ten and each form at its limit are taken, and the findings are judged as without them" $?
+t_notes_cap; check "notes: eleven notes are a violation" $?
+t_notes_list; check "notes: a note outside a list is a violation" $?
+t_notes_keys; check "notes: a note has exactly the four keys" $?
+t_notes_rule; check "notes: the rule is a rule_id or a check" $?
+t_notes_file; check "notes: the file is inside the module" $?
+t_notes_line; check "notes: the line is null or 1 or more" $?
+t_notes_reason; check "notes: the reason is one line of at most 200 characters" $?
+t_notes_bytes; check "notes: a file that is no JSON or over the size cap is a violation" $?
+t_notes_link; check "notes: a linked or absent notes file is the checker's own failure, exit 2" $?
+t_notes_beside; check "notes: a violation of a note and of a finding are both printed" $?
+! grep -q 'Seen, Not Filed' "$REV/judgment/prefix.md"; check "the judgment prefix does not carry the notes" $?
+
+nmutate() { # name, perl substitution, case function
+  local d="$TMP/nmut-$oc"; oc=$((oc + 1)); mkdir -p "$d"
+  cp "$SC" "$d/findings-check.sh"; cp "$REV/rule-facts.md" "$d/rule-facts.md"
+  mutation_control "$1" "$3" || return 1
+  mutate_files "$1" "$2" "$REV" "$d" findings-check.sh || { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  local keep="$SC" before="$fails"; SC="$d/findings-check.sh"
+  # a mutant that cannot run at all proves nothing about its line
+  local runs; runs="$(rc_of checker --notes "$TMP/n-one.json" "$okf")"
+  ( "$3" ) > /dev/null 2>&1; local s=$?
+  SC="$keep"; fails="$before"
+  check "self-check: $1 is caught" "$([ "$runs" != 2 ] && [ "$s" != 0 ]; echo $?)"
+}
+nmutate "the notes cap raised" 's/def notes_cap: 10;/def notes_cap: 11;/' t_notes_cap
+nmutate "the reason cap raised" 's/def reason_cap: 200;/def reason_cap: 201;/' t_notes_reason
+nmutate "a note with other keys taken" 's/ or keys != \["file", "line", "reason", "rule_id"\]//' t_notes_keys
+nmutate "any rule of a note taken" 's/test\("\^\(Check \[A-H\]\|" \+ rule_pat \+ "\)\$"\)/test("")/' t_notes_rule
+nmutate "any file of a note taken" 's/if \.file \| plain_path then empty/if true then empty/' t_notes_file
+nmutate "any line of a note taken" 's/if \.line == null or \(\.line \| nat and \. > 0\) then empty/if true then empty/' t_notes_line
+nmutate "a reason of two lines taken" 's/clean_text and length <= reason_cap/type == "string" and length <= reason_cap/' t_notes_reason
+nmutate "the notes never read" 's/if \[ -n "\$notes" \]; then/if false; then/' t_notes_rule
+nmutate "a linked notes file read" 's/\[ -f "\$notes" \] && \[ ! -L "\$notes" \] && \[ -r "\$notes" \]/[ -r "\$notes" ]/' t_notes_link
+
 if [ "$fails" = 0 ]; then echo "all findings-check checks passed"; else echo "$fails findings-check check(s) FAILED"; exit 1; fi

@@ -4,6 +4,9 @@
 # render refuses the whole run.
 #   bash findings-check.sh [--refuted <n>] [--vendored-equal <m>] <findings.json>   a regular file
 #   bash findings-check.sh [--refuted <n>] [--vendored-equal <m>] -   the list on standard input
+# --notes <notes.json> also checks the notes of what was seen and not filed
+# (findings-schema.md, Seen, Not Filed): at most 10, each a rule or check, a file, a line and one
+# line of reason. A note is no finding, so it changes no verdict.
 # <n> is the number of `claim` and `trigger` lines of the verification record whose state is
 # refuted, 0 when the task carries no record. The render refuses any claim.* finding when it is 0.
 # <m> is the number of `Vendored policy:` lines of the task that say `upstream equal`, 0 when the
@@ -26,14 +29,16 @@ RULES="$HERE/rule-facts.md"
 CAP=1048576
 
 die() { echo "findings-check: $*" >&2; exit 2; }
-USAGE="usage: findings-check.sh [--refuted <n>] [--vendored-equal <m>] <findings.json> | -"
-refuted=0 vequal=0
+USAGE="usage: findings-check.sh [--refuted <n>] [--vendored-equal <m>] [--notes <notes.json>] <findings.json> | -"
+refuted=0 vequal=0 notes=''
 while [ "$#" -gt 1 ]; do
   case "$1" in
     --refuted) refuted="${2-}"; shift 2 2> /dev/null || die "$USAGE"
       case "$refuted" in '' | *[!0-9]* | ???????*) die "--refuted needs a number of at most 6 digits" ;; esac ;;
     --vendored-equal) vequal="${2-}"; shift 2 2> /dev/null || die "$USAGE"
       case "$vequal" in '' | *[!0-9]* | ???????*) die "--vendored-equal needs a number of at most 6 digits" ;; esac ;;
+    --notes) notes="${2-}"; shift 2 2> /dev/null || die "$USAGE"
+      [ -f "$notes" ] && [ ! -L "$notes" ] && [ -r "$notes" ] || die "$notes is not a readable regular file" ;;
     *) break ;;
   esac
 done
@@ -182,6 +187,26 @@ registry as $reg
         | viol($fi; "severity"; "a compat.claim-contradicts-analysis finding sits one band below the highest compat.* code finding that refutes its claim, and needs one") )
   end'
 
+NOTES='
+def notes_cap: 10;
+def reason_cap: 200;
+def one($i): "notes #\($i + 1)" as $at
+  | if type != "object" or keys != ["file", "line", "reason", "rule_id"] then
+      "\($at): not an object with exactly rule_id, file, line and reason"
+    else
+      (if .rule_id | type == "string" and test("^(Check [A-H]|" + rule_pat + ")$") then empty
+       else "\($at) rule_id: neither a rule_id nor Check A to Check H" end),
+      (if .file | plain_path then empty else "\($at) file: not a path relative to the module root, or `.`" end),
+      (if .line == null or (.line | nat and . > 0) then empty else "\($at) line: neither null nor a 1-based line number" end),
+      (if .reason | clean_text and length <= reason_cap then empty
+       else "\($at) reason: not one line of 1 to \(reason_cap) characters" end)
+    end;
+if length != 1 or (.[0] | type) != "array" then "notes: not one JSON list"
+else .[0]
+  | (if length > notes_cap then "notes: \(length) notes, limit \(notes_cap)" else empty end),
+    (to_entries[] | .key as $i | .value | one($i))
+end'
+
 # The setup: the rule table must read. A failure here is the checker's, never the input's.
 jq -n -e --rawfile rules "$RULES" "$LIB registry | length > 0" > /dev/null 2>&1
 case $? in
@@ -200,6 +225,15 @@ if [ $? = 0 ]; then echo "findings: not valid JSON, the input holds a NUL byte";
 printf '%s' "$data" | jq empty > /dev/null 2>&1 || { echo "findings: not valid JSON"; exit 1; }
 out="$(printf '%s' "$data" | jq -s -r --argjson refuted "$refuted" --argjson vequal "$vequal" --rawfile rules "$RULES" "$LIB $MAIN" 2> /dev/null)" \
   || die "jq failed on input that parses; this is a fault of the checker"
+
+if [ -n "$notes" ]; then
+  if [ "$(wc -c < "$notes")" -gt "$CAP" ]; then nout="notes: over the 1 MiB size cap"
+  elif ! jq empty < "$notes" > /dev/null 2>&1; then nout="notes: not valid JSON"
+  else nout="$(jq -s -r "$LIB $NOTES" < "$notes" 2> /dev/null)" || die "jq failed on input that parses; this is a fault of the checker"
+  fi
+  [ -z "$nout" ] || out="${out:+$out
+}$nout"
+fi
 
 nviol="$(printf '%s\n' "$out" | awk 'NF && !/^note / { n++ } END { print n + 0 }')"
 nnote="$(printf '%s\n' "$out" | awk '/^note / { n++ } END { print n + 0 }')"
