@@ -1497,14 +1497,33 @@ cat > "$TMP/pdbin/terraform" <<PDEOF
 case "\$PWD" in */base/*) w=base ;; */mixed/*) w=mixed ;; *) w=head ;; esac
 echo "\$w \${PWD##*/} \$1" >> "$TMP/pd.log"
 case "\$1" in
-init) printf 'provider "registry.terraform.io/hashicorp/aws" {\n}\n' >> .terraform.lock.hcl ;;
+init) v=6.0.0; [ ! -f "$TMP/pd/lockver-\$w" ] || v="\$(cat "$TMP/pd/lockver-\$w")"
+  if [ -n "\$v" ]; then printf 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "%s"\n}\n' "\$v" >> .terraform.lock.hcl
+  else printf 'provider "registry.terraform.io/hashicorp/aws" {\n}\n' >> .terraform.lock.hcl; fi
+  m="\$TF_DATA_DIR/modules"
+  if [ -f "$TMP/pd/modver-\$w" ]; then
+    mkdir -p "\$m/m"
+    printf '{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"m","Source":"terraform-aws-modules/s3-bucket/aws","Version":"%s","Dir":"%s"}]}' "\$(cat "$TMP/pd/modver-\$w")" "\$m/m" > "\$m/modules.json"
+  elif [ -f "$TMP/pd/gitmod-\$w" ]; then
+    mkdir -p "\$m/m" && git init -q "\$m/m" && cp "$TMP/pd/gitmod-\$w" "\$m/m/f" && git -C "\$m/m" add f &&
+      git -C "\$m/m" -c user.name=t -c user.email=t@example.invalid commit -qm c
+    printf '{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"m","Source":"git::https://github.com/o/r?ref=main","Dir":"%s"}]}' "\$m/m" > "\$m/modules.json"
+  fi ;;
 plan) [ -n "\$AWS_ACCESS_KEY_ID" ] || { echo "Error: no valid credential sources"; exit 1; }
   for a; do case "\$a" in -out=*) echo saved > "\${a#-out=}" ;; esac; done
+  [ ! -f "$TMP/pd/planfail-\$w" ] || exit 1
   echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
+version) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "version with credentials" >> "$TMP/pd.log"
+  [ ! -f "$TMP/pd/verfail-\$w" ] || exit 1
+  v="\$(sed -n 's/^  version = "\\(.*\\)"\$/\\1/p' .terraform.lock.hcl 2> /dev/null | head -n 1)"
+  if [ -n "\$v" ]; then printf '{"provider_selections":{"registry.terraform.io/hashicorp/aws":"%s"}}\n' "\$v"; else echo '{"provider_selections":{}}'; fi ;;
 providers) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "schema with credentials" >> "$TMP/pd.log"
   cat "$TMP/pd/schema.json" ;;
 show) [ -z "\$AWS_ACCESS_KEY_ID" ] || echo "show with credentials" >> "$TMP/pd.log"
-  if [ -f "$TMP/pd/\$w-\${PWD##*/}.json" ]; then cat "$TMP/pd/\$w-\${PWD##*/}.json"; else cat "$TMP/pd/\$w.json"; fi ;;
+  if [ -f "$TMP/pd/\$w-\${PWD##*/}.json" ]; then cat "$TMP/pd/\$w-\${PWD##*/}.json"; else cat "$TMP/pd/\$w.json"; fi
+  # a show that fails after its output, and one whose output passes the 16 MiB cap
+  [ ! -f "$TMP/pd/showfail-\$w" ] || exit 1
+  [ ! -f "$TMP/pd/showbig-\$w" ] || head -c 17000000 /dev/zero | tr '\\0' ' ' ;;
 esac
 exit 0
 PDEOF
@@ -1549,6 +1568,7 @@ for sh in bash zsh; do
   check "$sh: plan diff: every head plans before any plan diff" \
     "$(awk '/ plan$/ { if ($1 == "head") { if (seen) bad = 1 } else seen = 1 } END { exit bad }' "$TMP/pd.log"; echo $?)"
   check "$sh: plan diff: the schema is read with no credentials" "$(grep -q 'schema with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
+  check "$sh: plan diff: the versions are read with no credentials" "$(grep -q 'version with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
   check "$sh: plan diff: shows run with no credentials" "$(grep -q 'show with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
   check "$sh: plan diff: the head's class and summary stay" "$(has "$out" 'plan summary: 3 examples, 3 planned, 0 exceptions, 0 other')"
   check "$sh: plan diff: no untracked lock file is left in the clone, the base or the mixed worktree" \
@@ -1591,7 +1611,7 @@ for sh in bash zsh; do
     "$([ $? = 0 ] && [ "$(blk "$pout" examples\\/edited)" = 'plan-diff: equal' ]; echo $?)"
   # The mutation without pd_side's drop_lock: the base and mixed plans leave their lock files.
   rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
-  perl -0pe 's/(budget\) rc=3 ;; esac\n)  \[ -z "\$INCD" \] \|\| drop_lock\n/$1/' "$PP" > "$TMP/ppd/plan-pass.sh"
+  perl -0pe 's/(budget\) pds=3 ;; esac\n)  \[ -z "\$INCD" \] \|\| drop_lock\n/$1/' "$PP" > "$TMP/ppd/plan-pass.sh"
   o="$(pdrun "$sh" "$TMP/ppd/plan-pass.sh" --base "$PDBASE" --diff-dir . examples/same examples/edited)"
   check "$sh: plan diff: the mutation without the lock file removal after a plan diff side is caught" \
     "$( ! cmp -s "$PP" "$TMP/ppd/plan-pass.sh" && [ "$(blk "$o" examples\\/same)" = 'plan-diff: equal' ] && ! pd_clean "$(cat "$TMP/pd-last")"; echo $?)"
@@ -1623,6 +1643,53 @@ for sh in bash zsh; do
   pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; rm -f "$TMP/pd/schema.json"
   out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
   check "$sh: plan diff: no provider schema is unknown" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown schema' ]; echo $?)"
+  # The two plans ran with the same versions, or there is no result: the stub's init writes the
+  # lock file of each side, and its plans are the same throughout.
+  pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'
+  echo 6.1.0 > "$TMP/pd/lockver-base"
+  out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same examples/edited)"
+  check "$sh: plan diff: another provider version at the merge base is unknown versions, unchanged and edited example" \
+    "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ] && [ "$(blk "$out" examples\\/edited)" = 'plan-diff: unknown versions' ]; echo $?)"
+  check "$sh: plan diff: and no addresses are kept for it" "$(test ! -e "$(cat "$TMP/pd-last")/plan-addresses/plan-diff-1.json"; echo $?)"
+  rm -f "$TMP/pd/lockver-base"; echo 6.1.0 > "$TMP/pd/lockver-head"
+  out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
+  check "$sh: plan diff: another provider version at the head is unknown versions" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+  : > "$TMP/pd/lockver-head"; : > "$TMP/pd/lockver-base"; : > "$TMP/pd/lockver-mixed"
+  out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
+  check "$sh: plan diff: lock files that name no version are unknown versions" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+  rm -f "$TMP/pd"/lockver-*
+  echo 6.9.10 > "$TMP/pd/modver-base"; echo 6.9.10 > "$TMP/pd/modver-head"
+  out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
+  check "$sh: plan diff: the same registry module version at both is equal" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: equal' ]; echo $?)"
+  echo 6.9.1 > "$TMP/pd/modver-head"
+  out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
+  check "$sh: plan diff: another registry module version is unknown versions" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+  mkdir -p "$TMP/ppm"; cp "${PP%/*}"/* "$TMP/ppm/" 2> /dev/null
+  perl -0pe 's/ push \@v, "module \$k \$s \$_->\{Version\}";//' "$PP" > "$TMP/ppm/plan-pass.sh"
+  out="$(pdrun "$sh" "$TMP/ppm/plan-pass.sh" --base "$PDBASE" --diff-dir . examples/same)"
+  check "$sh: plan diff: the mutation that drops the registry module versions is caught" \
+    "$( ! cmp -s "$PP" "$TMP/ppm/plan-pass.sh" && [ "$(blk "$out" examples\\/same)" = 'plan-diff: equal' ]; echo $?)"
+  rm -rf "$TMP/ppm"; rm -f "$TMP/pd"/modver-*
+  # The show of a side decides whether it is compared, whatever the schema and version reads
+  # after it end with: a show that fails or passes its cap is not-run show, never a result.
+  rm -rf "$TMP/ppd"; cp -R "${PP%/*}" "$TMP/ppd"
+  perl -0pe 's/capst=\$\?/rc=\$?/; s/return "\$capst"/return "\$rc"/; s/pds=/rc=/g; s/return "\$pds"/return "\$rc"/' "$PP" > "$TMP/ppd/plan-pass.sh"
+  for f in showfail-base showbig-base showfail-mixed; do
+    case "$f" in *-mixed) e=edited ;; *) e=same ;; esac
+    pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; rm -f "$TMP/pd"/showfail-* "$TMP/pd"/showbig-* "$TMP/pd"/verfail-*; : > "$TMP/pd/$f"
+    out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . "examples/$e")"
+    check "$sh: plan diff: $f, then a schema and a version read that succeed, is not-run show" "$([ "$(blk "$out" "examples\\/$e")" = 'plan-diff: not-run show' ]; echo $?)"
+    check "$sh: plan diff: $f keeps no addresses" "$(test ! -e "$(cat "$TMP/pd-last")/plan-addresses/plan-diff-1.json"; echo $?)"
+    o="$(pdrun "$sh" "$TMP/ppd/plan-pass.sh" --base "$PDBASE" --diff-dir . "examples/$e")"
+    check "$sh: plan diff: $f: the mutation that shares the status with later runs is caught" \
+      "$( ! cmp -s "$PP" "$TMP/ppd/plan-pass.sh" && [ "$(blk "$o" "examples\\/$e")" != 'plan-diff: not-run show' ]; echo $?)"
+  done
+  for f in verfail-base verfail-head; do
+    pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; rm -f "$TMP/pd"/showfail-* "$TMP/pd"/showbig-* "$TMP/pd"/verfail-*; : > "$TMP/pd/$f"
+    out="$(pdrun "$sh" "$PP" --base "$PDBASE" --diff-dir . examples/same)"
+    check "$sh: plan diff: $f, a version read that fails, is unknown versions" "$([ "$(blk "$out" examples\\/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+  done
+  rm -rf "$TMP/ppd"; rm -f "$TMP/pd"/showfail-* "$TMP/pd"/showbig-* "$TMP/pd"/verfail-*
 done
 # Mutations of the comparison and the frozen caller, each caught by the laptop pass under bash
 pdmut() { # name, perl substitution, base after, mixed after, head after, example, line it must not print
@@ -1720,6 +1787,47 @@ pdboth() { # name, jq update of both plans, expected
   check "PDIFF_JQ: $1" "$([ "$(pdq "$TMP/pdq-ba.json" "$TMP/pdq-bb.json")" = "$3" ]; echo $?)"
 }
 pdcase "the same plan is equal, computed-only unknowns included" . equal
+# The data sources a plan read are in its prior state and in no change.
+PDDS='{values: {root_module: {resources: [{address: "data.aws_x.doc[0]", mode: "data", type: "aws_x", name: "doc", values: {json: "a"}, sensitive_values: {}}],
+  child_modules: [{address: "module.m", resources: [{address: "module.m.data.aws_x.in[\"k\"]", mode: "data", type: "aws_x", name: "in", values: {json: "c"}, sensitive_values: {}},
+    {address: "module.m.aws_x.kept", mode: "managed", type: "aws_x", name: "kept", values: {name: "old"}, sensitive_values: {}}]}]}}}'
+pdboth "data sources read the same at both sides are equal" ".prior_state = $PDDS" equal
+pdds() { # name, jq update of the head module plan's prior state, expected
+  jq -c ".prior_state = $PDDS" "$TMP/pdq-a.json" > "$TMP/pdq-da.json"; jq -c "$2" "$TMP/pdq-da.json" > "$TMP/pdq-db.json"
+  check "PDIFF_JQ: $1" "$([ "$(pdq "$TMP/pdq-da.json" "$TMP/pdq-db.json")" = "$3" ]; echo $?)"
+}
+pdds "a data source whose value differs, with no change of a resource, differs" '.prior_state.values.root_module.resources[0].values.json = "b"' 'differs data.aws_x.doc'
+pdds "a data source in a child module whose value differs differs" '.prior_state.values.root_module.child_modules[0].resources[0].values.json = "d"' 'differs module.m.data.aws_x.in'
+pdds "a data source only one side read differs" 'del(.prior_state.values.root_module.resources[0])' 'differs data.aws_x.doc'
+pdds "a data source whose sensitive marks differ differs" '.prior_state.values.root_module.resources[0].sensitive_values = {json: true}' 'differs data.aws_x.doc'
+pdds "no prior state at one side differs" 'del(.prior_state)' 'differs data.aws_x.doc module.m.data.aws_x.in'
+PDEXT='.prior_state.values.root_module.resources += [{address: "data.external.prep[0]", mode: "data", type: "external", name: "prep", values: {result: {cwd: "/a", time: "1"}}, sensitive_values: {}}]'
+check "PDIFF_JQ: an external data source whose answer differs, as its directory and time do, is equal" \
+  "$(jq -c ".prior_state = $PDDS | $PDEXT" "$TMP/pdq-a.json" > "$TMP/pdq-ea.json"
+     jq -c '.prior_state.values.root_module.resources[1].values.result = {cwd: "/b", time: "2"}' "$TMP/pdq-ea.json" > "$TMP/pdq-eb.json"
+     [ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-eb.json")" = equal ]; echo $?)"
+check "PDIFF_JQ: an external data source only one side read is equal" "$([ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-da.json")" = equal ]; echo $?)"
+check "PDIFF_JQ: a resource that reads the external data source still differs" \
+  "$(jq -c '.resource_changes[0].change.after.name = "from-b"' "$TMP/pdq-eb.json" > "$TMP/pdq-ec.json"; [ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-ec.json")" = 'differs aws_x.this' ]; echo $?)"
+check "PDIFF_JQ: another data source beside the external one still differs" \
+  "$(jq -c '.prior_state.values.root_module.resources[0].values.json = "b"' "$TMP/pdq-eb.json" > "$TMP/pdq-ec.json"; [ "$(pdq "$TMP/pdq-ea.json" "$TMP/pdq-ec.json")" = 'differs data.aws_x.doc' ]; echo $?)"
+check "PDIFF_JQ: a data source of another type named external differs" \
+  "$(jq -c '.prior_state.values.root_module.resources[1].type = "aws_x"' "$TMP/pdq-ea.json" > "$TMP/pdq-ec.json"
+     jq -c '.prior_state.values.root_module.resources[1].type = "aws_x"' "$TMP/pdq-eb.json" > "$TMP/pdq-ed.json"
+     [ "$(pdq "$TMP/pdq-ec.json" "$TMP/pdq-ed.json")" = 'differs data.external.prep' ]; echo $?)"
+check "PDIFF_JQ: the mutation that compares external data sources is caught" \
+  "$(m="$(printf '%s\n' "$PDJ" | perl -0pe 's/ and \.type != "external"//')"; [ "$m" != "$PDJ" ] && [ "$(PDQ="$m" pdq "$TMP/pdq-ea.json" "$TMP/pdq-eb.json")" = 'differs data.external.prep' ]; echo $?)"
+pdds "a managed resource of the prior state is no data source" '.prior_state.values.root_module.child_modules[0].resources[1].values.name = "new"' equal
+check "PDIFF_JQ: a prior state of another shape is no result" \
+  "$(jq -c '.prior_state = "x"' "$TMP/pdq-a.json" > "$TMP/pdq-db.json"; [ "$(pdq "$TMP/pdq-a.json" "$TMP/pdq-db.json")" = "" ]; echo $?)"
+pddsmut() { # name, perl substitution, jq update of the head module plan's prior state
+  local m; m="$(printf '%s\n' "$PDJ" | perl -0pe "$2")"
+  jq -c "$3" "$TMP/pdq-da.json" > "$TMP/pdq-db.json"
+  check "PDIFF_JQ: the mutation $1 is caught" "$([ "$m" != "$PDJ" ] && [ "$(PDQ="$m" pdq "$TMP/pdq-da.json" "$TMP/pdq-db.json")" = equal ]; echo $?)"
+}
+pddsmut "without the data sources" 's/\n       \+ \[\(\$da \+ \$db \| keys\[\]\) \| select\(\$da\[\.\] != \$db\[\.\]\) \| nokey\]//' '.prior_state.values.root_module.resources[0].values.json = "b"'
+pddsmut "without the child modules" 's/def mods: \., \(\.child_modules\[\]\? \| mods\);/def mods: .;/' '.prior_state.values.root_module.child_modules[0].resources[0].values.json = "d"'
+pddsmut "without the sensitive marks" 's/value: \{values, sensitive_values\}/value: {values}/' '.prior_state.values.root_module.resources[0].sensitive_values = {json: true}'
 pdcase "actions differ" '.resource_changes[0].change.actions = ["create", "delete"]' 'differs aws_x.this'
 pdcase "after differs" '.resource_changes[0].change.after.name = "m"' 'differs aws_x.this'
 pdcase "after_sensitive differs" '.resource_changes[0].change.after_sensitive = {name: true}' 'differs aws_x.this'
@@ -1807,9 +1915,11 @@ check "PDIFF_JQ: at most 50 names, each in the name charset" \
 pdcmp() { # script, PDIFF_JQ override or "", base show -> the plan-diff line
   { sed -n "/^PDIFF_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_compare() {/,/^}$/p' "$1"
     [ -z "$2" ] || printf 'PDIFF_JQ=%q\n' "$2"
-    printf 'pd_compare %q %q %q\n' "$3" "$TMP/pdq-a.json" "$TMP/pdq-schema.json"; } > "$TMP/pdcmp.sh"
+    [ -z "${PDFN:-}" ] || printf '%s\n' "$PDFN"
+    printf 'pd_compare %q %q %q %q %q\n' "$3" "${PDHEAD:-$TMP/pdq-a.json}" "${PDSCHEMA:-$TMP/pdq-schema.json}" "${4-$TMP/pdv-a.txt}" "${5-$TMP/pdv-a.txt}"; } > "$TMP/pdcmp.sh"
   bash "$TMP/pdcmp.sh" 2> /dev/null
 }
+printf 'module m terraform-aws-modules/s3-bucket/aws 6.9.10\nprovider registry.terraform.io/hashicorp/aws 6.0.0\nend\n' > "$TMP/pdv-a.txt"
 printf '{"resource_changes": [' > "$TMP/pdcmp-bad.json"
 check "pd_compare: a show that is no JSON is unknown compare" "$([ "$(pdcmp "$PP" "" "$TMP/pdcmp-bad.json")" = 'plan-diff: unknown compare' ]; echo $?)"
 PDBOGUS='{result: "unknown", reason: "account-123", differs: []}'
@@ -1817,6 +1927,287 @@ check "pd_compare: a reason outside the set is unknown compare" "$([ "$(pdcmp "$
 perl -pe 's/\(\.reason \| if IN\([^)]*\) then \. else "compare" end\)/.reason/' "$PP" > "$TMP/pp-cmp.sh"
 check "pd_compare: the mutation that takes any reason is caught" \
   "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && [ "$(pdcmp "$TMP/pp-cmp.sh" "$PDBOGUS" "$TMP/pdq-a.json")" = 'plan-diff: unknown account-123' ]; echo $?)"
+
+# The versions of the two sides (plan-pass.md, Plan diff): pd_compare compares nothing when they
+# differ or one cannot be read, and pd_versions, taken from the script, writes them from terraform's
+# own reading of the lock file and the module versions of the init.
+sed 's/6\.0\.0/6.1.0/' "$TMP/pdv-a.txt" > "$TMP/pdv-b.txt"; : > "$TMP/pdv-empty.txt"
+check "pd_compare: another provider version is unknown versions" \
+  "$([ "$(pdcmp "$PP" "" "$TMP/pdq-a.json" "$TMP/pdv-a.txt" "$TMP/pdv-b.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
+check "pd_compare: no versions of the merge base side are unknown versions" \
+  "$([ "$(pdcmp "$PP" "" "$TMP/pdq-a.json" "$TMP/pdv-none.txt" "$TMP/pdv-a.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
+check "pd_compare: no versions of the head side are unknown versions" \
+  "$([ "$(pdcmp "$PP" "" "$TMP/pdq-a.json" "$TMP/pdv-a.txt" "$TMP/pdv-none.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
+check "pd_compare: two empty versions files are unknown versions" \
+  "$([ "$(pdcmp "$PP" "" "$TMP/pdq-a.json" "$TMP/pdv-empty.txt" "$TMP/pdv-empty.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
+check "pd_compare: plans with the same versions are compared, and versions that differ come before a difference of the plans" \
+  "$(jq -c '.resource_changes[0].change.after.name = "m"' "$TMP/pdq-a.json" > "$TMP/pdq-vd.json"
+     [ "$(pdcmp "$PP" "" "$TMP/pdq-vd.json")" = 'plan-diff: differs aws_x.this' ] &&
+     [ "$(pdcmp "$PP" "" "$TMP/pdq-vd.json" "$TMP/pdv-a.txt" "$TMP/pdv-b.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
+# A record cut short, "end" missing, is no record, even when both sides were cut alike.
+printf 'module m terraform-aws-modules/s3-bucket/aws 6.9.1' > "$TMP/pdv-cut.txt"
+check "pd_compare: two records cut alike are unknown versions" \
+  "$([ "$(pdcmp "$PP" "" "$TMP/pdq-vd.json" "$TMP/pdv-cut.txt" "$TMP/pdv-cut.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
+pdvn=0
+for m in 's/  \{ e4=[^\n]*\n[^\n]*unknown versions"; return; \}\n//' \
+  's/\[ "\$e4" = end \] && \[ "\$e5" = end \] && //' 's/ && cmp -s "\$4" "\$5"; \}/; }/'; do
+  perl -0pe "$m" "$PP" > "$TMP/pp-cmp.sh"
+  pdvn=$((pdvn + 1))
+  check "pd_compare: mutation $pdvn of the versions rule is caught" \
+    "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && { [ "$(pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-vd.json" "$TMP/pdv-a.txt" "$TMP/pdv-b.txt")" = 'plan-diff: differs aws_x.this' ] ||
+      [ "$(pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-vd.json" "$TMP/pdv-cut.txt" "$TMP/pdv-cut.txt")" = 'plan-diff: differs aws_x.this' ]; }; echo $?)"
+done
+: > "$TMP/pd-noschema.json"; jq -c '.resource_changes = []' "$TMP/pdq-a.json" > "$TMP/pd-nochange.json"
+pdnos() { PDHEAD="$TMP/pd-nochange.json" PDSCHEMA="$TMP/pd-noschema.json" pdcmp "$1" "" "$TMP/pd-nochange.json"; }
+check "pd_compare: an empty schema is unknown schema, with no change that needs one" "$([ "$(pdnos "$PP")" = 'plan-diff: unknown schema' ]; echo $?)"
+perl -0pe 's/  elif \(\$s \| length\) == 0 then [^\n]*\n//' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that compares with an empty schema is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(pdnos "$TMP/pp-cmp.sh")" = 'plan-diff: not-run show' ]; echo $?)"
+# Checks, in the shape Terraform 1.17 shows them: a check block warns and the plan still ends
+# with 0, so only this list tells. Any status but "pass", on either side, is unknown.
+PDCK='[{"address":{"kind":"check","name":"c","to_display":"check.c"},"status":"pass","instances":[{"address":{"to_display":"check.c"},"status":"pass"}]},{"address":{"kind":"resource","mode":"managed","name":"z","to_display":"terraform_data.z","type":"terraform_data"},"status":"pass"}]'
+pdck() { # script PDIFF_JQ or "", base update, head update -> result
+  jq -c ".checks = $PDCK | $2" "$TMP/pdq-a.json" > "$TMP/pdck-a.json"; jq -c ".checks = $PDCK | $3" "$TMP/pdq-a.json" > "$TMP/pdck-b.json"
+  PDQ="$1" pdq "$TMP/pdck-a.json" "$TMP/pdck-b.json"
+}
+pdckc() { check "PDIFF_JQ: checks: $1" "$([ "$(pdck "" "$2" "$3")" = "$4" ]; echo $?)"; }
+pdckc "the same passing checks are equal" . . equal
+pdckc "a check that newly fails" . '.checks[0].status = "fail" | .checks[0].instances[0].status = "fail"' "unknown checks"
+pdckc "a check that fails on both sides" '.checks[0].status = "fail"' '.checks[0].status = "fail"' "unknown checks"
+pdckc "a check unknown at the merge base" '.checks[1].status = "unknown"' . "unknown checks"
+pdckc "a check that errored" . '.checks[1].status = "error"' "unknown checks"
+pdckc "an unknown instance of a passing object" . '.checks[0].instances[0].status = "unknown"' "unknown checks"
+pdckc "a list of another shape" . '.checks = {}' "unknown checks"
+pdckc "instances of another shape" . '.checks[0].instances = "x"' "unknown checks"
+pdckc "an object with no address" . 'del(.checks[1].address)' "unknown checks"
+pdckc "a check only one side holds differs" . '.checks += [{address: {to_display: "check.d"}, status: "pass"}]' "differs check.d"
+pdckc "another instance of a check differs" . '.checks[0].instances += [{address: {to_display: "check.c[\"k\"]"}, status: "pass"}]' "differs check.c"
+pdckm() { # name, perl substitution, base update, head update, the real result
+  local m; m="$(printf '%s\n' "$PDJ" | perl -0pe "$2")"
+  # a mutation that does not parse prints nothing, which is no catch
+  local o; o="$(pdck "$m" "$3" "$4")"
+  check "PDIFF_JQ: checks: the mutation $1 is caught" "$([ "$m" != "$PDJ" ] && [ -n "$o" ] && [ "$o" != "$5" ]; echo $?)"
+}
+pdckm "without the status rule" 's/ then "checks"\n/ and false then "checks"\n/' . '.checks[0].status = "fail"' "unknown checks"
+pdckm "without the instance statuses" 's/ or \(\.instances != null and \(\.instances \| type != "array" or any\(\.\[\]; unchecked\)\)\)//' . '.checks[0].instances[0].status = "unknown"' "unknown checks"
+pdckm "without the check addresses" 's/\n       \+ \[\(\$ca \+ \$cb[^\n]*//' . '.checks += [{address: {to_display: "check.d"}, status: "pass"}]' "differs check.d"
+# An unindexed instance has the address of its object: count = 0 on its module takes the instance
+# and leaves the object, passing.
+pdckc "an instance that is gone under a passing object differs" . 'del(.checks[0].instances)' "differs check.c"
+pdckm "that merges an object with its instance" 's/def cks: \[.*?from_entries;\n(?=# A list)/def cks: [.checks[]? | ., .instances[]? | {key: .address.to_display, value: .status}] | from_entries;\n/s' . 'del(.checks[0].instances)' "differs check.c"
+pdckc "checks that are false" . '.checks = false' "unknown checks"
+pdckc "instances that are false" . '.checks[0].instances = false' "unknown checks"
+pdckm "that takes false checks as none" 's/elif \(\.checks != null and \(\.checks \| type/elif ((.checks \/\/ null) != null and (.checks | type/' . '.checks = false' "unknown checks"
+pdckm "that takes false instances as none" 's/\(\.instances != null and \(\.instances \| type/((.instances \/\/ null) != null and (.instances | type/' . '.checks[0].instances = false' "unknown checks"
+pdckc "deferred changes that are false" . '.deferred_changes = false' "unknown deferred"
+pdckc "an empty list of actions is nothing" . '.action_invocations = [] | .deferred_action_invocations = []' equal
+pdckc "an action invocation" . '.action_invocations = [{address: "action.x.y"}]' "unknown compare"
+pdckc "a deferred action invocation" '.deferred_action_invocations = [{reason: "x"}]' . "unknown compare"
+pdckm "without the action invocations" 's/\(\.action_invocations \| some\) or //' . '.action_invocations = [{address: "action.x.y"}]' "unknown compare"
+pdckm "without the deferred action invocations" 's/ or \(\.deferred_action_invocations \| some\)//' . '.deferred_action_invocations = [{reason: "x"}]' "unknown compare"
+# One JSON document per show and schema.
+cat "$TMP/pdq-a.json" "$TMP/pdq-a.json" > "$TMP/pd-twice.json"; cat "$TMP/pdq-schema.json" "$TMP/pdq-schema.json" > "$TMP/pd-schema-twice.json"
+check "pd_compare: a show of two documents is unknown compare" "$([ "$(pdcmp "$PP" "" "$TMP/pd-twice.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+check "pd_compare: a head show of two documents is unknown compare" "$([ "$(PDHEAD="$TMP/pd-twice.json" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+check "pd_compare: a schema of two documents is unknown compare" "$([ "$(PDSCHEMA="$TMP/pd-schema-twice.json" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+perl -0pe 's/if \(\$a \| length\) != 1 or \(\$b \| length\) != 1 or \(\$s \| length\) > 1\n/if false\n/' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that takes the first of two documents is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pd-twice.json")" = 'plan-diff: not-run show' ]; echo $?)"
+# The statuses of the reads of the record's end and of the result.
+PDTAIL='tail() { command tail "$@"; return 1; }'
+PDRES='jq() { command jq "$@"; local s=$?; [ "$2" != .result ] || return 1; return $s; }'
+check "pd_compare: a read of a record's end that fails is unknown versions" "$([ "$(PDFN="$PDTAIL" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown versions' ]; echo $?)"
+perl -0pe 's/\{ e4="\$\(tail[^\n]*\n[^\n]*cmp -s "\$4" "\$5"; \}/{ [ "\$(tail -n 1 "\$4")" = end ] && [ "\$(tail -n 1 "\$5")" = end ] && cmp -s "\$4" "\$5"; }/' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that drops the status of those reads is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(PDFN="$PDTAIL" pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-a.json")" = 'plan-diff: not-run show' ]; echo $?)"
+check "pd_compare: a read of the result that fails is unknown compare" "$([ "$(PDFN="$PDRES" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+perl -0pe 's/ \|\| res=\n/\n/' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that drops the status of the result read is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(PDFN="$PDRES" pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-a.json")" = 'plan-diff: not-run show' ]; echo $?)"
+jq -c ".checks = $PDCK | .checks[0].status = \"fail\"" "$TMP/pdq-a.json" > "$TMP/pdck-a.json"
+check "pd_compare: a failing check is unknown checks" "$([ "$(pdcmp "$PP" "" "$TMP/pdck-a.json")" = 'plan-diff: unknown checks' ]; echo $?)"
+# Every reader of the record line takes the same reasons as the comparison writes.
+PDREASONS="$({ printf '%s\n' "$PDJ" | sed -n 's/^def reasons: \[\(.*\)\];$/\1/p' | tr -d '" ' | tr ',' '\n'; echo versions; echo compare; } | LC_ALL=C sort -u | tr '\n' ' ')"
+pdtokens() { LC_ALL=C sort | tr '\n' ' '; }
+check "plan diff reasons: the runner's grammar" \
+  "$([ "$(sed -n "s/^pdiff_re=.*unknown (\([a-z|]*\))|.*/\1/p" "${PP%/*}/plan-runner/run-pass.sh" | tr '|' '\n' | pdtokens)" = "$PDREASONS" ]; echo $?)"
+for f in plan-runner/hosted-record.sh verify-pass.sh; do
+  check "plan diff reasons: the grammar of $f" \
+    "$([ "$(sed -n 's/.*test("^unknown (\([a-z|]*\))\$").*/\1/p' "${PP%/*}/$f" | tr '|' '\n' | pdtokens)" = "$PDREASONS" ]; echo $?)"
+done
+check "plan diff reasons: the list of host-pass.sh" \
+  "$([ "$(sed -n 's/.*\.reason | IN(\("versions"[^)]*\)).*/\1/p' "${PP%/*}/host-pass.sh" | tr -d '" ' | tr ',' '\n' | pdtokens)" = "$PDREASONS" ]; echo $?)"
+# The capture: a write or a read that fails leaves no capture and status 125, and a short write
+# is written out. The faults are injected into the program the script runs.
+PDFAULT='BEGIN { my ($w, $r) = (0, 0);
+  *CORE::GLOBAL::syswrite = sub (*$;$$) { my ($fh, undef, $len, $off) = @_; $off //= 0; $len //= length($_[1]) - $off;
+    if (++$w == 1) { return undef if $ENV{FAULT} eq "full"; $len = int($len / 2) if $ENV{FAULT} eq "short" } CORE::syswrite($fh, $_[1], $len, $off) };
+  *CORE::GLOBAL::sysread = sub (*\$$;$) { return undef if ++$r == 2 && $ENV{FAULT} eq "read"; CORE::sysread($_[0], ${$_[1]}, $_[2]) } }'
+pdcap() { # shell, script, fault -> "<status> <content>"
+  { sed -n "/^CAP_PL='\$/,/^'\$/p" "$2"; sed -n '/^run_capped() {/,/^}$/p' "$2"
+    printf 'CAP_PL=%q"$CAP_PL"\n' "$PDFAULT
+"
+    printf 'PGIDS=; run_capped 20 "$1" sh -c %q\n' 'printf "[1111111111"; sleep 1; printf ",2]"'; } > "$TMP/pdcap.sh"
+  rm -f "$TMP/pdcap.out"; FAULT=$3 "$1" "$TMP/pdcap.sh" "$TMP/pdcap.out" 2> /dev/null
+  echo "$? $(cat "$TMP/pdcap.out")"
+}
+for sh in bash zsh; do
+  command -v "$sh" > /dev/null 2>&1 || continue
+  check "$sh: capture: with no fault the whole output" "$([ "$(pdcap "$sh" "$PP" none)" = '0 [1111111111,2]' ]; echo $?)"
+  check "$sh: capture: a short write is written out, never a shorter value" "$([ "$(pdcap "$sh" "$PP" short)" = '0 [1111111111,2]' ]; echo $?)"
+  check "$sh: capture: a failed write is status 125 and no capture" "$([ "$(pdcap "$sh" "$PP" full)" = '125 ' ]; echo $?)"
+  check "$sh: capture: a failed read is status 125 and no capture" "$([ "$(pdcap "$sh" "$PP" read)" = '125 ' ]; echo $?)"
+done
+pdcapm() { # name, perl substitution, fault, what the real capture gives
+  perl -0pe "$2" "$PP" > "$TMP/pp-cap.sh"
+  check "capture: the mutation $1 is caught" "$( ! cmp -s "$PP" "$TMP/pp-cap.sh" && [ "$(pdcap bash "$TMP/pp-cap.sh" "$3")" != "$4" ]; echo $?)"
+}
+pdcapm "that takes a short write as whole" 's/if \(\$w\) \{ \$at \+= \$w \}/if (\$w) { \$at = \$len }/' short '0 [1111111111,2]'
+pdcapm "that keeps a capture after a failed write" 's/if \(\$bad\) \{ truncate\(\$out, 0\); exit 125 \}\n//' full '125 '
+pdcapm "that reads a failed read as the end" 's/\$bad = 1; last \}/last }/' read '125 '
+pdcls() { # script -> the class of a capture that failed, with a plan line in its output
+  { sed -n '/^class_of() {/,/^}$/p' "$1"; echo 'printf "Plan: 1 to add, 0 to change, 0 to destroy.\n" > "$1"; class_of 125 "$1" plan'; } > "$TMP/pdcls.sh"
+  bash "$TMP/pdcls.sh" "$TMP/pdcls.out" 2> /dev/null
+}
+check "class_of: a failed capture is output unrecognised" "$([ "$(pdcls "$PP")" = 'output unrecognised' ]; echo $?)"
+# The state of a phase: all of it or none.
+pdstate() { # script, shell code run between the write and the read -> "<status> <versions>"
+  rm -rf "$TMP/pdstate"; mkdir -p "$TMP/pdstate/state"
+  { sed -n '/^state_put() {/,/^}$/p' "$1"; sed -n '/^load_state() {/,/^}$/p' "$1"
+    printf 'PLAN=%q; : > "$PLAN/state/k.lines"; state_put k ready "a " "m x 6.9.10;" o kept\n%s\nVERSIONS=; load_state k > /dev/null; echo "$? $VERSIONS"\n' "$TMP/pdstate" "$2"; } > "$TMP/pdstate.sh"
+  bash "$TMP/pdstate.sh" 2> /dev/null
+}
+PDCUT='perl -0pi -e '\''s/6\.9\.10;.*/6.9.1/s'\'' "$PLAN/state/k.vars"'
+check "state: a whole state is read back" "$([ "$(pdstate "$PP" :)" = '0 m x 6.9.10;' ]; echo $?)"
+check "state: one cut inside a value is refused" "$([ "$(pdstate "$PP" "$PDCUT" | cut -d' ' -f1)" = 1 ]; echo $?)"
+check "state: no state is refused" "$([ "$(pdstate "$PP" 'rm "$PLAN/state/k.vars"' | cut -d' ' -f1)" = 1 ]; echo $?)"
+check "state: a write that fails leaves no state, the earlier one gone" \
+  "$([ "$(pdstate "$PP" 'mkdir "$PLAN/state/k.tmp"; state_put k ready "" "" "" "" 2> /dev/null' | cut -d' ' -f1)" = 1 ]; echo $?)"
+perl -pe 's/ && \[ "\$lse" = end \] \|\| return 1/ || :/' "$PP" > "$TMP/pp-state.sh"
+check "state: the mutation that reads a cut state is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-state.sh" && [ "$(pdstate "$TMP/pp-state.sh" "$PDCUT" | cut -d' ' -f1)" = 0 ]; echo $?)"
+PDSEL='{"terraform_version":"1.17.0","provider_selections":{"registry.terraform.io/hashicorp/random":"3.9.1","registry.terraform.io/hashicorp/aws":"6.75.0"}}'
+PDMOD='vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0;'
+pdver() { # script, what terraform version -json prints ("fail": it fails), module versions -> the versions file, or "none"
+  local d="$TMP/pdver"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/ex" "$d/bin"
+  case "${PDVER_LOCK:-file}" in
+    file) printf '%b' "${PDVER_TEXT:-# lock\\n}" > "$d/ex/.terraform.lock.hcl" ;;
+    link) echo '# lock' > "$d/real.hcl"; ln -s ../real.hcl "$d/ex/.terraform.lock.hcl" ;;
+  esac
+  printf '%s' "$2" > "$d/sel.json"
+  mkdir -p "$d/plan/state"
+  if [ -n "${PDREC+x}" ]; then printf '%b' "$PDREC" > "$d/plan/state/k.modules"
+  else { printf '%s' "$3" | tr ';' '\n' | awk 'NF { print "module " $0 }'; echo end; } > "$d/plan/state/k.modules"; fi
+  printf '#!/bin/sh\n[ "$1 $2" = "version -json" ] || exit 9\n[ "$(cat %q)" != fail ] || exit 1\ncat %q\nexit %s\n' "$d/sel.json" "$d/sel.json" "${PDVER_FAILS:-0}" > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
+  # a jq that fails part-way through its output
+  [ -z "${PDJQ_FAILS:-}" ] || { printf '#!/bin/sh\necho end; exit 2\n' > "$d/bin/jq"; chmod +x "$d/bin/jq"; }
+  { sed -n "/^PDVER_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_versions() {/,/^}$/p' "$1"
+    echo 'set_env() { TFENV=(env); }; left() { echo "$1"; }; run_capped() { local o=$2; shift 2; "$@" > "$o"; }'
+    printf 'PLAN=%q; PATH=%q:$PATH; cd %q && pd_versions k\n' "$d/plan" "$d/bin" "$d/ex"; } > "$d/run.sh"
+  "${PDVER_SH:-bash}" "$d/run.sh" 2> /dev/null
+  if [ -e "$d/plan/out/k-versions.txt" ]; then grep -vx end "$d/plan/out/k-versions.txt"; else echo none; fi
+}
+for sh in bash zsh; do
+  command -v "$sh" > /dev/null 2>&1 || continue
+  check "$sh: pd_versions: terraform's provider selections and the module versions, sorted" \
+    "$([ "$(PDVER_SH=$sh pdver "$PP" "$PDSEL" "$PDMOD")" = "$(printf 'module vpc registry.terraform.io/terraform-aws-modules/vpc/aws 6.9.0\nprovider registry.terraform.io/hashicorp/aws 6.75.0\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
+  check "$sh: pd_versions: no selection is no versions" "$([ "$(PDVER_SH=$sh pdver "$PP" '{"provider_selections":{}}' "$PDMOD")" = none ]; echo $?)"
+done
+pdsel() { printf '%s' "$PDSEL" | jq -c "$1"; }
+check "pd_versions: a jq that fails part-way is no versions" "$([ "$(PDJQ_FAILS=1 pdver "$PP" "$PDSEL" "$PDMOD")" = none ]; echo $?)"
+perl -0pe 's/ > "\$pdv\.tmp" 2> \/dev\/null &&\n    mv/ > "\$pdv.tmp" 2> \/dev\/null;\n    mv/' "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that keeps what a failed jq wrote is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDJQ_FAILS=1 pdver "$TMP/pp-ver.sh" "$PDSEL" "$PDMOD")" != none ]; echo $?)"
+check "pd_versions: a second provider the head selects differs from one alone" \
+  "$([ "$(pdver "$PP" "$PDSEL" '')" != "$(pdver "$PP" "$(pdsel 'del(.provider_selections["registry.terraform.io/hashicorp/random"])')" '')" ]; echo $?)"
+check "pd_versions: another provider version differs" \
+  "$([ "$(pdver "$PP" "$PDSEL" '')" != "$(pdver "$PP" "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "6.74.0"')" '')" ]; echo $?)"
+check "pd_versions: another registry module version differs" "$([ "$(pdver "$PP" "$PDSEL" 'vpc x 6.9.0;')" != "$(pdver "$PP" "$PDSEL" 'vpc x 6.8.0;')" ]; echo $?)"
+check "pd_versions: no module is versions of the providers alone" \
+  "$([ "$(pdver "$PP" "$PDSEL" '' | grep -c '^provider ')" = 2 ] && [ "$(pdver "$PP" "$PDSEL" '' | grep -c '^module ')" = 0 ]; echo $?)"
+PDC=0123456789abcdef0123456789abcdef01234567
+check "pd_versions: a git module is its commit" \
+  "$([ "$(pdver "$PP" "$PDSEL" "m git::https://github.com/o/r?ref=main $PDC;" | grep -c "^module m git::https://github.com/o/r?ref=main $PDC\$")" = 1 ]; echo $?)"
+check "pd_versions: a module record that is not there is no versions" \
+  "$([ "$(PDREC= pdver "$PP" "$PDSEL" '')" = none ]; echo $?)"
+check "pd_versions: a module record cut short is no versions" \
+  "$([ "$(PDREC='module vpc terraform-aws-modules/vpc/aws 6.9.1' pdver "$PP" "$PDSEL" '')" = none ]; echo $?)"
+perl -0pe 's/if \$l\[-2:\] == \["end", ""\] then \$l\[:-2\] else error\("record"\) end/\$l | map(select(. != "" and . != "end"))/' "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that reads a cut module record is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDREC='module vpc terraform-aws-modules/vpc/aws 6.9.1' pdver "$TMP/pp-ver.sh" "$PDSEL" '')" != none ]; echo $?)"
+pdvnone() { # name, terraform's answer, module versions, lock kind or ""
+  check "pd_versions: $1 is no versions" "$([ "$(PDVER_LOCK=${4-} pdver "$PP" "$2" "$3")" = none ]; echo $?)"
+}
+pdvnone "no lock file" "$PDSEL" '' none
+pdvnone "a lock file that is a link" "$PDSEL" '' link
+pdvnone "a terraform that fails" fail ''
+pdvnone "an answer that is no JSON" '{"provider_selections":' ''
+pdvnone "an answer with no selections" '{"terraform_version":"1.17.0"}' ''
+pdvnone "selections that are no object" "$(pdsel '.provider_selections = ["6.75.0"]')" ''
+pdvnone "a selection that is no version" "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "latest"')" ''
+pdvnone "a selection that is null" "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = null')" ''
+pdvnone "a registry module with no resolved version" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws ;'
+pdvnone "a registry module with a null version" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws null;'
+pdvnone "a registry module marked as one on GitHub" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws -;'
+pdvnone "a git module whose commit was not read" "$PDSEL" 'm git::https://github.com/o/r -;'
+pdvnone "a git module known by its ref" "$PDSEL" 'm git::https://github.com/o/r?ref=main main;'
+pdvnone "a git module known by a tag" "$PDSEL" 'm github.com/o/r?ref=v1.0.0 v1.0.0;'
+pdvnone "a module entry of two fields" "$PDSEL" 'vpc registry.terraform.io/terraform-aws-modules/vpc/aws;'
+check "pd_versions: a registry module with no version on one side and null on the other never compare" \
+  "$([ "$(pdver "$PP" "$PDSEL" 'vpc x ;')" = none ] && [ "$(pdver "$PP" "$PDSEL" 'vpc x null;')" = none ]; echo $?)"
+pdvmut() { # name, perl substitution, terraform's answer, module versions, lock kind or ""
+  perl -0pe "$2" "$PP" > "$TMP/pp-ver.sh"
+  check "pd_versions: the mutation $1 is caught" \
+    "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_LOCK=$5 pdver "$TMP/pp-ver.sh" "$3" "$4")" != "$(PDVER_LOCK=$5 pdver "$PP" "$3" "$4")" ]; echo $?)"
+}
+pdvmut "that takes a git module with no commit" 's/\.\[3\] \| test\("\^\[0-9a-f\]\{40\}\$"\)/.[3] | length > 0/' "$PDSEL" 'm git::https://github.com/o/r -;' ''
+pdvmut "that takes a linked lock file" 's/ && \[ ! -L \.terraform\.lock\.hcl \]//' "$PDSEL" '' link
+pdvmut "that takes no selection" 's/ and length > 0 and all\(\.\[\]; ver\)/ and all(.[]; ver)/' '{"provider_selections":{}}' "$PDMOD" ''
+pdvmut "that takes any selection text" 's/ and length > 0 and all\(\.\[\]; ver\)/ and length > 0/' "$(pdsel '.provider_selections["registry.terraform.io/hashicorp/aws"] = "latest"')" '' ''
+pdvmut "that keeps the first selection alone" 's/then to_entries else error\("selections"\)/then to_entries[:1] else error("selections")/' "$PDSEL" '' ''
+pdvmut "without the module versions" 's/, \$ms\[\]\]/]/' "$PDSEL" "$PDMOD" ''
+pdvmut "that takes a registry module with no version" 's/else \.\[3\] \| ver end/else true end/' "$PDSEL" 'vpc x ;' ''
+pdvmut "that takes a git module by a version" 's/if \.\[2\] \| startswith\("git"\) then/if false then/' "$PDSEL" 'm github.com/o/r?ref=v1 1.0.0;' ''
+printf '%s' "$PDSEL" > "$TMP/pdsel-fail.json"
+PDVER_FAILS=1 pdvnone "a terraform that prints selections and fails" "$PDSEL" ''
+perl -0pe 's/    terraform version -json \|\| return 0\n/    terraform version -json\n/' "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that takes a terraform that fails is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_FAILS=1 pdver "$TMP/pp-ver.sh" "$PDSEL" '')" != none ]; echo $?)"
+# The reader takes what terraform reports and reads no line of the lock file itself: with a lock
+# file whose second provider block is indented, and a stubbed terraform that reports both, both
+# are selections, and a copy that parses the lock file by line start keeps one.
+PDLOCK='provider "registry.terraform.io/hashicorp/null" {\n  version = "3.3.2"\n  hashes = [\n    "h1:a",\n  ]\n}\n'
+PDIND='\n  provider "registry.terraform.io/hashicorp/random" {\n    version = "3.9.1"\n    hashes = [\n      "h1:b",\n    ]\n  }\n'
+PDSEL2='{"provider_selections":{"registry.terraform.io/hashicorp/null":"3.3.2","registry.terraform.io/hashicorp/random":"3.9.1"}}'
+PDLINE='s/terraform version -json \|\| return 0\n/sh -c \x27printf "{\\"provider_selections\\":{"; awk "\/^provider \/ {p=\\\$2} \/^  version \/ {printf \\"%s%s:%s\\", s, p, \\\$3; s=\\",\\"}" .terraform.lock.hcl; echo "}}"\x27 || return 0\n/'
+check "pd_versions: the selections are terraform's, not a reading of the lock file's lines" \
+  "$([ "$(PDVER_TEXT="$PDLOCK$PDIND" pdver "$PP" "$PDSEL2" '')" = "$(printf 'provider registry.terraform.io/hashicorp/null 3.3.2\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
+perl -0pe "$PDLINE" "$PP" > "$TMP/pp-ver.sh"
+check "pd_versions: the mutation that parses the lock file by line start is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(PDVER_TEXT="$PDLOCK$PDIND" pdver "$TMP/pp-ver.sh" "$PDSEL2" '')" = 'provider registry.terraform.io/hashicorp/null 3.3.2' ]; echo $?)"
+# That terraform itself reads an indented provider block as a selection needs the real terraform:
+# these cases run where one is installed and are skipped elsewhere, the Test workflow included,
+# which installs none. The stubbed cases above hold the rule there.
+if command -v terraform > /dev/null 2>&1 && CHECKPOINT_DISABLE=1 terraform version -json 2> /dev/null | jq -e '.provider_selections | type == "object"' > /dev/null 2>&1; then
+  pdreal() { # script, lock file content -> the versions file, or "none"
+    local d="$TMP/pdreal"; rm -rf "$d"; mkdir -p "$d/plan/out" "$d/plan/state" "$d/ex"; printf '%b' "$2" > "$d/ex/.terraform.lock.hcl"
+    echo end > "$d/plan/state/k.modules"
+    { sed -n "/^PDVER_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_versions() {/,/^}$/p' "$1"
+      echo 'set_env() { TFENV=(env CHECKPOINT_DISABLE=1); }; left() { echo "$1"; }; run_capped() { local o=$2; shift 2; "$@" > "$o"; }'
+      printf 'PLAN=%q; cd %q && pd_versions k\n' "$d/plan" "$d/ex"; } > "$d/run.sh"
+    bash "$d/run.sh" 2> /dev/null
+    if [ -e "$d/plan/out/k-versions.txt" ]; then grep -vx end "$d/plan/out/k-versions.txt"; else echo none; fi
+  }
+  check "pd_versions, real terraform: an indented provider block is a selection" \
+    "$([ "$(pdreal "$PP" "$PDLOCK$PDIND")" = "$(printf 'provider registry.terraform.io/hashicorp/null 3.3.2\nprovider registry.terraform.io/hashicorp/random 3.9.1')" ]; echo $?)"
+  check "pd_versions, real terraform: and differs from the lock file without it" "$([ "$(pdreal "$PP" "$PDLOCK$PDIND")" != "$(pdreal "$PP" "$PDLOCK")" ]; echo $?)"
+  check "pd_versions, real terraform: a lock file terraform cannot read is no versions" "$([ "$(pdreal "$PP" 'provider "x" {\n')" = none ]; echo $?)"
+  check "pd_versions, real terraform: a provider with no version is no versions" "$([ "$(pdreal "$PP" 'provider "registry.terraform.io/hashicorp/null" {\n}\n')" = none ]; echo $?)"
+  # a copy that reads only blocks at the start of a line, as a line parser does, misses the block
+  perl -0pe "$PDLINE" "$PP" > "$TMP/pp-ver.sh"
+  check "pd_versions, real terraform: the mutation that parses the lock file by line start is caught" \
+    "$( ! cmp -s "$PP" "$TMP/pp-ver.sh" && [ "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK$PDIND")" = "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK")" ] && [ "$(pdreal "$TMP/pp-ver.sh" "$PDLOCK")" != none ]; echo $?)"
+else echo "skip pd_versions, real terraform: no terraform that reports provider selections (the stubbed cases hold the rule)"; fi
 
 pdjmut() { # name, perl substitution, case jq update, schema file or "", the result the real comparison gives
   local m; m="$(printf '%s\n' "$PDJ" | perl -0pe "$2")"
@@ -1832,7 +2223,7 @@ pdjmut "without actions" 's/\{actions, after,/{after,/' '.resource_changes[0].ch
 pdjmut "without after_sensitive" 's/, after_sensitive, replace_paths\}/, replace_paths}/' '.resource_changes[0].change.after_sensitive = {name: true}' "" 'differs aws_x.this'
 pdjmut "without replace_paths" 's/, replace_paths\}/}/' '.resource_changes[0].change.replace_paths = [["name"]]' "" 'differs aws_x.this'
 pdjmut "without the outputs" 's/\| "output\.\\\(\.\)"\]/| empty]/' '.output_changes.o.after = "w"' "" 'differs output.o'
-pdjmut "without the deferred check" 's/\n  elif \(\(\.deferred_changes \/\/ \[\]\) \| length\) > 0 then "deferred"//' '.deferred_changes = [{reason: "x"}]' "" unknown
+pdjmut "without the deferred check" 's/\n  elif \(\.deferred_changes \| some\) then "deferred"//' '.deferred_changes = [{reason: "x"}]' "" unknown
 pdjmut "without the marker check" 's/ or \(\.change\.after_sensitive \| marker \| not\)//' '.resource_changes[0].change.after_sensitive = true' "" unknown
 pdjmut "that takes an optional attribute as computed-only" 's/\(\.optional \| not\)/true/' '.resource_changes[0].change.after_unknown.tags = true | .configuration.root_module.resources[0].expressions.tags = {references: ["aws_y.z.id"]}' "" unknown
 pdjmut "that ignores what the configuration sets" 's/\(\$ex != null and \(\$set \| not\) and \$v == true\)\)\)/true))/' \
@@ -1891,7 +2282,7 @@ pdboth "a block key before a configured key names configured, whatever the key o
 pdjmut "that names the reason of the first key only" 's/else \[\(\$u \| to_entries\[\]\) as \$e \| select\(([^\n]*)\n([^\n]*)\]\n          \| if \. == \[\] then "configured" else first_reason end end/else first((\$u | to_entries[]) as \$e | select($1\n$2) \/\/ "configured" end/' '.resource_changes[0].change.after_unknown = ({rule: [{v: true}]} + (.resource_changes[0].change.after_unknown | del(.rule)) + {name: true})' "" "unknown configured"
 pdjmut "that names a resource with no configuration configured" 's/if \$ex == null then "config"/if false then "config"/' '.resource_changes[0].change.after_unknown.tags = true | del(.configuration)' "" "unknown config"
 pdjmut "that names an errored plan marker" 's/\.errored == true or \(\.resource_changes \| type\) != "array" then "errored"/false then "errored"/' '.errored = true | .resource_changes[0].change.after_unknown = true' "" "unknown errored"
-pdjmut "that names a deferred plan marker" 's/> 0 then "deferred"/> 0 and false then "deferred"/' '.deferred_changes = [{reason: "x"}] | .resource_changes[0].change.after_unknown = true' "" "unknown deferred"
+pdjmut "that names a deferred plan marker" 's/some\) then "deferred"/some) and false then "deferred"/' '.deferred_changes = [{reason: "x"}] | .resource_changes[0].change.after_unknown = true' "" "unknown deferred"
 pdjmut "that names a marker that is no object configured" 's/then "marker"/then empty/' '.resource_changes[0].change.after_unknown = true' "" "unknown marker"
 
 # The runner phases of the plan diff, from a copy without the container check: diff-init adds the
@@ -1938,6 +2329,75 @@ check "runner phases: two edited examples are both compared in the mixed tree" \
 nocont "$PP" | perl -0pe 's/read-tree "\$HEADSHA"/read-tree ""/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that reads no head for the second example is caught" \
   "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdtwo "$TMP/pp-runner-m.sh" | sed -n 2p)" != 'plan-diff: equal' ]; echo $?)"
+# An example the change does not edit has no mixed tree, and the diff-plan container mounts a
+# tmpfs there over a read-only volume: diff-init leaves the directory, empty, and a later edited
+# example still gets its tree. The versions of the two sides are read in the diff phase.
+pdmixed() { # script copy -> what diff-init of an unchanged example leaves, then the diff of each example
+  local R i=0 e; R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$pdu" "$R/clone"
+  rp() { PATH="$TMP/pdbin:/usr/bin:/bin" PLAN_PASS_AWS_ACCESS_KEY_ID=ASIAFIXTUREFIXTURE01 PLAN_PASS_AWS_SECRET_ACCESS_KEY=s3cr3t-value-xyz \
+    PLAN_PASS_AWS_SESSION_TOKEN=tok-fixture bash "$1" plan "$R" demo --role-arn "$ROLE" --mode runner "${@:2}" 2>&1; }
+  PATH="$TMP/pdbin:/usr/bin:/bin" bash "$PP" g0 "$R" > /dev/null
+  rp "$1" --phase init examples/same examples/edited > /dev/null
+  for e in same edited; do i=$((i + 1)); rp "$1" --phase plan --index "$i" --base "$PDBASE" "examples/$e" > /dev/null; done
+  rp "$1" --phase diff-init --index 1 --base "$PDBASE" examples/same > /dev/null
+  if [ -d "$R/mixed" ] && [ -z "$(ls -A "$R/mixed")" ]; then echo "mixed: empty directory"; else echo "mixed: $([ -e "$R/mixed" ] && echo other || echo absent)"; fi
+  rp "$1" --phase diff-init --index 2 --base "$PDBASE" examples/edited > /dev/null
+  echo "mixed tree: $([ -f "$R/mixed/main.tf" ] && [ -f "$R/mixed/variables.tf" ] && echo the head module || echo no module)"
+  rp "$1" --phase diff-plan --index 1 examples/same > /dev/null; rp "$1" --phase diff-plan --index 2 examples/edited > /dev/null
+  rp "$1" --phase diff --index 1 examples/same | head -n 1; rp "$1" --phase diff --index 2 examples/edited | head -n 1
+}
+pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'
+check "runner phases: diff-init of an unchanged example leaves an empty mixed directory, and an edited example after it its tree" \
+  "$([ "$(pdmixed "$TMP/pp-runner.sh")" = "$(printf 'mixed: empty directory\nmixed tree: the head module\nplan-diff: equal\nplan-diff: equal')" ]; echo $?)"
+nocont "$PP" | perl -0pe 's/  mkdir -p "\$RUN\/mixed"\n//' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation without the mixed directory is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdmixed "$TMP/pp-runner-m.sh" | head -n 1)" = 'mixed: absent' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/  rmdir "\$RUN\/mixed" 2> \/dev\/null[^\n]*\n//' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that takes the empty directory for the mixed tree is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdmixed "$TMP/pp-runner-m.sh" | sed -n 2p)" = 'mixed tree: no module' ]; echo $?)"
+echo 6.1.0 > "$TMP/pd/lockver-base"
+check "runner phases: another provider version at the merge base is unknown versions" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: unknown versions' ] && [ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = 'plan-diff: unknown versions' ]; echo $?)"
+rm -f "$TMP/pd/lockver-base"; echo 6.1.0 > "$TMP/pd/lockver-mixed"
+check "runner phases: another provider version in the mixed tree is unknown versions" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = 'plan-diff: unknown versions' ]; echo $?)"
+rm -f "$TMP/pd"/lockver-*
+nocont "$PP" | perl -0pe 's/  pd_versions "\$key-base"\n//' > "$TMP/pp-runner-m.sh"
+check "runner phases: a copy that reads no versions of the merge base side gives no equal" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+# A plan that fails or stops can leave a saved plan: only one that planned is compared.
+pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'; : > "$TMP/pd/planfail-base"
+check "runner phases: a merge base plan that fails after saving is not compared" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: not-run base-plan' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/\$PLAN\/saved\/\$key-base\.planned/\$PLAN\/saved\/\$key-base.tfplan/' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that compares any saved merge base plan is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+rm -f "$TMP/pd"/planfail-*; : > "$TMP/pd/planfail-mixed"
+check "runner phases: a mixed tree plan that fails after saving is not compared" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/edited)" = 'plan-diff: not-run head-module-plan' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/ \|\| \[ -f "\$PLAN\/saved\/\$hk\.planned" \]; \}/ || [ -f "\$PLAN\/saved\/\$hk.tfplan" ]; }/' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that compares any saved mixed tree plan is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/edited | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+rm -f "$TMP/pd"/planfail-*
+# The module versions reach the comparison: another registry version, or another commit behind
+# one git ref, is never compared, and a record cut short is none.
+pdset '{"bucket":"x"}' '{"bucket":"x"}' '{"bucket":"x"}'
+echo 6.9.10 > "$TMP/pd/modver-base"; echo 6.9.10 > "$TMP/pd/modver-head"
+check "runner phases: the same registry module version at both is equal" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+echo 6.9.1 > "$TMP/pd/modver-head"
+check "runner phases: another registry module version is unknown versions" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/ push \@v, "module \$k \$s \$_->\{Version\}";//' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that drops the registry module versions is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+rm -f "$TMP/pd"/modver-*; echo one > "$TMP/pd/gitmod-base"; echo two > "$TMP/pd/gitmod-head"
+check "runner phases: another commit behind the same git ref is unknown versions" \
+  "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: unknown versions' ]; echo $?)"
+nocont "$PP" | perl -0pe 's/commit\(\$r, \$mr\); next/"0" x 40; next/' > "$TMP/pp-runner-m.sh"
+check "runner phases: the mutation that reads no commit is caught" \
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && [ "$(pdphases "$TMP/pp-runner-m.sh" examples/same | head -n 1)" = 'plan-diff: equal' ]; echo $?)"
+rm -f "$TMP/pd"/gitmod-*
 # A diff-init that left no decision is no evidence, and a merge base that is not a full SHA is
 # never handed to git once the base worktree exists.
 pdmark() { # script copy, marker to remove -> the diff phase's output
@@ -2029,7 +2489,50 @@ g2e() { printf ',{"Key":"%s","Source":"%s","Dir":"%s"}' "$1" "$2" "$GM/$3"; }
   g2e eks.ng.data ../../../.. ..
   printf ',{"Key":"eks.ng.ws","Source":"../../../../../clone/modules/y","Dir":"%s"}' "$G/clone/modules/y"
   printf ']}\n'; } > "$GM/modules.json"
-g2run() { perl -MJSON::PP -MCwd=realpath -e "$(g2pl "$1")" "$G/clone/examples/ex" "$G/clone" "$GM/modules.json" "$GM" laptop; }
+# A modules.json the reader dies on is a G2 hit, never a list with no modules and no versions.
+postinit() { # script copy -> what post_init prints for such a file
+  local d="$TMP/postinit"; rm -rf "$d"; mkdir -p "$d/plan/data/k/modules" "$d/plan/out" "$d/ex"
+  : > "$d/ex/.terraform.lock.hcl"; echo '{"Modules":' > "$d/plan/data/k/modules/modules.json"
+  { sed -n '/^post_init() {/,/^}$/p' "$1"
+    printf 'lock_hits() { :; }; PLAN=%q; CROOT=%q; GMODE=laptop; GATES_PL=; post_init k %q\n' "$d/plan" "$d" "$d/ex"; } > "$d/run.sh"
+  bash "$d/run.sh" 2> /dev/null
+}
+check "G2: a modules.json the reader dies on is refused" "$(postinit "$PP" | grep '^G2 .*/modules/modules\.json:0$' > /dev/null; echo $?)"
+perl -pe 's/ \|\| echo "G2 \$M\/modules\.json:0"$//' "$PP" > "$TMP/mut/g2-reader-status.sh"
+check "mutation g2-reader-status is caught" \
+  "$( ! cmp -s "$PP" "$TMP/mut/g2-reader-status.sh" && [ -z "$(postinit "$TMP/mut/g2-reader-status.sh")" ]; echo $?)"
+# The module record: every module version or commit, closed by "end", or no record and a hit.
+mrec() { # script, module source, checkout ("git", "link", "none"), "blocked" or "" -> output, then the record
+  local d="$TMP/mrec" m; rm -rf "$d"; m="$d/plan/data/k/modules"; mkdir -p "$m/m" "$d/plan/out" "$d/plan/state" "$d/ex"
+  : > "$d/ex/.terraform.lock.hcl"; echo x > "$m/m/f"
+  case "$3" in git|link) git init -q "$m/m" && git -C "$m/m" add f && git -C "$m/m" -c user.name=t -c user.email=t@example.invalid commit -qm c
+    git -C "$m/m" rev-parse HEAD > "$d/commit"; [ "$3" = git ] || { mv "$m/m/.git" "$d/gitdir"; ln -s "$d/gitdir" "$m/m/.git"; } ;; esac
+  printf '{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"m","Source":"%s","Version":"6.9.10","Dir":"%s"}]}' "$2" "$m/m" > "$m/modules.json"
+  [ "${4-}" != blocked ] || mkdir "$d/plan/state/k.modules.tmp"
+  [ "${4-}" != nodir ] || rm -rf "$m"
+  { sed -n '/^post_init() {/,/^}$/p' "$1"
+    printf 'lock_hits() { :; }; PLAN=%q; CROOT=%q; GMODE=runner; GATES_PL=; post_init k %q\n' "$d/plan" "$d" "$d/ex"; } > "$d/run.sh"
+  bash "$d/run.sh" 2> /dev/null
+  cat "$d/plan/state/k.modules" 2> /dev/null || echo "no record"
+}
+MRG='git::https://github.com/o/r?ref=main'
+check "module record: a registry version" \
+  "$([ "$(mrec "$PP" terraform-aws-modules/s3-bucket/aws none | tail -n 2)" = "$(printf 'module m terraform-aws-modules/s3-bucket/aws 6.9.10\nend')" ]; echo $?)"
+o="$(mrec "$PP" "$MRG" git | tail -n 2)"
+check "module record: a git module is the commit checked out" "$([ "$o" = "$(printf 'module m %s %s\nend' "$MRG" "$(cat "$TMP/mrec/commit")")" ]; echo $?)"
+for c in none link; do
+  check "module record: a git module with checkout $c has no commit" \
+    "$([ "$(mrec "$PP" "$MRG" "$c" | tail -n 2)" = "$(printf 'module m %s -\nend' "$MRG")" ]; echo $?)"
+done
+check "module record: an example with no module directory has an empty record" \
+  "$([ "$(mrec "$PP" x none nodir | tail -n 1)" = end ] && [ "$(wc -l < "$TMP/mrec/plan/state/k.modules" | tr -d ' ')" = 1 ]; echo $?)"
+o="$(mrec "$PP" terraform-aws-modules/s3-bucket/aws none blocked)"
+check "module record: one that cannot be written is a G2 hit and no record" \
+  "$([ "$(printf '%s\n' "$o" | grep -c '^G2 .*/modules/modules\.json:0$')" = 1 ] && [ "$(printf '%s\n' "$o" | tail -n 1)" = 'no record' ]; echo $?)"
+perl -0pe 's/ && !-l \$g / /' "$PP" > "$TMP/mut/mrec-link.sh"
+check "module record: the mutation that follows a linked checkout is caught" \
+  "$( ! cmp -s "$PP" "$TMP/mut/mrec-link.sh" && [ "$(mrec "$TMP/mut/mrec-link.sh" "$MRG" link | tail -n 2 | head -n 1)" != "module m $MRG -" ]; echo $?)"
+g2run() { perl -MJSON::PP -MCwd=realpath -e "$(g2pl "$1")" "$G/clone/examples/ex" "$G/clone" "$GM/modules.json" "$GM" laptop "$TMP/g2.rec"; }
 out="$(g2run "$PP")"
 check "G2: the program is taken from the script" "$([ -n "$(g2pl "$PP")" ]; echo $?)"
 for k in eks.ng eks.ng.user_data ng.user_data db; do
@@ -2043,7 +2546,7 @@ done
 G3="$TMP/g2real/ex"; GR="$G3/.terraform/modules"
 mkdir -p "$GR/ng/modules/eks-managed-node-group" "$GR/ng/modules/_user_data" "$G3/.terraform/up"
 printf '%s\n' '{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"ng","Source":"registry.terraform.io/terraform-aws-modules/eks/aws//modules/eks-managed-node-group","Version":"21.29.0","Dir":".terraform/modules/ng/modules/eks-managed-node-group"},{"Key":"ng.user_data","Source":"../_user_data","Dir":".terraform/modules/ng/modules/_user_data"}]}' > "$GR/modules.json"
-g2real() { perl -MJSON::PP -MCwd=realpath -e "$(g2pl "$PP")" "$G3" "$G3" "$GR/modules.json" "$GR" laptop; }
+g2real() { perl -MJSON::PP -MCwd=realpath -e "$(g2pl "$PP")" "$G3" "$G3" "$GR/modules.json" "$GR" laptop "$TMP/g2.rec"; }
 out="$(g2real)"
 check "G2: the real eks modules.json with relative Dir values passes" "$(lacks "$out" 'G2 ')"
 check "G2: the real eks modules.json records the version" \
@@ -2812,6 +3315,7 @@ check_record_size() { :; }
 left() { if [ -e "$W/left0" ]; then echo 0; else echo 100; fi; }
 in_runner() { # output file, docker arguments; the last is the example
   local outf=$1 ex="${!#}"
+  runner_status=${PDHOST_STATUS:-0}
   case "$ex" in
     */eq) printf 'plan-diff: equal\nplan-diff-json: {"addresses":["module.b.aws_x.y","bad name"],"module_calls":{"b":"../../","r":"git::x"}}\n' >> "$outf" ;;
     */differs) echo 'plan-diff: differs module.b.aws_x.y' >> "$outf" ;;
@@ -2819,18 +3323,19 @@ in_runner() { # output file, docker arguments; the last is the example
     */nojson) echo 'plan-diff: equal' >> "$outf" ;;
     */unk) echo 'plan-diff: unknown block' >> "$outf" ;;
     */bare) echo 'plan-diff: unknown' >> "$outf" ;;
+    */ver) echo 'plan-diff: unknown versions' >> "$outf" ;;
   esac
 }
 EOF
     sed -n "/^clean_addresses='/,/ else {} end)'\$/p" "$1"
-    echo 'set -- examples/eq examples/differs examples/grammar examples/nojson examples/nocall examples/inside examples/unplanned examples/noaddr examples/unk examples/bare; examples=("$@")'
+    echo 'set -- examples/eq examples/differs examples/grammar examples/nojson examples/nocall examples/inside examples/unplanned examples/noaddr examples/unk examples/bare examples/ver; examples=("$@")'
     sed -n '/^reaches_jq=/,/^# Merge base re-run, only for the code-errors, and the plan diffs/p' "$1" | sed '$d'
     echo 'echo "diffs ${diffs[*]:-}" > "$W/diffs"'
     sed -n '/^pdiff_re=/,/^done$/p' "$1"
     sed -n '/^assemble_record() {/,/^}$/p' "$1"
     echo 'assemble_record "$@"'; } > "$d/run.sh"
   local i=0 e
-  for e in eq differs grammar nojson nocall inside unplanned noaddr unk bare; do
+  for e in eq differs grammar nojson nocall inside unplanned noaddr unk bare ver; do
     i=$((i + 1)); printf 'example: examples/%s\nplan: planned\n' "$e" > "$d/block.$i"
     case "$e" in
       nocall) echo '{"addresses":["aws_x.y"],"module_calls":{}}' > "$d/rec/addresses-$i.json" ;;
@@ -2851,13 +3356,26 @@ pduntrusted() { # script, file
 }
 o="$(pdhost "$RP")"
 check "plan diff host: a planned head with its addresses that calls a plan diff directory, and no other, gets a plan diff" \
-  "$(grep -qx 'diffs 1 2 3 4 9 10' "$SW/pdhost/diffs"; echo $?)"
+  "$(grep -qx 'diffs 1 2 3 4 9 10 11' "$SW/pdhost/diffs"; echo $?)"
 check "plan diff host: each line joins its own block, in its grammar (an unknown with its reason token) or as not-run show (a bare unknown)" \
-  "$([ "$(printf '%s\n' "$o" | grep -E '^(host example|plan-diff)' | tr '\n' '|')" = 'host example 1: examples/eq|plan-diff: equal|host example 2: examples/differs|plan-diff: differs module.b.aws_x.y|host example 3: examples/grammar|plan-diff: not-run show|host example 4: examples/nojson|plan-diff: not-run show|host example 5: examples/nocall|host example 6: examples/inside|host example 7: examples/unplanned|host example 8: examples/noaddr|host example 9: examples/unk|plan-diff: unknown block|host example 10: examples/bare|plan-diff: not-run show|' ]; echo $?)"
+  "$([ "$(printf '%s\n' "$o" | grep -E '^(host example|plan-diff)' | tr '\n' '|')" = 'host example 1: examples/eq|plan-diff: equal|host example 2: examples/differs|plan-diff: differs module.b.aws_x.y|host example 3: examples/grammar|plan-diff: not-run show|host example 4: examples/nojson|plan-diff: not-run show|host example 5: examples/nocall|host example 6: examples/inside|host example 7: examples/unplanned|host example 8: examples/noaddr|host example 9: examples/unk|plan-diff: unknown block|host example 10: examples/bare|plan-diff: not-run show|host example 11: examples/ver|plan-diff: unknown versions|' ]; echo $?)"
 check "plan diff host: an equal one's addresses and local calls through clean_addresses" \
   "$(jq -e '. == {addresses: ["module.b.aws_x.y"], module_calls: {b: "../../"}}' "$SW/pdhost/rec/plan-diff-1.json" > /dev/null 2>&1; echo $?)"
+for s in 137 124 1; do
+  o="$(PDHOST_STATUS=$s pdhost "$RP")"
+  check "plan diff host: a comparison container that ends with $s is not-run show, whatever it printed" \
+    "$([ "$(printf '%s\n' "$o" | grep -c '^plan-diff: not-run show$')" = 7 ] && [ "$(printf '%s\n' "$o" | grep -c '^plan-diff:')" = 7 ] && [ ! -e "$SW/pdhost/rec/plan-diff-1.json" ]; echo $?)"
+done
+perl -0pe 's/  \[ "\$runner_status" -eq 0 \] \|\| line=[^\n]*\n//' "$RP" > "$SW/pdh-mut.sh"
+check "plan diff host: the mutation that takes what a killed container printed is caught" \
+  "$( ! cmp -s "$RP" "$SW/pdh-mut.sh" && PDHOST_STATUS=137 pdhost "$SW/pdh-mut.sh" | grep -x 'plan-diff: equal' > /dev/null; echo $?)"
+inr() { # script -> the status in_runner reports for a container that ended with 137
+  { sed -n '/^in_runner() {/,/^}$/p' "$1"; echo 'docker() { :; }; capture_runner() { return 137; }; runner=x; in_runner o; echo "$runner_status"'; } > "$SW/inr.sh"
+  bash "$SW/inr.sh"
+}
+check "plan diff host: in_runner reports how its container ended" "$([ "$(inr "$RP")" = 137 ]; echo $?)"
 o="$(PDHOST_LEFT0=1 pdhost "$RP")"
-check "plan diff host: no budget left is not-run budget" "$([ "$(printf '%s\n' "$o" | grep -c '^plan-diff: not-run budget$')" = 6 ]; echo $?)"
+check "plan diff host: no budget left is not-run budget" "$([ "$(printf '%s\n' "$o" | grep -c '^plan-diff: not-run budget$')" = 7 ]; echo $?)"
 printf 'plan: planned\nplan-diff: equal\nscope: .\n' > "$SW/forged.txt"
 check "plan diff host: a plan-diff line a plan container printed is dropped" \
   "$(pduntrusted "$RP" "$SW/forged.txt" | grep -q '^plan-diff' && echo 1 || echo 0)"
@@ -2866,7 +3384,7 @@ pdhmut() { # name, perl substitution, case function over the mutated output in $
   local o; o="$(pdhost "$SW/pdh-mut.sh")"
   check "plan diff host: the mutation $1 is caught" "$( ! cmp -s "$RP" "$SW/pdh-mut.sh" && "$3" "$o"; echo $?)"
 }
-pdh_sel() { ! grep -qx 'diffs 1 2 3 4 9 10' "$SW/pdhost/diffs"; }
+pdh_sel() { ! grep -qx 'diffs 1 2 3 4 9 10 11' "$SW/pdhost/diffs"; }
 pdh_grammar() { printf '%s\n' "$1" | grep -q 'same as before'; }
 pdh_clean() { ! jq -e '. == {addresses: ["module.b.aws_x.y"], module_calls: {b: "../../"}}' "$SW/pdhost/rec/plan-diff-1.json" > /dev/null 2>&1; }
 pdh_token() { ! printf '%s\n' "$1" | grep -qx 'plan-diff: unknown block' || printf '%s\n' "$1" | grep -qx 'plan-diff: unknown'; }
@@ -3030,7 +3548,8 @@ d="$(hrec pd 'host example 1: examples/a' 'plan: planned | Plan: 1 to add, 0 to 
   'host example 2: examples/b' 'plan: planned-no-changes' 'plan-diff: differs module.b.aws_x.y output.secret_name' \
   'host example 3: examples/c' 'plan: planned-no-changes' 'plan-diff: not-run absent-at-base' \
   'host example 4: examples/d' 'plan: budget' \
-  'host example 5: examples/e' 'plan: planned-no-changes' 'plan-diff: unknown configured')"
+  'host example 5: examples/e' 'plan: planned-no-changes' 'plan-diff: unknown configured' \
+  'host example 6: examples/f' 'plan: planned-no-changes' 'plan-diff: unknown versions')"
 echo '{"addresses":["module.b.aws_x.y","bad address"],"module_calls":{"b":"../../","reg":"terraform-aws-modules/x/aws"}}' > "$d/plan-diff-1.json"
 echo '{"addresses":["module.b.aws_x.y"]}' > "$d/addresses-1.json"
 check "hosted-record: plan diffs are kept with an equal one's addresses, and no name of a difference" \
@@ -3039,7 +3558,8 @@ check "hosted-record: plan diffs are kept with an equal one's addresses, and no 
      and .examples[2].plan_diff == {result: "not-run", reason: "absent-at-base", addresses: [], module_calls: {}}
      and (.examples[0] | has("module_calls") | not)
      and (.examples[3] | has("plan_diff") | not)
-     and .examples[4].plan_diff == {result: "unknown", reason: "configured", addresses: [], module_calls: {}}' | grep -qx 0 && ! grep -q secret_name "$TMP/hr.json"; echo $?)"
+     and .examples[4].plan_diff == {result: "unknown", reason: "configured", addresses: [], module_calls: {}}
+     and .examples[5].plan_diff == {result: "unknown", reason: "versions", addresses: [], module_calls: {}}' | grep -qx 0 && ! grep -q secret_name "$TMP/hr.json"; echo $?)"
 cp "$TMP/hr.json" "$TMP/hp-pd.json"
 check "host-pass: a hosted record with plan diffs is accepted" "$([ "$(hp "$TMP/hp-pd.json")" = ok ] && echo 0 || echo 1)"
 for u in '.examples[1].plan_diff.result = "same"' '.examples[2].plan_diff.reason = "because"' '.examples[1].plan_diff.reason = "show"' \
@@ -3054,7 +3574,7 @@ hrefused "a plan-diff line outside the grammar" "$(hrec pdbad 'host example 1: e
 hrefused "a not-run plan diff with a free reason" "$(hrec pdwhy 'host example 1: examples/a' 'plan: planned-no-changes' 'plan-diff: not-run account 123456789012')" "a plan-diff line outside the grammar"
 hrefused "an unknown plan diff with no reason token" "$(hrec pdbare 'host example 1: examples/a' 'plan: planned-no-changes' 'plan-diff: unknown')" "a plan-diff line outside the grammar"
 hrefused "an unknown plan diff with a free reason" "$(hrec pdfree 'host example 1: examples/a' 'plan: planned-no-changes' 'plan-diff: unknown account 123456789012')" "a plan-diff line outside the grammar"
-perl -pe 's/elif test\("\^unknown \(errored[^"]*\$"\)/elif test("^unknown")/' "$HR" > "$TMP/hr-mut.sh"
+perl -pe 's/elif test\("\^unknown \(versions[^"]*\$"\)/elif test("^unknown")/' "$HR" > "$TMP/hr-mut.sh"
 rm -f "$TMP/hr.json"; bash "$TMP/hr-mut.sh" --record "$TMP/hr-pdfree" --head "$HH" --merge-base "$HM" --out "$TMP/hr.json" 2> /dev/null
 check "mutation hosted-record-plan-diff-reason is caught" "$( ! cmp -s "$HR" "$TMP/hr-mut.sh" && [ -e "$TMP/hr.json" ]; echo $?)"
 HPR="$(printf '%s\n' "$HPJ" | perl -pe 's/elif \.result == "unknown" then \.reason \| IN\([^)]*\)/elif .result == "unknown" then true/')"
