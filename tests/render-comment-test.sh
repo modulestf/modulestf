@@ -1550,19 +1550,35 @@ $(bt T-005 lifecycle-change unverifiable), $(bt T-006 literal-argument-change un
 }
 ordinary_case "behaviour: over five unverified triggers render one line per category count" t_bgroups
 # A file outside HCL that no level verifies is left to the repository's tests: no section 5 row,
-# no rule 4 gap, one note line after the evidence paragraph.
+# no rule 4 gap, one paragraph under the evidence paragraph that says no test is known to cover it.
+untested() { printf 'No test is known to cover what changed outside Terraform in %s. A passing check or test run does not show that any test runs it.' "$1"; }
 RUN1='.check_runs = [{app_slug: "ci", check_suite_id: 2, conclusion: "success", id: 1, status: "completed"}]'
 t_cigated() {
   render "$NONE" "" "$(checks cig pass "$RUN1")" "$(brun cig "[$(bt T-001 non-hcl-dependency unverifiable), $(bt T-002 non-hcl-dependency unverifiable)]" '[]')"
-  grep -qxF "Changes outside Terraform the Checks signal gates, with no test run of them read: 2." "$O/comment.md" \
+  grep -qxF "$(untested '`main.tf`')" "$O/comment.md" \
     && ! grep -q '^- Behaviour change at ' "$O/comment.md" && ! grep -q 'ladder rule 4' "$O/comment.md"
 }
 ordinary_case "behaviour: non-hcl-dependency triggers are left to the repository's tests" t_cigated
+t_untested_tier() { # never COMPACT, so the line is in every body such a run renders
+  t_cigated && printf '%s' "$MSG" | grep -q ', tier STANDARD$' && [ "$(verdict)" = "approve with nits COMMENT" ]
+}
+ordinary_case "behaviour: a run with a change no test is known to cover is STANDARD, approve with nits" t_untested_tier
+t_untested_names() { # sorted, at most three, a name outside the charset withheld, under the module root
+  render "$NONE" "" "$(checks untn pass "$RUN1")" "$(brun untn "[$(jq -nc '["b.py", "a.py", "a.py", "c d.py", "e.py"] | to_entries
+    | map({id: "T-00\(.key + 1)", file: .value, line: (.key + 1), category: "non-hcl-dependency", state: "unverifiable"}) | .[]' | paste -sd, -)]" '[]')"
+  grep -qxF "$(untested '`a.py`, `b.py`, name withheld, +1')" "$O/comment.md"
+}
+ordinary_case "behaviour: the files no test is known to cover are named once each, at most three" t_untested_names
+t_untested_prefix() {
+  render "$NONE" "$(host untp '.prefix = "modules/x"')" "$(checks untp pass "$RUN1")" "$(brun untp "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
+  grep -qxF "$(untested '`modules/x/main.tf`')" "$O/comment.md"
+}
+ordinary_case "behaviour: a file no test is known to cover is named under the module root" t_untested_prefix
 # With no check run and no status on the head there is no test evidence: the trigger stays a gap.
 t_cinone() {
   render "$NONE" "" "$(checks cin pass)" "$(brun cin "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
   grep -q '^- Behaviour change at ' "$O/comment.md" && grep -q 'ladder rule 4' "$O/comment.md" \
-    && ! grep -q "the Checks signal gates" "$O/comment.md"
+    && ! grep -q "No test is known to cover" "$O/comment.md"
 }
 ordinary_case "behaviour: with no check on the head, non-hcl-dependency triggers stay gaps" t_cinone
 # The test pass (test-pass.md): its result marks the Python non-hcl-dependency triggers of the tested
@@ -1575,25 +1591,26 @@ trun() { # name, tests json -> run file with two Python triggers in functions/ a
 }
 t_tests_pass() {
   render "$NONE" "" "$(checks tp pass)" "$(trun pass '{dir: "functions", result: "passed 10"}')"
-  grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; changes outside Terraform they cover: 2.' "$O/comment.md" \
-    && grep -qF 'other/x.py' "$O/comment.md" && ! grep -qF 'functions/app.py' "$O/comment.md" && [ "$(rule)" = 4 ]
+  grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; changes outside Terraform in that directory: 2.' "$O/comment.md" \
+    && grep -qF 'other/x.py' "$O/comment.md" && grep -qxF "$(untested '`functions/app.py`, `functions/util.py`')" "$O/comment.md" && [ "$(rule)" = 4 ]
 }
 if ordinary_cases; then
   t_tests_pass; check "tests: passed marks the tested directory's triggers, no gap; another directory stays a gap" $?
-  grep -qF ', 2 tested by the unit tests, 0 reported in a finding, ' "$O/comment.md"
+  grep -qF ', 2 beside passed unit tests, 0 reported in a finding, ' "$O/comment.md"
   check "tests: the evidence line counts the tested triggers" $?
 fi
 t_tests_all() {
   render "$NONE" "" "$(checks ta pass)" "$(runf t-all '.behaviour = {status: "ran", reason: null, claims: [], capped: 0,
     triggers: ['"$(pyt T-001 app.py)"']} | .tests = {dir: ".", result: "passed 3"}')"
-  [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; changes outside Terraform they cover: 1.' "$O/comment.md"
+  [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; changes outside Terraform in that directory: 1.' "$O/comment.md" && grep -qxF "$(untested '`app.py`')" "$O/comment.md"
 }
 ordinary_case "tests: passed at the module root with no other gap is approve with nits, the cap of a change outside Terraform" t_tests_all
 t_tests_fail() {
   render "$NONE" "" "$(checks tf pass)" "$(trun fail '{dir: "functions", result: "failed 2"}')"
   [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] \
     && grep -qxF 'Unit tests of `functions` in the isolated runner: failed 2; changes outside Terraform they refute: 2.' "$O/comment.md" \
-    && grep -qF -- '- [ ] Behaviour change at `functions/app.py:1` (non-hcl-dependency): the evidence refutes it.' "$O/comment.md"
+    && grep -qF -- '- [ ] Behaviour change at `functions/app.py:1` (non-hcl-dependency): the evidence refutes it.' "$O/comment.md" \
+    && ! grep -qF "No test is known to cover" "$O/comment.md"
 }
 ordinary_case "tests: failed refutes the tested directory's triggers, a block at rule 2" t_tests_fail
 t_tests_error() {
@@ -1605,8 +1622,8 @@ t_tests_error() {
 ordinary_case "tests: an error result renders as no test pass at all" t_tests_error
 t_tests_ci() {
   render "$NONE" "" "$(checks tc pass "$RUN1")" "$(trun ci '{dir: "functions", result: "passed 4"}')"
-  grep -qxF "Changes outside Terraform the Checks signal gates, with no test run of them read: 1." "$O/comment.md" \
-    && grep -qF 'they cover: 2.' "$O/comment.md"
+  grep -qxF "$(untested '`functions/app.py`, `functions/util.py`, `other/x.py`')" "$O/comment.md" \
+    && grep -qF 'in that directory: 2.' "$O/comment.md"
 }
 if ordinary_cases; then
   t_tests_ci; check "tests: beside a check run, the untested trigger is left to the Checks signal" $?
@@ -1749,7 +1766,7 @@ fi
 t_jobless_ci() {
   render "$NONE" "" "$(checks jlci unknown "$JL1"' | .check_runs = [{app_slug: "ci", check_suite_id: 2, conclusion: "success", id: 1, status: "completed"}]')" \
     "$(runf jlci '.behaviour.triggers = [{id: "T-001", file: "functions/app.py", line: null, category: "non-hcl-dependency", state: "unverifiable"}]')"
-  [ "$(rule)" = 4 ] && ! grep -qF "the Checks signal gates" "$O/comment.md" \
+  [ "$(rule)" = 4 ] && ! grep -qF "No test is known to cover" "$O/comment.md" \
     && grep -qF -- '- Behaviour change at `functions/app.py` (non-hcl-dependency): not verified.' "$O/comment.md"
 }
 ordinary_case "checks: a job-less run is no test evidence for a change outside Terraform" t_jobless_ci
@@ -4917,6 +4934,11 @@ mutate_hp "accept reading a run file outside its grammar" 's/\n    jq -e -L "\$H
 mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
 mutate_hp "accept not reading the prefix" 's/prefix: \(\.prefix \/\/ ""\)/prefix: ""/' t_ag_prefix
 mutate_hp "accept not reading the depth's merge base" 's/\.depth\.binding\.merge_base\? \/\/ //' t_ag_base
+mutate "no line for a change no test is known to cover" 's/else \[tx\("behaviour-untested"; \{files: name_list\}\)\] end/else [] end/' t_cigated
+mutate "the line only for a change the test pass cleared" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(.state == "tested") | .file/' t_cigated
+mutate "the line only for a change the checks cleared" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(ci_gated) | .file/' t_tests_all
+mutate "a file named once per change" 's/\| \.file \| repo_path\(\$p\)\] \| unique/| .file | repo_path(\$p)]/' t_untested_names
+mutate "a file named without the module root" 's/\| \.file \| repo_path\(\$p\)\] \| unique/| .file] | unique/' t_untested_prefix
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi

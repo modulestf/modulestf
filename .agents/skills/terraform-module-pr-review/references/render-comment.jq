@@ -843,6 +843,7 @@ def texts: {
   "behaviour-claim": "- Claim {claim_id} from the description: not verified.",
   "rule-unregistered": "- `{rule_id}` at {location}: rule not in the registry, so this {severity} finding does not decide the verdict.",
   "rule-unregistered-low": "- `{rule_id}` at {location}: rule not in the registry; this LOW finding counts as any LOW finding.",
+  "behaviour-untested": "No test is known to cover what changed outside Terraform in {files}. A passing check or test run does not show that any test runs it.",
   "behaviour-floor-judged": "Provider floor changes judged by Check A, which no behaviour level verifies: {count}.",
   "behaviour-example-judged-one": "1 judged by its example's plan",
   "behaviour-example-judged-many": "{count} judged by their examples' plans",
@@ -890,7 +891,7 @@ def texts: {
   "refuse-band": "a `compat.claim-contradicts-analysis` finding is rated above the band of the `compat.*` code finding that refutes it, or has none; send it back to the reviewer",
   "fix-fold": "Fix for each location ({count})",
   "fix-shared": "Fix for each location above: {fix}",
-  "behaviour-evidence-tested": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {tested} tested by the unit tests, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
+  "behaviour-evidence-tested": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {tested} beside passed unit tests, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
   "behaviour-evidence-reported": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
   "compact-validate-all": "`validate` passed in all {count} examples; {planned} were planned.",
   "compact-validate-some": "`validate` passed in {validated} of {count} examples; {planned} were planned.",
@@ -960,7 +961,7 @@ def texts: {
   "behaviour-changes-many": "{count} changes",
   "behaviour-claims-one": "1 claim",
   "behaviour-claims-many": "{count} claims",
-  "tests-passed": "Unit tests of {dir} in the isolated runner: passed {count}; changes outside Terraform they cover: {changes}.",
+  "tests-passed": "Unit tests of {dir} in the isolated runner: passed {count}; changes outside Terraform in that directory: {changes}.",
   "tests-failed": "Unit tests of {dir} in the isolated runner: failed {count}; changes outside Terraform they refute: {changes}.",
   "own-review-replaced": "Earlier review from this account: {state} on {sha}; this review replaces it.",
   "own-review-stays": "Earlier review from this account: {state} on {sha}; it stays in effect until this account replaces it or it is dismissed.",
@@ -1303,9 +1304,14 @@ def gap_lines($h; $run; $b; $p; $cov):
             (.capped | select(. > 0) | tx(if . == 1 then "behaviour-capped-one" else "behaviour-capped" end; {count: .})),
             (.claims[] | select(.state == "unverifiable") | tx("behaviour-claim"; {claim_id})) ] end);
 
+# Names the pull request controls render allowlisted, sorted, at most
+# three and the count of the rest; a name outside the charset is withheld and still counts.
+def name_list: sort | (.[:3] | map(if allowed then "`\(.)`" else tx("name-withheld") end))
+  + (if length > 3 then [tx("evidence-more"; {count: (length - 3)})] else [] end) | join(", ");
+
 # The one evidence line under the rationale, when the behaviour step ran and a trigger or claim
 # is refuted or not verified; a run where all passed or were reported has none.
-def evidence_lines($b):
+def evidence_lines($b; $p):
   if $b == null or $b.status != "ran"
      or ($b.capped == 0 and all($b.triggers[]; .state | IN("verified", "covered", "inert", "reported"))
          and all($b.claims[]; .state == "verified")) then []
@@ -1324,8 +1330,9 @@ def evidence_lines($b):
        claims_refuted: n($b.claims; "refuted"), claims_unverifiable: n($b.claims; "unverifiable")})
      # The changes over the classifier cap, reported once beside the classified ones.
      + (if $b.capped > 0 then " " + tx(if $b.capped == 1 then "behaviour-evidence-capped-one" else "behaviour-evidence-capped" end; {count: $b.capped}) else "" end)]
-    + ([$b.triggers[] | select(ci_gated)] | length
-       | if . > 0 then ["Changes outside Terraform the Checks signal gates, with no test run of them read: \(.)."] else [] end)
+    # A change outside Terraform that a check run or a test run cleared: neither names a file it ran.
+    + ([$b.triggers[] | select(ci_gated or .state == "tested") | .file | repo_path($p)] | unique
+       | if . == [] then [] else [tx("behaviour-untested"; {files: name_list})] end)
     + ([$b.triggers[] | select(.floor == true)] | length | if . > 0 then [tx("behaviour-floor-judged"; {count: .})] else [] end)
     + ([$b.triggers[] | select(demo_ok)] | length | if . > 0 then [tx("behaviour-undemonstrated"; {count: .})] else [] end)
     + ([$b.triggers[] | select(same_ok)] | length | if . > 0 then [tx("behaviour-identical"; {count: .})] else [] end)
@@ -1543,11 +1550,6 @@ def compact_refusal($in):
 def standard_over: [ if type == "array" then .[] else empty end | objects | .id as $id
   | (.summary | strings | length | select(. > 500) | "finding \($id) summary is \(.) characters, limit 500"),
     (.suggested_fix | strings | length | select(. > 600) | "finding \($id) suggested_fix is \(.) characters, limit 600") ];
-
-# Names the pull request controls render only in the details block: allowlisted, sorted, at most
-# three and the count of the rest; a name outside the charset is withheld and still counts.
-def name_list: sort | (.[:3] | map(if allowed then "`\(.)`" else tx("name-withheld") end))
-  + (if length > 3 then [tx("evidence-more"; {count: (length - 3)})] else [] end) | join(", ");
 
 # The rule 4 action line: one clause per cause, in table order; none when a cause is outside the table.
 def action_line($c):
@@ -1786,7 +1788,7 @@ def render($in):
      + (if $in.run.triage then ["Triage only: the full review of this change has not run yet."] else [] end)
      + (if $quiet then action_line($c) else [] end)
      + [$why]
-     + evidence_lines($b)
+     + evidence_lines($b; $p)
      + tests_lines($in.run.tests; $b)
      # Rule 7 reached by covered skips alone has no optional item to list.
      + (if $v.rule == 8 or $quiet or (($cov != [] or $l.undemonstrated > 0 or $l.identical > 0 or $l.added > 0 or $l.nonhcl_cap) and $items == []) or ($l.example_floors > 0 and $items == []) or ($dids != [] and $items == []) then [] else ["### What to do\n\n" + todo_md($v.rule; $items; $h.state.state == "closed" and ($h.state.merged | not); $dc)] end)
