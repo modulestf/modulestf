@@ -106,8 +106,8 @@ cat > "$SK/ladder-pass.sh" <<'EOF'
 #!/bin/bash
 # validate, for verify-pass.sh: the terraform stub, confined by nothing
 if [ "$1" = validate ]; then
-  while [ $# -gt 0 ]; do case "$1" in --example) x=$2 ;; --terraform) t=$2 ;; --out) o=$2 ;; esac; shift; done
-  cd "$x" && "$t" validate > "$o" 2>&1; exit $?
+  while [ $# -gt 0 ]; do case "$1" in --example) x=$2 ;; --terraform) t=$2 ;; --proof) p=$2 ;; --out) o=$2 ;; esac; shift; done
+  echo proven >> "$p"; cd "$x" && "$t" validate > "$o" 2>&1; exit $?
 fi
 echo "ladder $*" >> "${STUB_LOG:?}"
 # BASE_SWAP=1: the merge base worktree's modules/ becomes a link to a copy, before classify reads it.
