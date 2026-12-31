@@ -588,7 +588,7 @@ ITEM_JQ='$kind + "\(.id | shown) \(.origin)" + (if .file then " \(.file | shown)
   (.text | split("\n")[] | "  | " + shown), (.question | strings | split("\n")[] | "  question | " + shown),
   (.written_for | strings | "  note | your own review, written for \(shown) and not for this head: it may ask for what is no longer so"),
   (select(.person) | "  note | this run cannot change the inputs of a module with a generated wrapper: a person makes that change and runs the terraform_wrapper_module_for_each hook. An answer that changes no input is recorded with --keep-inputs"),
-  (.decided | objects | "  decided | " + (.choice | shown)), (.answered | objects | "  before | you answered \(.item | shown): " + (.text | split("\n")[0] | shown), "  choice | the same answer as before: " + (.choice | shown))'
+  (.decided | objects | "  decided | " + (.choice | shown)), (.answered | objects | "  before | you answered \(.item | shown): " + (.text | split("\n")[0] | shown), "  choice | \(if .same then "your answer on these same words" else "the same answer as before" end): " + (.choice | shown))'
 permissions() { # every permission that stands, whichever decision gave it: one the user meant to take back shows here
   local p; p="$(in_force && J -r 'include "fix-run"; .decisions | standing' "$RUN/in-force.json")"
   [ -n "$p" ] || return 0
@@ -639,7 +639,7 @@ cmd_decide() {
   in_force gone || fail "${FACTS_NO:-the decisions cannot be read}"
   J -c --slurpfile f "$RUN/in-force.json" --slurpfile g "$RUN/ledger/gone" --arg id "$id" --argjson also "$(printf '%s\n' ${rp[@]+"${rp[@]}"} | jq -R . | jq -s -c 'map(select(. != ""))')" 'include "fix-run"; take($f[0]; $id; $ARGS.positional; $g[0]; $also)' "$RUN/di.tmp" \
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/new.tmp" || fail "the decision cannot be read"
-  ! jq -e '.refuse' "$RUN/new.tmp" > /dev/null || fail "$(jq -r '.refuse' "$RUN/new.tmp")"
+  ! jq -e '.refuse' "$RUN/new.tmp" > /dev/null || fail "$(jq -r '.refuse' "$RUN/new.tmp"; ! jq -e '.none' "$RUN/new.tmp" > /dev/null || J -r 'include "fix-run"; "the items an answer can name:", (.[] | select(.apply or .person) | "  \(place): \(.text | split("\n")[0] | shown)")' "$RUN/di.tmp")"
   jq -r --arg l "$last" 'select(.was) | "note: \(.was) is \(.id) since round \($l)"' "$RUN/new.tmp"; id="$(jq -r '.id' "$RUN/new.tmp")"
   jq -e --arg id "$id" 'any(.[]; .id == $id and (.apply or .person))' "$RUN/di.tmp" > /dev/null || fail "$id is drafted only: the user names it with apply first"
   # An address the decision lets a round remove is one the pull request adds.
@@ -649,12 +649,12 @@ cmd_decide() {
     rm -f "$RUN/added.tmp"
   fi
   decisions | J --slurpfile t "$RUN/new.tmp" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" \
-    'include "fix-run"; . as $l | . + [{basis: $b, rounds: $n, choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki} | decision($l; $t[0])]' \
+    'include "fix-run"; . + ({basis: $b, rounds: $n, choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki} | decision($t[0]))' \
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
   trust_record
   echo "decided: $id: $ch"
-  jq -r '[.covers[] | select(.old | not)] | select(length > 0) | "this answer also stands for \(map(.id) | join(", ")), whose answer it takes the place of: a round follows it there too"' "$RUN/new.tmp"
-  J -r --arg r "$RUN" 'include "fix-run"; .id as $i | .others[] | "also stands on this block: your answer on \(.item | shown): \(.choice | shown); both bind the round. When the user says that the new one takes its place: decide \($r) --item \($i | shown) --choice <the user\u0027s words> --replaces \(.item | shown)"' "$RUN/new.tmp"
+  J -r 'include "fix-run"; .entries[1:][] | "decided too, as an answer of its own: \(.item | shown): \(.text | split("\n")[0] | shown)"' "$RUN/new.tmp"
+  J -r --arg r "$RUN" 'include "fix-run"; .id as $i | .others[] | "also stands on this block: your answer on \(.item | shown): \(.choice | shown); both bind the round. " + (if .settled then "A round has carried it out, so it takes no other answer in this run" else "When the user says that the new one takes its place: decide \($r) --item \($i | shown) --choice <the user\u0027s words> --replaces \(.item | shown)" end)' "$RUN/new.tmp"
   permissions
   [ "$ki" = true ] || ! jq -e --arg id "$id" 'any(.[]; .id == $id and .person)' "$RUN/di.tmp" > /dev/null ||
     echo "note: $id changes the inputs of a module with a generated wrapper, so no round carries it out: a person does, with the terraform_wrapper_module_for_each hook"
@@ -1946,7 +1946,7 @@ cmd_gate() {
     J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile i "$RUN/gate/items.json" 'include "fix-run"; carried_over($i[0]; $no; $r)' "$RUN/in-force.json"
     open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(place)"
       + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end) + ": \(.text | split("\n")[0][:300] | shown)",
-      (select(.source == "finding") | (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
+      (select(.source == "finding") | (.answered | objects | "  not taken over: your answer on \(.item | shown)\(if .same then ", given on these same words" else "" end): " + (.choice | shown)))'
     refused_removals | sed 's/^/removal refused at commit, not made: /'
     wrapper_dirs HEAD | awk '{ l = l (NR > 1 ? ", " : "") $0 } END { if (NR) print "not validated: " l ", which no step of this run validates" }'
   fi

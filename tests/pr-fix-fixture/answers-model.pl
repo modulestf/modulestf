@@ -21,17 +21,22 @@ for my $run (1 .. $runs) {
   my $key = sub { my $f = $find{$_[0]}; $f->{rule} ? "$f->{rule}|$f->{file}|$f->{block}" : '' };
   my $named = sub { my $f = $find{$_[0]}; $f->{rule} && $f->{block} ne '' };
   my $same_rule = sub { my ($x, $y) = map $find{$_}, @_; $x->{rule} && $y->{rule} && $x->{rule} eq $y->{rule} && $x->{file} eq $y->{file} };
-  # The answer that stands on a finding: the last one made on it or taken over by it that no later one took the place of.
-  my $stands = sub { my $id = shift; my @a = grep { !$_->{replaced} && $_->{on}{$id} } @answers; $a[-1] };
+  # A finding is the ids it had, named by the first: %first says which finding a later id is.
+  my %first; my $f_of = sub { $first{$_[0]} // $_[0] };
+  # An answer is on one finding. The one that stands there is the last.
+  my $stands = sub { my $f = $f_of->($_[0]); my @a = grep { $_->{on} eq $f } @answers; $a[-1] };
   # An address may go when the last answer that names it says so.
   my $may = sub { my $x = shift; my $v = 0; for my $a (@answers) { $v = 1 if grep { $_ eq $x } @{$a->{remove}}; $v = 0 if grep { $_ eq $x } @{$a->{keep}} } $v };
   # What an answer still lets go: what no later answer keeps.
   my $lets = sub { my $a = shift; grep { my $x = $_; !grep { $_->{n} > $a->{n} && grep { $_ eq $x } @{$_->{keep}} } @answers } @{$a->{remove}} };
-  # Carried out: the tree lost an address it named to go, or a round whose work is in the tree applied its finding after it.
-  my $did = sub { my $a = shift; (grep { $gone{$_} } @{$a->{remove}}) || grep { $_->{done} && $_->{say} eq 'apply' && $_->{round} > $a->{t} && $a->{on}{$_->{id}} } @said };
-  my $question = sub { my $q = shift;         # a row of a round that waits for the user
+  # Carried out: the tree lost an address it let go, or a round whose work is in the tree applied its finding after it.
+  my $did = sub { my $a = shift; (grep { $gone{$_} } @{$a->{remove}}) || grep { $_->{done} && $_->{say} eq 'apply' && $_->{round} > $a->{t} && $f_of->($_->{id}) eq $a->{on} } @said };
+  my $question = sub { my $q = shift;         # a row of a round that waits for the user: until an answer on its own finding
     my $asks = $q->{say} =~ /^(needs-decision|unclear)$/ || (!$q->{done} && $q->{say} eq 'apply' && grep { !$may->($_) } @{$q->{refused}});
-    $asks && !grep { $_->{t} >= $q->{round} && $_->{on}{$q->{id}} } @answers };
+    $asks && !grep { $_->{t} >= $q->{round} && $_->{on} eq $f_of->($q->{id}) } @answers };
+  # The id a finding has in the last review, if any. An answer that was carried out is not changed, but on words nobody answered.
+  my $here = sub { my $f = shift; my @i = grep { $f_of->($_->{id}) eq $f } @now; $i[0] ? $i[0]{id} : undef };
+  my $settled = sub { my $a = shift; my $h = $here->($a->{on}); $a && $did->($a) && !(defined $h && $find{$h}{text} ne $find{$a->{item}}{text}) };
   my $few = $run % 2;                         # every other run has reviews of one or two findings, so blocks seldom repeat
   my $review = sub { my ($first) = @_;
     my @f = map { $n++; my $w = rnd(3); my $like = !$first && @reviews && @{$reviews[-1]} && rnd(4) ? $reviews[-1][rnd(scalar @{$reviews[-1]})] : undef;   # most repeat one of the review before
@@ -42,22 +47,23 @@ for my $run (1 .. $runs) {
     $find{$_->{id}} = $_ for @f; \@f };
   my $twice = sub { my ($k) = @_; for my $r (@reviews) { my $c = grep { $key->($_->{id}) eq $k } @$r; return 1 if $c > 1 } 0 };
   my $words_twice = sub { my ($k, $w) = @_; for my $r (@reviews) { return 1 if 1 < grep { $key->($_->{id}) eq $k && $_->{text} eq $w } @$r } 0 };
-  my @took;
   my $check = sub { my ($what) = @_; my @out;
     for my $i (@now) { my $id = $i->{id}; my $a = $stands->($id);
-      my @own = grep { $_->{id} eq $id || ($a && $a->{on}{$_->{id}}) } @said;
+      my @own = grep { $f_of->($_->{id}) eq $f_of->($id) } @said;
       # What a round left open on a finding this review no longer has, of the rule and file: shown while no answer stands here,
       # when the block is the same, one names none, or no finding of this review is on that block.
-      my %cur = map { $_->{id} => 1 } @now;
-      my @other = $a || !$i->{rule} ? () : grep { my $q = $_; !$cur{$q->{id}} && $q->{id} ne $id && $same_rule->($q->{id}, $id) && $question->($q)
+      my %cur = map { $f_of->($_->{id}) => 1 } @now;
+      my @other = $a || !$i->{rule} ? () : grep { my $q = $_; !$cur{$f_of->($q->{id})} && $same_rule->($q->{id}, $id) && $question->($q)
         && (!$named->($q->{id}) || $key->($q->{id}) eq $key->($id) || !grep { $_->{rule} && $key->($_->{id}) eq $key->($q->{id}) } @now) } @said;
       # An answer of an earlier review on the rule and file makes every other finding there a question.
-      my $before = !$a && $i->{rule} && grep { $_->{basis} < $basis && $same_rule->($_->{item}, $id) } @answers;
+      my @before = $a || !$i->{rule} ? () : grep { $_->{basis} < $basis && $same_rule->($_->{item}, $id) } @answers;
+      # Offered: the last of them, but one given on these very words first.
+      my @bsame = grep { $key->($_->{item}) eq $key->($id) && $find{$_->{item}}{text} eq $i->{text} } @before;
       # An item a round left to a person stays a person's until the user says that no input changes, and is again once a round spoke after that.
       my $person = (grep { $_->{why} eq 'wrapper-inputs' } @own) && !($a && $a->{inputs} && !grep { $_->{round} > $a->{t} } @own);
-      my $open = (grep { $question->($_) } @own, @other) || $before || (!$a && $i->{rule} && ($i->{text} =~ /needs decision:/ || $i->{removes}));
-      push @out, join ' ', $id, $a ? $a->{choice} : '-', $open ? 'open' : '-', $person ? 'person' : '-', join(',', sort map { $_->{id} } @other) || '-' }
-    print $ex "$run.$step $what | ", join('; ', @out), ' | ', join(' ', grep { $may->($_) } @ADDR), "\n" };
+      my $open = (grep { $question->($_) } @own, @other) || @before || (!$a && $i->{rule} && ($i->{text} =~ /needs decision:/ || $i->{removes}));
+      push @out, join ' ', $id, $a ? $a->{choice} : '-', $open ? 'open' : '-', $person ? 'person' : '-', @before ? ($bsame[-1] // $before[-1])->{choice} : '-', join(',', sort map { $_->{id} } @other) || '-' }
+    print $ex "$run.$step $what | ", join('; ', sort @out), ' | ', join(' ', grep { $may->($_) } @ADDR), "\n" };
   my $f = $review->(1); $emit->(do => 'review', round => 0, findings => $f); push @reviews, $f; @now = (@$f, map { $n++; $find{"C$n"} = {id => "C$n", rule => '', text => 'c'} } 1 .. rnd(3));
   $emit->(do => 'comments', ids => [map { $_->{id} } grep { !$_->{rule} } @now]); $check->('review');
   for (1 .. 16) { $step++; my $e = rnd(10);
@@ -66,13 +72,14 @@ for my $run (1 .. $runs) {
       $_->{counted} = 1 for grep { $_->{round} == $open_round } @said;
       for my $q (grep { $_->{round} == $open_round } @said) { $closed{$q->{id}} = 1 if $q->{say} =~ /^(apply|already-addressed|duplicate|reject|out-of-scope|no-request)$/ }
       my @c = grep { !$_->{rule} && !$closed{$_->{id}} } values %find; push @reviews, $f; $basis = $open_round; $open_round = 0;
-      # Taken over: the answer on the block; once a review held two findings there, only the one on the same words, and none
-      # when a review held those words there twice.
+      # Come again: an answered finding with this rule, file and block; once a review held two there, only with words the
+      # answer was given on or went on to, and never when a review held those words there twice. One answer, one finding.
+      my (%by, %to);
       for my $x (grep { $_->{edit} } @$f) { my $k = $key->($x->{id}); next if !$named->($x->{id}) || $words_twice->($k, $x->{text});
-        my @a = grep { !$_->{replaced} && $key->($_->{item}) eq $k } @answers;
+        my %on = map { $_->{on} => 1 } @answers; my @a = grep { $key->($_->{item}) eq $k } map { $stands->($_) } sort keys %on;
         @a = grep { $_->{words}{$x->{text}} } @a if $twice->($k);
-        push @took, [$a[-1], $x->{id}] if @a }
-      for (splice @took) { $_->[0]{on}{$_->[1]} = $_->[0]{for}{$_->[1]} = 1; $_->[0]{words}{$find{$_->[1]}{text}} = 1 }
+        if (@a == 1) { $by{$x->{id}} = $a[0]; $to{$a[0]{on}}++ } }
+      for my $x (sort keys %by) { my $a = $by{$x}; next if $to{$a->{on}} > 1; $first{$x} = $a->{on}; $a->{words}{$find{$x}{text}} = 1; $a->{last} = $x }
       @now = ((grep { $_->{edit} } @$f), sort { $a->{id} cmp $b->{id} } @c); $check->('review');
     } elsif ($open_round && $e == 5) {        # a stop: what it wrote speaks of nothing
       $emit->(do => 'stop', round => $open_round + 0.5, findings => $review->(0)); $check->('stop');
@@ -88,30 +95,24 @@ for my $run (1 .. $runs) {
     } else {                                  # an answer of the user, sometimes on an id an earlier review showed, or none
       my @ids = map { $_->{id} } @now; my $pick = rnd(4);
       # Of the ids with an answer, those whose answer a finding of the last review holds, or any.
-      if ($pick < 3) { my @s = grep { $stands->($_) } keys %find; my @h = grep { my $s = $stands->($_); my $x = $_; grep { $_->{id} ne $x && $s->{on}{$_->{id}} } @now } @s; @s = @h if $pick; @ids = @s if @s }
+      if ($pick < 3) { my @s = grep { $stands->($_) } keys %find; @s = grep { my $h = $here->($f_of->($_)); defined $h && $h ne $_ } @s if $pick; @ids = @s if @s }
       next if !@ids; @ids = sort @ids; my $id = $ids[rnd(scalar @ids)]; my (@rm, @kp, @also);
       for my $x (@ADDR) { my $k = rnd(6); push @rm, $x if $k == 0; push @kp, $x if $k == 1 } my @mates = rnd(8) ? grep { $_ ne $id && $named->($id) && $key->($_) eq $key->($id) && $stands->($_) } sort keys %find : sort keys %find;
       push @also, $mates[rnd(scalar @mates)] if @mates && !rnd(3);
       my $keepin = rnd(3) ? 0 : 1; my $c = "c$step";
       if (rnd(2) and my $s = $stands->($id)) { for my $x ($lets->($s)) { push @kp, $x if !grep { $_ eq $x } @rm, @kp } }   # name what the first answer lets go, as the rule asks
       $emit->(do => 'answer', id => $id, choice => $c, remove => \@rm, keep => \@kp, also => \@also, inputs => $keepin ? JSON::PP::true : JSON::PP::false);
-      my $old = $stands->($id); my %cur = map { $_->{id} => 1 } @now; my $on = $cur{$id} ? $id : $old ? (grep { $old->{on}{$_} } map { $_->{id} } @now)[-1] : undef; my $why = '';
-      # Recorded on the finding that holds the earlier answer. What a round carried out is not taken back, but for new words.
-      if (grep { $gone{$_} } @rm, @kp) { $why = 'refused' }
-      elsif ($old && $did->($old) && !($cur{$id} && !$old->{seen}{$find{$id}{text}})) { $why = 'refused' }
-      elsif (!defined $on) { $why = 'refused' }
-      my (@take, @beside);
-      if (!$why) { my @st = grep { !$_->{replaced} } @answers; @take = grep { $_->{on}{$on} } @st;
-        my @near = $named->($on) ? grep { my $a = $_; !$a->{on}{$on} && $key->($a->{item}) eq $key->($on) } @st : ();
-        for my $x (@also) { $why = 'refused' if !grep { $_->{on}{$x} } @take, @near; push @take, grep { $_->{on}{$x} } @near }
-        for my $a (@take) { for my $x ($lets->($a)) { $why = 'refused' if !$gone{$x} && !grep { $_ eq $x } @rm, @kp } }
-        @beside = grep { my $a = $_; !grep { $_ == $a } @take } @near }
-      if (!$why) { $_->{replaced} = 1 for @take;
-        # It stands for each finding of the answers it takes the place of. The words it was given for are those of its own
-        # finding and of those the user named, never the older words of its own finding, which the user did not answer now.
-        my @cover = grep { $_ ne $on } map { keys %{$_->{on}} } @take;
-        my @said_for = ($on, map { keys %{$_->{for}} } grep { !$_->{on}{$on} } @take);
-        push @answers, {for => {map { $_ => 1 } @said_for}, seen => {map { $find{$_}{text} => 1 } @said_for}, words => {map { $find{$_}{text} => 1 } @said_for}, n => scalar @answers, t => $t, basis => $basis, item => $on, on => {map { $_ => 1 } $on, @cover}, choice => $c, remove => \@rm, keep => \@kp, inputs => $keepin};
-        $why = join ' ', "on $on for", (sort @cover), 'beside', map { $_->{choice} } @beside }
+      my $me = $f_of->($id); my $old = $stands->($id); my $on = $here->($me); my $why = '';
+      # Any id the finding had names it. It needs a finding of the last review; and once a round worked on the finding, its id there.
+      $why = 'refused' if (grep { $gone{$_} } @rm, @kp) || !defined $on || ($old && ($settled->($old) || ($on ne $id && $did->($old))));
+      if (!$why) { my %on = map { $_->{on} => 1 } @answers;
+        my @near = $named->($on) ? grep { $_->{on} ne $me && $key->($_->{item}) eq $key->($on) } map { $stands->($_) } sort keys %on : ();
+        my %want = map { $f_of->($_) => 1 } @also; my @too = sort { $a->{n} <=> $b->{n} } grep { $want{$_->{on}} } @near; my @beside = sort { $a->{n} <=> $b->{n} } grep { !$want{$_->{on}} } @near;
+        for my $f (keys %want) { $why = 'refused' if !grep { $_->{on} eq $f } @near, $old // () }
+        for my $a (@too, $old // ()) { $why = 'refused' if $settled->($a) && $a != ($old // 0); for my $x ($lets->($a)) { $why = 'refused' if !$gone{$x} && !grep { $_ eq $x } @rm, @kp } }
+        # One entry for each finding, with its own id and the words it had last.
+        if (!$why) { my @e = ([$me, $on], map { [$_->{on}, $_->{last}] } @too); my $n0 = @answers;
+          push @answers, {n => scalar @answers, t => $t, basis => $basis, on => $_->[0], item => $_->[1], last => $_->[1], choice => $c, remove => \@rm, keep => \@kp, inputs => $keepin, words => {$find{$_->[1]}{text} => 1}} for @e;
+          $why = join ' ', 'on', (map { $_->[1] } @e), 'beside', map { $_->{choice} } @beside } }
       $check->($why);
     } } }
