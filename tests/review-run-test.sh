@@ -2616,6 +2616,8 @@ o_dir() { odno "it is not a regular file" "$ODD" && odno "it is not a regular fi
 o_perm() { local f; f="$(odfile perm)"; chmod 666 "$f"; odno "it is not a file of this user that no one else can write" "$f" || return 1
   chmod 660 "$f"; odno "it is not a file of this user that no one else can write" "$f" || return 1
   chmod 644 "$f"; [ "$(odr "$f")" = "owner decisions: 1 taken from $f" ]; }
+o_unreadable() { local f; f="$(odfile unreadable)"; chmod 000 "$f"; [ -r "$f" ] && return 0 # a user who reads every file has no such case
+  odno "it could not be read" "$f"; local s=$?; chmod 600 "$f"; return "$s"; }
 o_big() { local f; f="$(odfile big)"; printf '%70000s\n' '' >> "$f"; odno "it is over 65536 bytes" "$f"; }
 o_two() { local f; f="$(odfile two)"; cat "$OK_FILE" >> "$f"; odno "$NOTONE" "$f"; }
 o_kind() { odno "$NOTONE" "$(odfile kind '.kind = "applied"')" && odno "$NOTONE" "$(odfile schema '.schema = 2')"; }
@@ -2628,7 +2630,7 @@ o_prefix() { local f; f="$(odfile prefix '.decisions = [(.decisions[0] | .file =
   [ "$(jq -c 'map(.file)' "$ODR/state/owner-decisions.json")" = '["a.tf","."]' ]; }
 o_name() { local f="$ODD/odd"$'\n'"name.json"; cp "$OK_FILE" "$f"
   [ "$(odr "$f")" = "owner decisions: 1 taken from the named file" ]; }
-for c in ok head pr repo fork branch user nouser base relative link dir perm big two kind extra json many nopin prefix name; do
+for c in ok head pr repo fork branch user nouser base relative link dir perm unreadable big two kind extra json many nopin prefix name; do
   "o_$c"; check "owner decisions file: $c" $?
 done
 o_mut() { # name, perl -0 expression, case
@@ -2648,7 +2650,8 @@ o_mut "an owner decisions file over the size cap read" 's/\[ "\$\(wc -c < "\$f"\
 o_mut "the first of two documents read" 's/include "stage-contract"; length == 1 and \(\.\[0\] \| owner_decisions_ok\)/include "stage-contract"; (.[0] | owner_decisions_ok)/' o_two
 o_mut "an owner decisions file outside its shape read" 's/include "stage-contract"; length == 1 and \(\.\[0\] \| owner_decisions_ok\)/include "stage-contract"; length == 1/' o_extra
 o_mut "a relative owner decisions path read" 's/  case "\$f" in \/\?\*\) ;; \*\) no "it is not an absolute path"; return 0 ;; esac\n//' o_relative
-o_mut "an owner decisions file taken with no pin" 's/  \[ -f "\$RUN\/state\/pin\.json" \] \|\| \{ no "this run has no pin to check it against"; return 0; \}\n/  [ -f "\$RUN\/state\/pin.json" ] || echo "{}" > "\$RUN\/state\/pin.json"\n/' o_nopin
+o_mut "a run with no pin not given as the reason of the refusal" 's/  \[ -f "\$RUN\/state\/pin\.json" \] \|\| \{ no "this run has no pin to check it against"; return 0; \}\n//' o_nopin
+[ "$(id -u)" = 0 ] || o_mut "a file this user cannot read reported as over the size cap" 's/  \[ -r "\$f" \] \|\| \{ no "it could not be read"; return 0; \}\n//' o_unreadable
 o_mut "a decision outside the module root kept" 's/elif startswith\(\$pre \+ "\/"\) then \.\[\(\$pre \| length\) \+ 1:\] else null end;\n    \[\.decisions\[\]/elif startswith(\$pre + "\/") then .[(\$pre | length) + 1:] else . end;\n    [.decisions[]/' o_prefix
 o_mut "a path of other characters named back" 's/  ! \{ \[ "\$\{#f\}" -le 300 \] && \[\[ "\$f" =~ \$re \]\]; \} \|\| shown="\$f"\n/  shown="\$f"\n/' o_name
 ghfiles open false APPROVED

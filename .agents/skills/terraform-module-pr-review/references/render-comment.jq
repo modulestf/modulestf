@@ -1095,7 +1095,8 @@ def todo_items($l; $rule; $p; $gaps):
      + [ $l.refuted_todo[] | {box: true, t: tx("todo-refuted"; trigger_at($p))} ]) as $abc
   | ($abc
      + [ $gs[] | select(.sev == "LOW") | {box: false, quiet: true, t: grp("todo-optional")} ]
-     + (if any($l.findings[]; .suggested_fix | stale_live) then [{box: any($abc[]; .box), t: tx("todo-generated")}] else [] end)
+     # The Fix of a decided finding is not shown and nobody is asked for it, so it brings no generated-content item.
+     + (if any($l.findings[] | select(.id | IN($l.decided_ids[]) | not); .suggested_fix | stale_live) then [{box: any($abc[]; .box), t: tx("todo-generated")}] else [] end)
      + (if $rule != 4 then [] else
           [ (select($l.triage) | "todo-triage"),
             (select($g.checks == "unknown" and $l.jobless == []) | "todo-checks-unknown"),

@@ -449,6 +449,7 @@ read_decisions() { # file, token user id, prefix
   no() { note owner-decisions "owner decisions: refused, $shown: $1; the review runs without them"; }
   case "$f" in /?*) ;; *) no "it is not an absolute path"; return 0 ;; esac
   [ -f "$f" ] && [ ! -L "$f" ] || { no "it is not a regular file"; return 0; }
+  [ -r "$f" ] || { no "it could not be read"; return 0; }
   [ -O "$f" ] && [ -z "$(find "$f" -prune \( -perm -g+w -o -perm -o+w \) 2> /dev/null)" ] ||
     { no "it is not a file of this user that no one else can write"; return 0; }
   [ "$(wc -c < "$f")" -le 65536 ] || { no "it is over 65536 bytes"; return 0; }

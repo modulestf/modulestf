@@ -4118,6 +4118,27 @@ t_od_excluded() { local r
     [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided || { echo "matched: $r"; return 1; }
   done; }
 t_od_excluded; check "owner decisions: a compat, review, security or any other rule outside the list is never matched" $?
+# The same case, failing only when a render succeeded and showed a rule off the list as decided: a copy that stops on an error does not count.
+t_od_excluded_decided() { local r
+  for r in compat.type-narrowed review.untrusted-instruction scope.provider structure.arn-partition-hardcoded; do
+    render "$(df "$r" HIGH main.tf "$ADDR" | list "od-exd")" "" "" "$(od exd "[$(dj "$r" main.tf "$ADDR")]")"
+    [ "$ST" = 0 ] && has_decided && return 1
+  done; return 0; }
+t_od_excluded_decided; check "owner decisions: no render shows a rule outside the list as decided" $?
+# The hidden Fix of a decided finding brings no generated documentation item, alone or beside another blocker.
+STALEFIX='Remove the block from this change. Generated content made stale: the inputs table of README.md.'
+GENITEM='Documentation tables are generated. After the edits above, run `pre-commit run -a` and commit the result. Do not edit them by hand.'
+FSTALE="$(f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\`, outside the boundary." "$STALEFIX" | list od-stale)"
+FSTALE2="$({ f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\`, outside the boundary." "$STALEFIX"; f structure.wrong-file MEDIUM variables.tf 4 "S." "F."; } | list od-stale2)"
+t_od_stale() { render "$FSTALE"; [ "$ST" = 0 ] && grep -qxF -- "- [ ] $GENITEM" "$O/comment.md" || return 1
+  render "$FSTALE" "" "" "$(od stale "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided &&
+  ! grep -qF 'Documentation tables are generated' "$O/comment.md" && ! grep -q '^### What to do$' "$O/comment.md" || return 1
+  render "$FSTALE2" "" "" "$(od stale2 "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  ! grep -qF 'Documentation tables are generated' "$O/comment.md" && [ "$(todo | grep -c '^- ')" = 1 ] || return 1
+  # The Fix of a finding that is not decided still brings the item.
+  render "$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "Move it. Generated content made stale: the inputs table."; } | list od-stale3)" "" "" "$(od stale3 "$D1")"
+  [ "$ST" = 0 ] && todo | grep -qxF -- "- [ ] $GENITEM"; }
+t_od_stale; check "owner decisions: the Fix of a decided finding brings no generated documentation item, that of another finding still does" $?
 t_od_claim() { render "$(df claim.refuted HIGH main.tf "$ADDR" | list od-claim)" "" "" \
     "$(od claim "[$(dj claim.refuted main.tf "$ADDR")]" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
   [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
@@ -4235,7 +4256,8 @@ mutate "the fallback taking the first of two decisions" 's/elif \(\$d2 \| length
 mutate "a decision matched whatever its file" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.rule_id == \$f.rule_id)] as \$d2/' t_od_file
 mutate "a decision matched whatever its rule" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.file == \$f.file)] as \$d2/' t_od_rule
 mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(decidable | has(\$f.rule_id))/' t_od_critical
-mutate "any rule decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(.severity != "CRITICAL")/' t_od_excluded
+# With a line for a rule off the list too, so the copy renders the rule as decided and does not stop on a missing string.
+mutate "any rule decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(.severity != "CRITICAL")/; s/tx\(decidable\[\$f\.rule_id\]; \{choice:/tx(decidable[\$f.rule_id] \/\/ "decided-record"; {choice:/' t_od_excluded_decided
 mutate "a rule added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "scope.provider": "decided-record",/' t_od_excluded
 mutate "a rule that can be CRITICAL added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "structure.insecure-default": "decided-record",/' t_od_list
 mutate "a decided-only block proposing REQUEST_CHANGES" 's/\| \(if \$donly then "COMMENT" else \$proposed end\) as \$proposed/| \$proposed as \$proposed/' t_od_match
@@ -4245,6 +4267,7 @@ mutate "a witnessed example beside a decided finding read as decided alone" 's/\
 mutate "a job-less workflow beside a decided finding read as decided alone" 's/ and ladder\.verdict == "block" and \.signals\.checks != "jobless"/ and ladder.verdict == "block"/' t_od_jobless
 mutate "the ladder reading no decided finding" 's/def ledger\(\$in\): \{findings: \$known,/def ledger(\$in): {findings: (\$known | map(select(.id | IN(\$dids[]) | not))),/' t_od_match
 mutate "a decided finding left in What to do" 's/map\(select\(\.rule_id != "review\.tool-disputed" and \(\.id \| IN\(\$l\.decided_ids\[\]\) \| not\)\)\)\) as \$f/map(select(.rule_id != "review.tool-disputed"))) as \$f/' t_od_beside
+mutate "the hidden Fix of a decided finding read for the generated documentation item" 's/any\(\$l\.findings\[\] \| select\(\.id \| IN\(\$l\.decided_ids\[\]\) \| not\); \.suggested_fix \| stale_live\)/any(\$l.findings[]; .suggested_fix | stale_live)/' t_od_stale
 mutate "a decided finding left in the Findings list" 's/\| \(\$in\.findings \| map\(select\(\.id \| IN\(\$dids\[\]\) \| not\)\)\) as \$listed/| \$in.findings as \$listed/' t_od_beside
 mutate "the no-change wording under a confirmed REQUEST_CHANGES" 's/\| \(\$donly and \$event == "COMMENT"\) as \$dc/| \$donly as \$dc/' t_od_confirmed
 mutate "the decided sentence of the rationale under a confirmed REQUEST_CHANGES" 's/\(if \(\$in \| decided_only\) and \$in\.event == "COMMENT" then/(if (\$in | decided_only) then/' t_od_confirmed
