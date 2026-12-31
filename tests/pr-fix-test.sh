@@ -4108,6 +4108,46 @@ mutate "CR stripped before the span comparison" 's/\$c = "" unless defined \$c;/
 mutate "late tuples of two rounds summed" 's/\(\[\$c\[\] \| \.\[\$k\] \/\/ 0\] \| max\)/([\$c[] | .[\$k] \/\/ 0] | add)/' t_late
 mutate "the earlier rounds' late tuples left out" 's/\| mmax\x27 "\$\{fs\[@\]\}"/| [] \x27 "\${fs[@]}"/' t_late_r2
 mutate "the gate counting a surfaced-late finding as introduced" 's/\[\.late\[\]\? \| fp\(""\)\] as \$late/[] as \$late/' t_late_e2e
+mutate "a clean loop that asks for no final review" 's/echo "final review: needed; next: final \$RUN"/:/' t_final
+mutate "the texts of the fix not named to the final reviewer" 's/  \[ ! -f "\$RD\/final\.txt" \] \|\| t=[^\n]*\n//' t_final
+mutate "a final review that edits" 's/\n  \[ "\$CMD" = compare \] \|\| ! there "\$RD\/final\.txt" \|\| fail[^\n]*//' t_final
+mutate "a second final review" 's/    \[ ! -f "\$RUN\/rounds\/\$f\/review\.json" \] \|\| fail "this run had[^\n]*\n//' t_final
+mutate "the final review counted as a round that edits" 's/\[ -z "\$\(final_round\)" \] \|\| n=\$\(\(n - 1\)\); echo "\$n"; \}\nlast_fix/echo "\$n"; }\nlast_fix/' t_final_extra
+mutate "a final review of a loop with something open" 's/\n    jq -e \x27\.decision\.finished_review\x27 [^\n]*so no final review is due"//' t_final_open
+mutate "a final review of another tree" 's/ && \[ "\$\(G rev-parse "\$c\^\{tree\}"\)" = [^\n]* \|\| fail "the tree is not the last reviewed tree"/ || fail "no tree"/' t_final_open
+mutate "what the first review found lost at the gate" 's/    first_lines\n//' t_final_open
+mutate "what the first review found lost at checks" 's/\(\[\$v\[0\]\.unattributed\[\]\?, \$ff\[\] \|/([\$v[0].unattributed[]? |/' t_final_open
+mutate "checks silent that no final review ran" 's/fr=", and no final review ran"/fr=""/' t_final_open
+mutate "a finding of the final review read as one come back" 's/    \[ "\$k" -ge "\$first" \] \|\| continue\n//' t_final_again
+mutate "no extra round after the third" 's/then echo "\$\(\(LIMIT \+ 1\)\)"; else/then echo "\$LIMIT"; else/' t_final_extra
+mutate "a comment in the extra round" 's/  \[ -z "\$extra" \] \|\| \{ jq [^\n]*\n//' t_final_extra
+mutate "a decision on a comment taken for the extra round" 's/  ! extra_round \|\| jq [^\n]*\n//' t_final_extra
+mutate "an extra round after a clean final review" 's/ && jq -e \x27\.decision\.stop \| not\x27 "\$RUN\/rounds\/\$f\/review\.json" > \/dev\/null 2>&1; then echo/; then echo/' t_final_extra
+mutate "a text the fix did not write listed" 's/if \$is && \$new\{\$n\}/if \$is/' t_texts
+mutate "a generated region listed as text" 's/\$is = !\$gen && /\$is = /' t_texts
+mutate "a heredoc cut to its first line" 's/    \$end = \$1 if [^\n]*\n//' t_texts
+mutate "the pinned head given as the base tree" 's/! base_tree "\$mb"/! base_tree "\$PINNED"/' t_base_tree
+mutate "an item id in a public text" 's/select\(IN\(\$w\.ids\[\]\) or test\("\^\(R\[0-9\]-\)\?\[FTCV\]-\[0-9\]\{3,\}\$"\)\)/select(false)/' t_public_words
+mutate "a rule name in a public text" 's/select\(\. as \$r \| \$t \| contains\(\$r\)\)/select(false)/' t_public_words
+mutate "a table in a commit message" 's/select\(\$commit and \(/select(false and (/' t_public_words
+mutate "a pointer at a finding in a public text" 's/ \| "it points at a review[^"]*"/ | empty/' t_public_words
+mutate "who decided in a public text" 's/ \| "it says who decided[^"]*"/ | empty/' t_public_words
+mutate "the user's own words in a public text" 's/words \| length >= 5 and/words | length >= 99 and/' t_public_words
+mutate "a few common words taken for the user's" 's/words \| length >= 5 and/words | length >= 1 and/' t_public_words
+mutate "the user's leave not read" 's/select\(\$owner \| not\) \| select\(/select(true) | select(/' t_public_words
+mutate "a commit message not checked" 's/\n  message_check "\$msg"\n/\n/' t_public
+mutate "a reply not checked" 's/\[\$b \| public_hits\(\$rw\[0\]; false; \$ow\)\]/[]/' t_public
+mutate "the commit messages not shown at the gate" 's/ \|\| commit_messages\n/ || :\n/' t_public
+mutate "reword giving a commit another tree" 's/commit-tree "\$t" -p "\$par" -F -\)" && \[\[ "\$new"/commit-tree "\$(G rev-parse "HEAD^{tree}")" -p "\$par" -F -)" \&\& [[ "\$new"/' t_reword
+mutate "reword leaving the records behind" 's/ && cat "\$RUN\/chain\.tmp" > "\$RUN\/\$f"//' t_reword
+mutate "reword taking the user's decision unasked" 's/message_check "\$msg" "\$ow"/message_check "\$msg" owner/' t_reword
+mutate "a reviewer's notes not shown" 's/  take_notes "\$f"\n//' t_notes
+mutate "a note printed raw" 's/join\(" "\) \| shown\)";\ndef drafts_ok/join(" "))";\ndef drafts_ok/' t_notes
+mutate "a linked notes file read" 's/\[ -f "\$n" \] && \[ ! -L "\$n" \]/[ -f "\$n" ]/' t_notes
+mutate "a note of both reviews shown twice" 's/add \| unique \| \.\[0:20\]/add | .[0:20]/' t_notes
+mutate "the note on inputs without a wrapper" 's/ and \(\(if \.file then \.file \| dir_of else \$px end\) \| IN\(\$wm\[\]\)\)//' t_said_before
+mutate "the note on inputs at every item" 's/ and \(\.text \| test\("[^"]*"; "i"\)\) and \(\(if/ and ((if/' t_said_before
+mutate "a question about items with nothing to ask" 's/  if jq -e \x27any\(\.\[\]; \.eligible \| not\)\x27 [^\n]*; then echo/  if true; then echo/' t_next_line
 mutate "a finding on the author's lines pushed without its id" 's/  \[ "\$asks" = "\$\(printf/  true || [ "\$asks" = "\$(printf/' t_beside
 mutate "a finding to confirm not listed at the gate" 's/"confirm by id before a push: /"x: /' t_beside
 mutate "push silent on what stays open" 's/  \[ -z "\$asks" \] \|\| echo "not mergeable/  true || echo "not mergeable/' t_beside
