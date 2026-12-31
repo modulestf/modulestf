@@ -16,8 +16,8 @@
 # and exits 0 when there is no violation. Exits 2 only when the checker itself cannot run: a
 # bad argument, an input that is not a readable regular file, no jq, a jq that fails on input
 # that parses, or no rule table in rule-facts.md beside this script. No input can cause it.
-# It reads the one input and rule-facts.md, writes only to its output, runs nothing else and
-# makes no network call. findings-schema.md#checking-the-findings says what it checks and why.
+# It reads the one input, the notes file when --notes names one, and rule-facts.md, writes only
+# to its output, runs nothing else and makes no network call. findings-schema.md#checking-the-findings says what it checks and why.
 # The jq definitions of rule_pat, nat, clean_text, plain_path, diff_id, digest, explaining_rule,
 # sev_rank and band_ok, the caps and the field lists are copies of render-comment.jq of the pull
 # request review skill, held equal by tests/findings-check-test.sh: change both or neither.
@@ -190,21 +190,23 @@ registry as $reg
 NOTES='
 def notes_cap: 10;
 def reason_cap: 200;
-def one($i): "notes #\($i + 1)" as $at
+def checks: ["Check A", "Check B", "Check C", "Check D", "Check E", "Check F", "Check G", "Check H"];
+def note_rule($reg): . as $r | type == "string" and (any(checks[]; . == $r) or ($reg | has($r)));
+def one($i; $reg): "notes #\($i + 1)" as $at
   | if type != "object" or keys != ["file", "line", "reason", "rule_id"] then
       "\($at): not an object with exactly rule_id, file, line and reason"
     else
-      (if .rule_id | type == "string" and test("^(Check [A-H]|" + rule_pat + ")$") then empty
-       else "\($at) rule_id: neither a rule_id nor Check A to Check H" end),
+      (if .rule_id | note_rule($reg) then empty
+       else "\($at) rule_id: neither a rule_id of rule-facts.md nor Check A to Check H" end),
       (if .file | plain_path then empty else "\($at) file: not a path relative to the module root, or `.`" end),
       (if .line == null or (.line | nat and . > 0) then empty else "\($at) line: neither null nor a 1-based line number" end),
       (if .reason | clean_text and length <= reason_cap then empty
        else "\($at) reason: not one line of 1 to \(reason_cap) characters" end)
     end;
 if length != 1 or (.[0] | type) != "array" then "notes: not one JSON list"
-else .[0]
+else registry as $reg | .[0]
   | (if length > notes_cap then "notes: \(length) notes, limit \(notes_cap)" else empty end),
-    (to_entries[] | .key as $i | .value | one($i))
+    (to_entries[] | .key as $i | .value | one($i; $reg))
 end'
 
 # The setup: the rule table must read. A failure here is the checker's, never the input's.
@@ -229,7 +231,7 @@ out="$(printf '%s' "$data" | jq -s -r --argjson refuted "$refuted" --argjson veq
 if [ -n "$notes" ]; then
   if [ "$(wc -c < "$notes")" -gt "$CAP" ]; then nout="notes: over the 1 MiB size cap"
   elif ! jq empty < "$notes" > /dev/null 2>&1; then nout="notes: not valid JSON"
-  else nout="$(jq -s -r "$LIB $NOTES" < "$notes" 2> /dev/null)" || die "jq failed on input that parses; this is a fault of the checker"
+  else nout="$(jq -s -r --rawfile rules "$RULES" "$LIB $NOTES" < "$notes" 2> /dev/null)" || die "jq failed on input that parses; this is a fault of the checker"
   fi
   [ -z "$nout" ] || out="${out:+$out
 }$nout"

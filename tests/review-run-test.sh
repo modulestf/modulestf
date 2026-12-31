@@ -625,7 +625,7 @@ check "handover: Workspace first, Depth line before the block, record inside it"
      awk '/^Depth: /{d=NR} /^UNTRUSTED-[0-9a-f]{12} BEGIN$/{b=NR} /^RECORD-[0-9a-f]{12}$/{r=NR} END{exit !(d < b && b < r)}' "$T"; echo $?)"
 check "handover: the merge base line names the bound merge base, the output line the review directory" \
   "$(grep -qx "Merge base: $(jq -r .binding.merge_base "$RUN/depth.json")" "$T" &&
-     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt, the facts comparison note to $RUN/review/facts-comparison.txt and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to $RUN/review/notes.json, and nothing else." "$T" &&
+     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt, the facts comparison note to $RUN/review/facts-comparison.txt and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to $RUN/review/notes.json, and nothing else. A confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a doubt that a check not run would settle." "$T" &&
      [ -d "$RUN/review" ]; echo $?)"
 check "handover: the base tree line names the merge base worktree after the merge base line" \
   "$(grep -qx "Base tree: $RUN/base" "$T" && awk '/^Merge base: /{m=NR} /^Base tree: /{t=NR} END{exit !(m && m + 1 == t)}' "$T"; echo $?)"
@@ -664,6 +664,9 @@ run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summ
 check "render: no profile line for a selected profile is refused" "$([ $? = 1 ] && [ ! -e "$TMP/render-pnone/comment.md" ]; echo $?)"
 printf 'summary: critical:0 high:0 medium:0 low:0\nprofile: shipped:in-repo-modules profile_tree_sha256:%s\n' "$STREE" > "$TMP/sum-ok.txt"
 run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$TMP/render-pok" > "$TMP/rp.out" 2>&1
+check "render: the matching profile line renders, and the run file carries it" \
+  "$([ $? = 0 ] && grep -qF "Profile: \`shipped:in-repo-modules\`, profile_tree_sha256 \`$STREE\`." "$TMP/render-pok/comment.md" &&
+     [ "$(q "$RUN/render/run-file.json" '.profile == {label: "shipped:in-repo-modules", tree: "'"$STREE"'"}')" = 0 ]; echo $?)"
 # The reviewer's notes are named to the maintainer and reach no output.
 printf '[{"rule_id": "Check C", "file": "main.tf", "line": 1, "reason": "note-canary one"}, {"rule_id": "Check A", "file": ".", "line": null, "reason": "note-canary two"}]' > "$RUN/review/notes.json"
 run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$TMP/render-notes" > "$TMP/rn.out" 2>&1
@@ -682,6 +685,12 @@ seen_notes_case() {
   jq -n '[range(11) | {}]' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
   echo '{"a": 1}' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
   echo '[] []' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  jq -n '[{reason: ("a" * 70000)}]' > "$f"; [ "$(sn "$1")" = "seen, not filed: 1, read $f" ] || return 1
+  { printf '[]'; head -c 70000 /dev/zero | tr '\0' ' '; printf '[]'; } > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  { printf '[]'; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$f"; [ "$(sn "$1")" = "seen, not filed: $f is over the 1 MiB size cap" ] || return 1
+  # A user who can read a file of mode 000 has no unreadable file to show.
+  echo '[]' > "$f"; chmod 000 "$f"; [ -r "$f" ] || [ "$(sn "$1")" = "$bad" ] || return 1
+  chmod 600 "$f"
   echo '[{}]' > "$d/other.json"; rm -f "$f"; ln -s "$d/other.json" "$f"; [ "$(sn "$1")" = "$bad" ]
 }
 seen_notes_case "$RR"; check "render: a notes file is counted, an empty or absent one says nothing, and any other shape is named" $?
@@ -706,11 +715,10 @@ sn_mut() { # name, Perl substitution, case taking the script path
 sn_mut "a render that says nothing of the notes" 's/^  seen_notes$/  :/m' seen_render
 sn_mut "eleven notes counted" 's/type == "array" and length <= 10\)/type == "array")/' seen_notes_case
 sn_mut "two documents of notes counted" 's/if length == 1 and \(\.\[0\] \| type == "array"/if length >= 1 and (.[0] | type == "array"/' seen_notes_case
-sn_mut "a linked notes file read" 's/\[ -f "\$f" \] && \[ ! -L "\$f" \] && head -c 65537 "\$f"/head -c 65537 "\$f"/' seen_notes_case
+sn_mut "a linked notes file read" 's/ && \[ ! -L "\$f" \]//' seen_notes_case
+sn_mut "an unreadable notes file opened" 's/ && \[ -r "\$f" \]//' seen_notes_case
+sn_mut "a notes file over the size cap read" 's/-le 1048576/-le 99999999/' seen_notes_case
 sn_mut "an empty list of notes reported" 's/\[ "\$n" = 0 \] \|\| echo "seen/echo "seen/' seen_notes_case
-check "render: the matching profile line renders, and the run file carries it" \
-  "$([ $? = 0 ] && grep -qF "Profile: \`shipped:in-repo-modules\`, profile_tree_sha256 \`$STREE\`." "$TMP/render-pok/comment.md" &&
-     [ "$(q "$RUN/render/run-file.json" '.profile == {label: "shipped:in-repo-modules", tree: "'"$STREE"'"}')" = 0 ]; echo $?)"
 printf '{"id": "no-such-profile", "dir": ""}\n' > "$RUN/state/module-profile-args.json"
 PROFILE_STUB=1 run_rr handover "$RUN" > "$TMP/rp.out" 2>&1
 check "handover: an unknown profile id is refused, path-free" "$([ $? = 1 ] && grep -qx 'review-run.sh: profile refused: unknown profile id' "$TMP/rp.out"; echo $?)"

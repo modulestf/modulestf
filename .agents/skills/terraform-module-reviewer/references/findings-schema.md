@@ -190,7 +190,9 @@ Fix a violation by shortening the text and keeping every fact the fix needs, by 
 
 ## Seen, Not Filed
 
-A run sometimes sees a problem that it files no finding for: no rule states it, no page says it, or it is as it was at the base. Nobody is told to read the reply, so a remark there is lost. When the task's `Output:` line names a file for notes, write what you saw and did not file to that file as a JSON list, at most 10, `[]` when there is none. A run whose task names no such file writes no notes.
+A confirmed defect is always a finding, never a note: under its rule, or under `review.check-not-run`, MEDIUM, naming the fact, when no registered rule rates it; a provider page a rule needs that was not read, or could not be, is a `review.check-not-run` finding too, by [Rule 4](../SKILL.md#rule-4-a-check-that-cannot-run-is-a-finding), while a page that was read and states nothing on the point may leave a note. A doubt that a check you did not run would settle is a `review.check-not-run` finding, never a note. A note holds only what you looked at and found to be no defect as far as the evidence goes. The one confirmed defect a note may hold is one a check leaves out of scope because it is the same at the base and the change does not touch it. When in doubt, file the finding, not a note.
+
+Nobody is told to read the reply, so a remark there is lost. When the task's `Output:` line names a file for notes, write these to that file as a JSON list, at most 10, `[]` when there is none. A run whose task names no such file writes no notes.
 
 Each note has exactly four keys:
 
@@ -204,10 +206,10 @@ Each note has exactly four keys:
 ```json
 [
   {
-    "rule_id": "structure.input-ignored-in-branch",
-    "file": "main.tf",
-    "line": 12,
-    "reason": "`high` with `fifo_queue = false` still sets the throughput limit; the provider page states no rule on it."
+    "rule_id": "structure.docs-contradict-code",
+    "file": "README.md",
+    "line": 40,
+    "reason": "The sentence on the default timeout is wrong at the base too; the change touches neither it nor the argument it describes."
   }
 ]
 ```

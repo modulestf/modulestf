@@ -570,15 +570,23 @@ t_notes_ok() {
   done
 }
 t_notes_cap() { nbad cap '[range(11) as $i | .[0]]' 'notes: 11 notes, limit 10'; }
-t_notes_list() { nbad list '.[0]' 'notes: not one JSON list'; }
+t_notes_list() {
+  printf '[] []' > "$TMP/n-twice.json"
+  nbad list '.[0]' 'notes: not one JSON list' && [ "$(nsaid "$TMP/n-twice.json" | grep '^notes')" = "notes: not one JSON list" ]
+}
 t_notes_keys() { nbad extra '[.[0] | .severity = "LOW"]' "$KEYS" && nbad missing '[.[0] | del(.line)]' "$KEYS" && nbad scalar '[1]' "$KEYS"; }
-t_notes_rule() { nbad rule '[.[0] | .rule_id = "Check Z"]' 'notes #1 rule_id: neither a rule_id nor Check A to Check H'; }
+RID='notes #1 rule_id: neither a rule_id of rule-facts.md nor Check A to Check H'
+t_notes_rule() {
+  nbad rule '[.[0] | .rule_id = "Check Z"]' "$RID" && nbad unregistered '[.[0] | .rule_id = "compat.unregistered-review-note"]' "$RID" &&
+    nbad break '[.[0] | .rule_id = "Check A\n"]' "$RID"
+}
 t_notes_file() { nbad file '[.[0] | .file = "../x.tf"]' 'notes #1 file: not a path relative to the module root, or `.`'; }
 t_notes_line() { nbad line '[.[0] | .line = 0]' 'notes #1 line: neither null nor a 1-based line number'; }
 t_notes_reason() { nbad long '[.[0] | .reason = ("a" * 201)]' "$RSN" && nbad two '[.[0] | .reason = "a\nb"]' "$RSN" && nbad empty '[.[0] | .reason = ""]' "$RSN"; }
 t_notes_bytes() {
   printf '[' > "$TMP/n-broken.json"; { printf '[]'; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$TMP/n-big.json"
-  [ "$(nsaid "$TMP/n-broken.json" | grep '^notes')" = "notes: not valid JSON" ] && [ "$(nsaid "$TMP/n-big.json" | grep '^notes')" = "notes: over the 1 MiB size cap" ]
+  [ "$(nsaid "$TMP/n-broken.json" | grep '^notes')" = "notes: not valid JSON" ] && [ "$(nsaid "$TMP/n-big.json" | grep '^notes')" = "notes: over the 1 MiB size cap" ] &&
+    [ "$(rc_of checker --notes "$TMP/n-broken.json" "$okf")" = 1 ] && [ "$(rc_of checker --notes "$TMP/n-big.json" "$okf")" = 1 ]
 }
 t_notes_link() {
   ln -sf "$(notes one .)" "$TMP/n-link.json"
@@ -616,10 +624,14 @@ nmutate() { # name, perl substitution, case function
 nmutate "the notes cap raised" 's/def notes_cap: 10;/def notes_cap: 11;/' t_notes_cap
 nmutate "the reason cap raised" 's/def reason_cap: 200;/def reason_cap: 201;/' t_notes_reason
 nmutate "a note with other keys taken" 's/ or keys != \["file", "line", "reason", "rule_id"\]//' t_notes_keys
-nmutate "any rule of a note taken" 's/test\("\^\(Check \[A-H\]\|" \+ rule_pat \+ "\)\$"\)/test("")/' t_notes_rule
+nmutate "any rule of a note taken" 's/if \.rule_id \| note_rule\(\$reg\) then empty/if true then empty/' t_notes_rule
+nmutate "an unregistered rule of a note taken" 's/or \(\$reg \| has\(\$r\)\)/or (\$r | test("^" + rule_pat + "\$"))/' t_notes_rule
+nmutate "a check name matched by its spelling" 's/any\(checks\[\]; \. == \$r\)/(\$r | test("^Check [A-H]\$"))/' t_notes_rule
 nmutate "any file of a note taken" 's/if \.file \| plain_path then empty/if true then empty/' t_notes_file
 nmutate "any line of a note taken" 's/if \.line == null or \(\.line \| nat and \. > 0\) then empty/if true then empty/' t_notes_line
 nmutate "a reason of two lines taken" 's/clean_text and length <= reason_cap/type == "string" and length <= reason_cap/' t_notes_reason
+nmutate "a notes file over the size cap read" 's/if \[ "\$\(wc -c < "\$notes"\)" -gt "\$CAP" \]; then/if false; then/' t_notes_bytes
+nmutate "two lists of notes taken" 's/if length != 1 or /if length < 1 or /' t_notes_list
 nmutate "the notes never read" 's/if \[ -n "\$notes" \]; then/if false; then/' t_notes_rule
 nmutate "a linked notes file read" 's/\[ -f "\$notes" \] && \[ ! -L "\$notes" \] && \[ -r "\$notes" \]/[ -r "\$notes" ]/' t_notes_link
 
