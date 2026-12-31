@@ -270,6 +270,8 @@ FETCH_BYTES=5242880
 : "${HOST_PASS_WAIT:=3}" # seconds before the second mergeability read
 
 RJ() { jq -L "$HERE" "$@"; }  # jq with host-records.jq on the module path
+# A file of two JSON values passes a check of its last one and is read as both, so each input holds one.
+one_json() { jq -e -s 'length == 1' "$1" > /dev/null 2>&1; }
 fail_run() { echo "::error::host-pass.sh: $1" >&2; exit 1; } # a fixed reason, for the job log
 
 t30() { # the request time limit of github-io.md, Allowed Commands
@@ -956,6 +958,7 @@ check_prior() { # dir, head -> prints the verdict, returns 0 when accepted
   for f in carried-task.json carried.json meta.json scope-task.json; do
     [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || { reject "not a regular file"; return 1; }
     [ "$(wc -c < "$dir/$f")" -le "$CAP" ] || { reject "over the size cap"; return 1; }
+    one_json "$dir/$f" || { reject "not one JSON value"; return 1; }
   done
   IJ -e --arg head "$head" --slurpfile c "$dir/carried.json" --slurpfile t "$dir/carried-task.json" \
     --slurpfile st "$dir/scope-task.json" '
@@ -1059,6 +1062,7 @@ cmd_accept() { # the review to post, rendered from the host's inputs; a full pri
   for k in "$host" "$findings"; do
     [ -f "$k" ] && [ ! -L "$k" ] && [ "$(wc -c < "$k")" -le "$CAP" ] || reject "the host record or the findings are not a regular file within the size cap"
   done
+  for k in "$host" "$findings" "$run" "$checks/checks.json"; do one_json "$k" || reject "the host record, the findings, the run file or the checks file is not one JSON value"; done
   IJ -e -s --arg head "$head" 'include "host-records"; length == 1 and (.[0] | valid_host($head))' "$host" > /dev/null 2>&1 ||
     reject "the host record is not valid for this head"
   jq -e --arg repo "$repo" --argjson pr "$pr" --arg base "$base" '.repo == $repo and .number == $pr and .base_sha == $base' "$host" > /dev/null ||
@@ -1068,6 +1072,7 @@ cmd_accept() { # the review to post, rendered from the host's inputs; a full pri
   w="$(mktemp -d "${TMPDIR:-/tmp}/host-pass.XXXXXX")" || die "no work directory"
   ACC_W="$w"; trap 'rm -rf -- "$ACC_W" ${ACC_STAGE:+"$ACC_STAGE"}' EXIT
   mode="$(jq -r '.mode' "$prior/meta.json")"
+  case "$mode" in full | incremental) ;; *) reject "the prior names no mode" ;; esac
   if [ "$mode" = incremental ]; then
     carry="$(carry_map "$rules")" && [ "$carry" != "{}" ] || reject "no carry column"
     IJ -e --argjson carry "$carry" 'include "incremental"; carried_ok($carry)' "$prior/carried.json" > /dev/null 2>&1 ||

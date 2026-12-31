@@ -202,7 +202,7 @@ The findings are the merged list the render takes: module-relative, with `source
 
 `accept` checks for itself only what the render cannot see:
 
-- every option is there, and the host record and the findings are regular files within the size cap; the render checks the other files;
+- every option is there, the host record and the findings are regular files within the size cap, and each JSON input, the prior's and the checks file among them, holds exactly one JSON value; the render checks the rest;
 - the host record is valid for `--head` and is the one of `--repo`, `--pr` and `--base`;
 - the prior passes `check-prior` for that head;
 - after an incremental prior, the rules below.

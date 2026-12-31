@@ -139,6 +139,19 @@ t_head; check "binding: one of another head is refused" $?
 t_hostkey; check "binding: one outside its grammar is refused" $?
 t_link; check "binding: a linked host record is refused" $?
 t_prior; check "prior: one that fails its check is refused" $?
+t_twice() { # each JSON input written twice; a prior's meta file read as two modes would drop the carried findings
+  local f d m="the host record, the findings, the run file or the checks file is not one JSON value"
+  local med; med="$(six "$CARRIED" | jq -c '.severity = "MEDIUM"')"
+  acc "$NOF" "" "" "$(prior tw . "[$med]" '["main.tf"]')"; yes incremental && [ "$(jq -r .verdict "$O/result.json")" = block ] || return 1
+  for f in meta carried carried-task scope-task; do
+    d="$(prior tw . "[$med]" '["main.tf"]')"; cp "$d/$f.json" "$TMP/one.json"; cat "$TMP/one.json" "$TMP/one.json" > "$d/$f.json"
+    acc "$NOF" "" "" "$d"; no "the prior directory did not pass its check" || return 1
+  done
+  cat "$H" "$H" > "$TMP/h2.json"; acc "$NOF" "$TMP/h2.json"; no "$m" || return 1
+  cat "$RUN" "$RUN" > "$TMP/r2.json"; acc "$NOF" "" "$TMP/r2.json"; no "$m" || return 1
+  cat "$NOF" "$NOF" > "$TMP/f2.json"; acc "$TMP/f2.json"; no "$m" || return 1
+  mkdir -p "$TMP/chk2"; cat "$CHK/checks.json" "$CHK/checks.json" > "$TMP/chk2/checks.json"; acc "$NOF" "" "" "" --checks "$TMP/chk2"; no "$m"
+}
 t_usage() { # every option is required, and each value has its form
   local k a args=(--prior "$FULL" --findings "$NOF" --host "$H" --checks "$CHK" --run "$RUN" --assessment "$TMP/assess.txt"
     --repo example/terraform-aws-thing --pr 7 --head "$HEAD" --base "$BASE" --out "$TMP/use")
@@ -199,6 +212,7 @@ t_pfx() { # the prior is repository-relative, the findings module-relative
 t_pfxout() { acc "$NOF" "$(host pfx '.prefix = "modules/x"')" "" "$(prior pfx2 '.scope = ["modules/x/main.tf"]' "[$(six "$CARRIED")]" '["main.tf"]')"; no "$UNFIT"; }
 t_schema() { inc "$(jq -c '.extra = 1' <<< "$INSCOPE")"; no "the findings do not fit the merged findings schema"; }
 t_fullscope() { acc "$(list fs "$OUTSCOPE")"; yes full && [ "$(rows)" = '["F-001 other.tf"]' ]; }
+t_twice; check "one value: a JSON input that holds two values is refused, each of the eight files" $?
 t_add; check "carried: accept adds the carried finding the reviewer left out, and the body and the verdict hold it" $?
 t_alone; check "carried: alone it is the review, every field but the id unchanged" $?
 t_ids; check "carried: its id goes on after the highest one" $?
@@ -274,6 +288,8 @@ mutate "the prior check run in the same shell" $HS 's/\( check_prior "\$prior" "
 mutate "an empty option taken" $HS 's/\[ -n "\$\{!k\}" \] \|\| die "--\$k is required"/:/' t_usage
 mutate "a render that failed taken" $HS 's/ \|\|\n    reject "the render refused the input: [^\n]*/ || true/' t_badrun
 mutate "the partial output left" $HS 's/ \$\{ACC_STAGE:\+"\$ACC_STAGE"\}//' t_badrun
+mutate "a prior file of two values taken" $HS 's/\n    one_json "\$dir\/\$f" [^\n]*//' t_twice
+mutate "an input of two values taken" $HS 's/do one_json "\$k" \|\| reject [^\n]*; done/do :; done/' t_twice
 mutate "the carried rule kind not checked" $HS 's/ \|\|\n      reject "a carried finding is not of a file rule"/ || true/' t_kind
 mutate "the scope not checked" $HS 's/ \|\| reject "a finding outside the scope of an incremental review"/ || true/' t_scope
 mutate "the merge base not compared" $HS 's/if \$h\[0\]\.merge_base != \$m\[0\]\.previous_merge_base then/if false then/' t_mb

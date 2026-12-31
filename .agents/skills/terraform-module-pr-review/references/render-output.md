@@ -41,7 +41,7 @@ jq -e 'type == "array" and all(.[]; keys == ["file","id","line","rule_id","sever
   "$OUT/findings.json" > /dev/null
 ```
 
-The host reads it to check an incremental review ([host-pass.md](host-pass.md#incremental-review)) and keeps it, in the record of the review, for the next one.
+It is an output: `host-pass.sh accept` never reads one. The host keeps it, in the record of the review, for the next one ([host-pass.md](host-pass.md#incremental-review)).
 
 ## result.json
 
