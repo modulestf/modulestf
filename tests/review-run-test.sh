@@ -625,7 +625,7 @@ check "handover: Workspace first, Depth line before the block, record inside it"
      awk '/^Depth: /{d=NR} /^UNTRUSTED-[0-9a-f]{12} BEGIN$/{b=NR} /^RECORD-[0-9a-f]{12}$/{r=NR} END{exit !(d < b && b < r)}' "$T"; echo $?)"
 check "handover: the merge base line names the bound merge base, the output line the review directory" \
   "$(grep -qx "Merge base: $(jq -r .binding.merge_base "$RUN/depth.json")" "$T" &&
-     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt and the facts comparison note to $RUN/review/facts-comparison.txt, and nothing else." "$T" &&
+     grep -qx "Output: write the findings list as JSON to $RUN/review/findings.json, the summary line and the profile lines to $RUN/review/summary.txt, the facts comparison note to $RUN/review/facts-comparison.txt and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to $RUN/review/notes.json, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run." "$T" &&
      [ -d "$RUN/review" ]; echo $?)"
 check "handover: the base tree line names the merge base worktree after the merge base line" \
   "$(grep -qx "Base tree: $RUN/base" "$T" && awk '/^Merge base: /{m=NR} /^Base tree: /{t=NR} END{exit !(m && m + 1 == t)}' "$T"; echo $?)"
@@ -667,6 +667,58 @@ run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summ
 check "render: the matching profile line renders, and the run file carries it" \
   "$([ $? = 0 ] && grep -qF "Profile: \`shipped:in-repo-modules\`, profile_tree_sha256 \`$STREE\`." "$TMP/render-pok/comment.md" &&
      [ "$(q "$RUN/render/run-file.json" '.profile == {label: "shipped:in-repo-modules", tree: "'"$STREE"'"}')" = 0 ]; echo $?)"
+# The reviewer's notes are named to the maintainer and reach no output.
+printf '[{"rule_id": "Check C", "file": "main.tf", "line": 1, "reason": "note-canary one"}, {"rule_id": "Check A", "file": ".", "line": null, "reason": "note-canary two"}]' > "$RUN/review/notes.json"
+run_rr render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$TMP/render-notes" > "$TMP/rn.out" 2>&1
+check "render: the notes of what was not filed are counted and named, and reach no output" \
+  "$(grep -qxF "seen, not filed: 2, read $RUN/review/notes.json" "$TMP/rn.out" && [ -f "$TMP/render-notes/comment.md" ] &&
+     ! grep -r 'note-canary' "$TMP/render-notes" > /dev/null; echo $?)"
+rm -f "$RUN/review/notes.json"
+# seen_notes <script>: the function taken from the script, over one notes file of each kind.
+seen_notes_case() {
+  local d="$TMP/seen" f; rm -rf "$d"; mkdir -p "$d/review"; f="$d/review/notes.json"
+  sn() { RUN="$d" bash -c "$(awk '/^seen_notes\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1"); seen_notes"; }
+  local bad="seen, not filed: $f is not a list of at most 10 notes"
+  [ -z "$(sn "$1")" ] || return 1
+  echo '[]' > "$f"; [ -z "$(sn "$1")" ] || return 1
+  jq -n '[range(10) | {}]' > "$f"; [ "$(sn "$1")" = "seen, not filed: 10, read $f" ] || return 1
+  jq -n '[range(11) | {}]' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  echo '{"a": 1}' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  echo '[] []' > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  jq -n '[{reason: ("a" * 70000)}]' > "$f"; [ "$(sn "$1")" = "seen, not filed: 1, read $f" ] || return 1
+  { printf '[]'; head -c 70000 /dev/zero | tr '\0' ' '; printf '[]'; } > "$f"; [ "$(sn "$1")" = "$bad" ] || return 1
+  { printf '[]'; head -c 1048576 /dev/zero | tr '\0' ' '; } > "$f"; [ "$(sn "$1")" = "seen, not filed: $f is over the 1 MiB size cap" ] || return 1
+  # A user who can read a file of mode 000 has no unreadable file to show.
+  echo '[]' > "$f"; chmod 000 "$f"; [ -r "$f" ] || [ "$(sn "$1")" = "$bad" ] || return 1
+  chmod 600 "$f"
+  echo '[{}]' > "$d/other.json"; rm -f "$f"; ln -s "$d/other.json" "$f"; [ "$(sn "$1")" = "$bad" ]
+}
+seen_notes_case "$RR"; check "render: a notes file is counted, an empty or absent one says nothing, and any other shape is named" $?
+# seen_render <script>: a render by it names the notes of the run.
+seen_render() {
+  local o="$TMP/render-seen" out; rm -rf "$o"
+  printf '[{}]' > "$RUN/review/notes.json"
+  out="$(cd "$TMP/cwd" && "$SH" "$1" render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --summary "$TMP/sum-ok.txt" --out "$o" 2>&1)"
+  rm -f "$RUN/review/notes.json"
+  printf '%s\n' "$out" | grep -xF "seen, not filed: 1, read $RUN/review/notes.json" > /dev/null
+}
+sn_mut() { # name, Perl substitution, case taking the script path
+  local d="$TMP/mutate-seen" copy="$SK/review-run-seen-mut.sh" s
+  mutation_control "$1" "$3" "$RR" || return 1
+  mkdir -p "$d"; cp "$RR" "$d/"
+  mutate_files "$1" "$2" "$SK" "$d" review-run.sh || { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  cp "$d/review-run.sh" "$copy"
+  "$3" "$copy" > /dev/null 2>&1; s=$?
+  rm -f "$copy"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+}
+sn_mut "a render that says nothing of the notes" 's/^  seen_notes$/  :/m' seen_render
+sn_mut "eleven notes counted" 's/type == "array" and length <= 10\)/type == "array")/' seen_notes_case
+sn_mut "two documents of notes counted" 's/if length == 1 and \(\.\[0\] \| type == "array"/if length >= 1 and (.[0] | type == "array"/' seen_notes_case
+sn_mut "a linked notes file read" 's/\[ -f "\$f" \] && \[ ! -L "\$f" \] && \[ -r "\$f" \]/[ -f "\$f" ] && [ -r "\$f" ]/' seen_notes_case
+sn_mut "an unreadable notes file opened" 's/ && \[ -r "\$f" \]//' seen_notes_case
+sn_mut "a notes file over the size cap read" 's/-le 1048576 \] \|\| \{ echo "seen/-le 99999999 ] || { echo "seen/' seen_notes_case
+sn_mut "an empty list of notes reported" 's/\[ "\$n" = 0 \] \|\| echo "seen/echo "seen/' seen_notes_case
 printf '{"id": "no-such-profile", "dir": ""}\n' > "$RUN/state/module-profile-args.json"
 PROFILE_STUB=1 run_rr handover "$RUN" > "$TMP/rp.out" 2>&1
 check "handover: an unknown profile id is refused, path-free" "$([ $? = 1 ] && grep -qx 'review-run.sh: profile refused: unknown profile id' "$TMP/rp.out"; echo $?)"
@@ -2167,7 +2219,7 @@ T="$RUN/handover/task.md"
 ET="$RUN/handover/earlier-task.txt"
 check "handover: the Earlier review line and the judgments file on the Output line, before the block, the findings in an untrusted block" \
   "$(sed '/^UNTRUSTED-[0-9a-f]\{12\} BEGIN$/,$d' "$T" | grep -qx "Earlier review: $ET" &&
-     sed '/^UNTRUSTED-[0-9a-f]\{12\} BEGIN$/,$d' "$T" | grep -q "and the earlier review judgments as JSON to $RUN/review/earlier.json, and nothing else.\$" &&
+     sed '/^UNTRUSTED-[0-9a-f]\{12\} BEGIN$/,$d' "$T" | grep -q "and the earlier review judgments as JSON to $RUN/review/earlier.json, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run.\$" &&
      es="$(sed -n '1s/^UNTRUSTED-\([0-9a-f]\{12\}\) BEGIN$/\1/p' "$ET")" && [ -n "$es" ] && [ "$(tail -n 1 "$ET")" = "UNTRUSTED-$es END" ] &&
      cmp -s <(sed '1d;$d' "$ET" | jq -c .) <(jq -c .findings "$RUN/earlier.json"); echo $?)"
 echo '[{"id": "F-001", "judgment": "resolved", "file": "README.md", "line": 2}]' > "$RUN/review/earlier.json"

@@ -850,3 +850,5 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-g-behaviour.md	An `mtf-facts` release after v0.23.4 never gives `complete` to a trigger whose expression changed, since the cases it compares are samples; an older one can.
 +	references/check-g-behaviour.md	Without `complete` the trigger stays an unknown at rule 4 whatever the finding says.
 +	references/check-g-behaviour.md	Judge its `change` lines all the same, and report the finding with no `explains`.
+-	SKILL.md	It reads the findings it is given and the sibling rule-facts.md, and writes only to its output.
++	SKILL.md	It reads the findings it is given, the notes when it is given them, and the sibling rule-facts.md, and writes only to its output.
