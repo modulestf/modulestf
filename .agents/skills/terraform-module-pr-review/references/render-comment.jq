@@ -124,7 +124,7 @@ def valid_behaviour:
         and ([.[] | select(type == "object" and (((.category | IN("provider-version-floor-change", "moved-or-renamed-address"))
                and (has("also_categories") | not)) | not))] | length) <= 40
         and all(.[]; type == "object"
-        and (keys - ["also_categories", "complete", "evidence_digest", "identical", "limit", "outstanding", "unexercised"]) == ["category", "file", "id", "line", "state"]
+        and (keys - ["also_categories", "complete", "constraint", "evidence_digest", "floor_move", "identical", "limit", "outstanding", "unexercised"]) == ["category", "file", "id", "line", "state"]
         # Contract 8: the review tool limit that alone keeps an unverifiable trigger unverified.
         and ((has("limit") | not) or ((.limit | IN(behaviour_limits[])) and .state == "unverifiable"))
         and (.id | type == "string" and test("^T-[0-9]{3}$"))
@@ -133,6 +133,11 @@ def valid_behaviour:
         # The categories of triggers merged into this one (contract 2), each a category once.
         and ((has("also_categories") | not) or (.also_categories | type == "array" and length > 0
               and all(.[]; IN(behaviour_categories[])) and length == (unique | length)))
+        # What a version floor trigger constrains: Terraform, one provider, or a provider not named.
+        and ((has("constraint") | not) or (.category == "provider-version-floor-change" and (.constraint | type == "string"
+              and (IN("terraform", "provider") or test("^[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,63}\\z")))))
+        # How that provider's floor moves: raised inside its major version and nothing else, or other.
+        and ((has("floor_move") | not) or ((.floor_move | IN("raised", "other")) and has("constraint") and .constraint != "terraform"))
         # Outstanding differences and a digest belong to an unverifiable trigger only.
         and ((.state | IN("verified", "covered", "inert")) as $pass | ($pass and ((.outstanding // []) != [] or has("evidence_digest"))) | not)
         and (.state | IN("inert", "verified", "covered", "refuted", "unverifiable"))
@@ -215,9 +220,13 @@ def mark_tests($t):
 
 # --- Provider floor changes (verdict.md, Behaviour evidence). No level verifies a
 # provider-version-floor-change trigger; Check A judges it. The trigger leaves the gaps when a
-# compat.provider-floor-raised finding names its file, at any severity, or when Check A ran and
-# the run file's floors, bound to the head and host.json's merge base, say the schema pass read
-# both floors of every provider whose floor moved in the trigger's directory. A trigger that also
+# compat.provider-floor-raised finding names its file, at any severity, and it is the one provider
+# trigger of that file, or when Check A ran and the run file's floors, bound to the head and
+# host.json's merge base, say the schema pass read both floors of every provider whose floor moved in
+# the trigger's directory, the trigger's own provider among them. Both speak of a provider, so neither
+# clears a trigger on required_version or one that does not say what it constrains. And both speak of a
+# floor raised inside its major version: an entry that changes in any other way stays a gap, and so does
+# one whose published versions, in the floors, do not go up inside one major version. A trigger that also
 # carries another category stays a gap.
 def floor_ver: type == "string" and test("^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$");
 def valid_floors: type == "object" and keys == ["base_sha", "dirs", "head_sha"]
@@ -251,7 +260,8 @@ def cnr_count: ([.[] | select(.kind != "prose-truncated")] | length) + (if any(.
 # finding is eligible when its rule may explain, it sits at the trigger's file and line, every id
 # it explains is of this one trigger, and its digest is the trigger's. Out-of-set ids and
 # ineligible findings are ignored; partial or stale coverage leaves the trigger unverifiable.
-def eligible($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line
+def explains_at($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line;
+def eligible($t): explains_at($t)
   and (.explains // []) != [] and ([.explains[] | split("|")[0]] | unique) == [$t.id]
   and .evidence_digest == $t.evidence_digest;
 
@@ -460,7 +470,9 @@ def decided($findings; $ds):
 
 def valid_run:
   type == "object"
-  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
+  # The module root prefix, as host.json has it; render-comment.sh refuses another one.
+  and ((has("prefix") | not) or .prefix == "" or (.prefix | type == "string" and canon_path and . != "."))
+  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "prefix", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
   and ((has("earlier") | not) or (.earlier | valid_earlier))
   and ((has("owner_decisions") | not) or (.owner_decisions | valid_owner_decisions))
   # The reviewer's profile line, as the run checked it against its handover.
@@ -527,17 +539,25 @@ def check_a_ran($findings; $run): ($run.triage | not)
   # a reviewer-written check-not-run has no subject and names its check only in prose, so any one counts
   and (any($findings[]; .rule_id == "review.check-not-run" and ((.subject // null) == null or (.subject | startswith("compat.")))) | not);
 def file_dir: split("/") | .[:-1] | join("/") | if . == "" then "." else . end;
+# The published versions the floors resolve to go up inside one major version. The constraints alone do
+# not say it: ">= 5.90" to ">= 5.96" is 5.90.0 to 6.0.0 when no 5.96 was published.
+def floor_in_major: .old_floor != null and .floor != null
+  and ([.old_floor, .floor] | map(split(".") | map(tonumber)) | .[0][0] == .[1][0] and .[0] < .[1]);
 def mark_floors($findings; $run; $h):
   if . == null or .status != "ran" then . else
     ($run.floors // null) as $fl | $h.prefix as $p
-    | (check_a_ran($findings; $run) and $fl != null and $fl.head_sha == $h.head_sha
+    | ($fl != null and $fl.head_sha == $h.head_sha
        and $h.merge_base != null and $fl.base_sha == $h.merge_base) as $bound
+    # The files of the triggers not known to be on required_version, one entry per trigger.
+    | [.triggers[] | select(.category == "provider-version-floor-change" and .constraint != "terraform") | .file] as $pf
     | .triggers |= map(. as $t
-        | if .state == "unverifiable" and .category == "provider-version-floor-change"
+        | if .state == "unverifiable" and .category == "provider-version-floor-change" and .floor_move == "raised"
              and (((.also_categories // []) - ["provider-version-floor-change"]) == [])
-             and (any($findings[]; .rule_id == "compat.provider-floor-raised" and .file == $t.file)
-                  or ($bound and ([$fl.dirs[] | select(.dir == ($t.file | file_dir | repo_path($p)))] as $e
-                      | $e != [] and all($e[]; .read))))
+             and $bound and ([$fl.dirs[] | select(.dir == ($t.file | file_dir | repo_path($p)))] as $e
+               | any($e[]; .provider == $t.constraint and floor_in_major)
+                 and ((any($findings[]; .rule_id == "compat.provider-floor-raised" and .file == $t.file)
+                       and ([$pf[] | select(. == $t.file)] | length) == 1)
+                      or (check_a_ran($findings; $run) and all($e[]; .read))))
           then . + {floor: true} else . end)
   end;
 
@@ -567,6 +587,12 @@ def mark_undemonstrated($findings; $run):
              and $nocompat
           then . + {same: true} else . end)
   end;
+# Every reading that clears or refutes a trigger, in the render's order, on the module-relative
+# findings. The render calls it with the host file and the checks; host-pass.sh accept, through
+# run_no_unknown, with what the run file says of them, so the two never read a trigger by two rules.
+def judge($findings; $run; $h; $checks):
+  behaviour_of($run) | with_reported($findings) | mark_tests($run.tests) | mark_ci($checks)
+  | mark_floors($findings; $run; $h) | mark_undemonstrated($findings; $run);
 def demo_count: if . == null then 0 else [.triggers[] | select(demo_ok)] | length end;
 def same_count: if . == null then 0 else [.triggers[] | select(same_ok)] | length end;
 # A covered trigger that adds or removes a resource (verdict.md, Added resources): the plan shows the
@@ -578,7 +604,7 @@ def added_count: if . == null then 0 else [.triggers[] | select(added_ok)] | len
 # Terraform that is not inert (nonhcl_cap), or covered skips of a change that is not inert. With
 # any of them the render never approves; host-pass.sh accept --run refuses an approve beside one. Input: the run file. It may be true where the render reads the cause
 # as an unknown instead, which is no approval either.
-# One trigger that is such a cause; run_no_unknown (Binary Resolution) leaves these to the host too.
+# One trigger that is such a cause.
 def rule7_trigger: added_ok or .unexercised == true or (.identical | type == "array")
   or (.state != "inert" and any(.category, (.also_categories // [])[]; . == "non-hcl-dependency"));
 def run_rule7_cause: behaviour_of(.) as $b
@@ -1529,7 +1555,7 @@ def compact_body($in; $l; $v; $c; $b; $p; $cov):
 # else it is ignored and the run renders as without it. host.json's head_sha is --head, checked.
 # The shape of the witness list that both covered skips and the witnessed class of Binary
 # Resolution read: bound, one mode, bounded, all or nothing, witnesses planned, validate passed.
-# The part that needs no host file: host-pass.sh accept reads it too (run_no_unknown).
+# The part that does not name the head and the merge base.
 def skips_run_shape:
   . as $run | $run.coverage as $cv | ($cv.covered_skips // []) as $cs | $cv.unplanned as $u
   | $cs != [] and $run.plan_ran and ($cv.inert | not)
@@ -1599,24 +1625,38 @@ def nonhcl_lines($nh):
 # classifier seals as caller code is already inert outside a module root prefix.
 
 # The unknowns the run file alone shows to be no, on the scoped run file and the findings. The render
-# and host-pass.sh accept read this one def; accept has no host file and no checks file, so the def
-# reads nothing that needs them, and it leaves out every trigger a host read could still clear (a
-# change outside Terraform, a provider floor, an undemonstrated, identical or reported trigger): it
-# is never stricter than the render.
-def run_no_unknown($findings):
-  . as $run | behaviour_of($run) as $b | ($run.coverage.covered_skips // []) as $cs
+# and host-pass.sh accept read this one def, and it clears a trigger by judge, as the render does. $h
+# holds head_sha, merge_base and prefix. Two readings need what accept does not have, and are taken at
+# their best, so the def is never stricter than the render: the check runs that gate a change outside
+# Terraform, and what a finding explains, which findings.json does not carry (could_report).
+def could_report($findings): . as $t | .complete == true and (.outstanding // []) != [] and has("evidence_digest")
+  and any($findings[]; explains_at($t) and (has("explains") | not));
+def run_no_unknown($findings; $h):
+  . as $run | judge($findings; $run; $h; {runs: 1, jobless: []}) as $b | ($run.coverage.covered_skips // []) as $cs
   | $run.triage or skipped_gap > 0 or plan_not_run_gap > 0 or $run.verify_gaps != []
   or any($findings[]; .rule_id | IN(gap_rules[]))
   or ($b != null and ($b.status != "ran" or $b.capped > 0
        or any($b.claims[]; .state == "unverifiable")
-       or any($b.triggers[]; .state == "unverifiable" and .complete != true and (rule7_trigger | not)
-            and all(.category, (.also_categories // [])[]; . != "provider-version-floor-change"))))
-  # an example not planned, where the render needs plan coverage, with no witness entry or a witness
-  # list whose shape the render refuses
-  or (($run.coverage.inert | not) and ($b | triggers_inert | not) and ($run | has("nonhcl") | not)
-      and $run.coverage.unplanned != []
-      and (($run | skips_run_shape | not)
-           or any($run.coverage.unplanned[]; . as $x | any($cs[]; .dir == $x.dir and entry_reason == $x.reason) | not)));
+       or ($b | behaviour_refuted) > 0
+       or any($b.triggers[]; .state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)
+            and (could_report($findings) | not))))
+  # an example not planned, where the render needs plan coverage, that the module profile does not
+  # clear (nonhcl_of), with no witness entry or a witness list whose shape the render refuses
+  or (($run.coverage.inert | not) and ($b | triggers_inert | not)
+      and ([nonhcl_of({run: $run, host: $h}; {findings: $findings, signals: {}, triage: false, gaps: 0}; $b; [])[].dir] as $nh
+      | [$run.coverage.unplanned[] | select(.dir as $d | $nh | index($d) == null)] as $open
+      | $open != [] and ((skips_shape($run; $h) | not)
+           or any($open[]; . as $x | any($cs[]; .dir == $x.dir and entry_reason == $x.reason) | not))));
+
+# host-pass.sh accept: the run file as it came, the findings of findings.json, whose files are
+# repository-relative, and the head of result.json. The run file says the rest: the merge base its
+# depth is bound to, else the one its evidence names, and the module root prefix. A run file under a
+# prefix that does not say so clears no floor here.
+def module_path($p): if $p == "" then . elif . == $p then "." elif startswith($p + "/") then .[($p | length) + 1:] else . end;
+def accept_no_unknown($findings; $head):
+  scoped_run
+  | {head_sha: $head, merge_base: (.depth.binding.merge_base? // .floors.base_sha? // .nonhcl.base_sha? // .coverage.skip_base_sha?), prefix: (.prefix // "")} as $h
+  | run_no_unknown($findings | map(.file |= module_path($h.prefix)); $h);
 
 def binary_yes($in; $l; $b; $cov; $nh):
   $in.run as $run | $in.host as $h | $run.coverage as $c
@@ -1624,7 +1664,7 @@ def binary_yes($in; $l; $b; $cov; $nh):
   | (if $c.inert then [] else [$c.unplanned[] | select(.dir as $d | $gone | index($d) | not)] end) as $open
   | ($c.covered_skips // []) as $cs
   | skips_shape($run; $h) as $bound
-  | ($run | run_no_unknown($l.findings) | not)
+  | ($run | run_no_unknown($l.findings; $h) | not)
   and ($run.triage | not) and $run.plan_ran
   and (any($l.signals[]; . == "unknown") | not)
   and (any($l.findings[]; .rule_id | IN(gap_rules[])) | not)
@@ -1656,8 +1696,7 @@ def render($in):
   # The ladder still reads every one of them, so a decision never changes the verdict.
   | decided($in.findings; $in.run.owner_decisions // []) as $dec
   | ($dec | map(.id)) as $dids
-  | (behaviour_of($in.run) | with_reported($known) | mark_tests($in.run.tests) | mark_ci($in.checks)
-     | mark_floors($known; $in.run; $in.host) | mark_undemonstrated($known; $in.run)) as $b
+  | judge($known; $in.run; $h; $in.checks) as $b
   | def ledger($in): {findings: $known, unregistered: $unreg, unregistered_all: $unreg_all, signals: (signals_of($h) + {checks: checks_signal($in.checks)}),
      unresolved: ($h.unresolved_threads | length), triage: $in.run.triage, refuted: ($b | behaviour_refuted),
      jobless: (if $in.checks.accepted then $in.checks.jobless // [] else [] end),
