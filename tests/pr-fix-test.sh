@@ -202,7 +202,7 @@ printf '# module\n' > "$M/README.md"
 printf '%s\n' '# The name comes from the input.' 'resource "null_resource" "a" {' '  count = 1' '' '  triggers = {' '    x = "1"' '  }' '' \
   '  lifecycle {' '    create_before_destroy = true' '  }' '}' '' 'resource "null_resource" "b" {' '  triggers = {' '    y = "2"' '  }' '}' > "$M/extra.tf"
 printf '/*\nresource "null_resource" "h" {\n  count = 1\n}\n*/\nresource "null_resource" "i" {\n  count = 1\n}\n' > "$M/cold.tf"
-printf '# %s\n' 'variable "zone" {' '  default = null' '  validation {' '    condition     = var.zone != null' '    error_message = "Set it."' '  }' '}' > "$M/off.tf"
+printf '%s\n' '/*' 'variable "zone" {' '  default = null' '  validation {' '    condition     = var.zone != null' '    error_message = "Set it."' '  }' '}' '*/' > "$M/off.tf"
 printf '# Note.\r\nresource "null_resource" "c" {\r\n  count = 1\r\n}\r\n' > "$M/crlf.tf"
 printf '%s\n' '# Sets count to 1.' '' 'resource "null_resource" "d" {' '  count = 1' '}' '' 'resource "null_resource" "e" {' \
   '  a = "${ "}" }"' '  count = 1' '  b = "${ "{" }"' '}' '' '/* Sets count to 1. */' \
@@ -3009,7 +3009,7 @@ t_calls() { # an example that calls the module breaks by what it leaves out, so 
 \noutput "zone" {\n  value     = 1\n  sensitive = true\n}\n;output
 ROWS
   # A declaration the fix takes out of a comment is an added one, though its lines were there before.
-  beside_run 's/^# //mg' "$e" off.tf && outcome "out of a comment" ask 'this example calls the module, and the fix changed variable "zone"' examples/complete/main.tf || return 1
+  beside_run 's{^(?:/\*|\*/)\n}{}mg' "$e" off.tf && outcome "out of a comment" ask 'this example calls the module, and the fix changed variable "zone"' examples/complete/main.tf || return 1
   # A new description changes nothing for a caller, and neither does a comment of the example its text alone is judged by.
   beside_run "$ONX" "$e" && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a description"; cat "$TMP/compare.out"; return 1; }
   beside_run "$ONX" "$(jq -c '.[0].rule_id = "structure.comment-unsourced"' <<< "$e")" extra.tf "$R" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a comment rule"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
