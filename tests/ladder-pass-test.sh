@@ -731,27 +731,29 @@ t_silent "$LP"; check "probe: a nested validate that gives no reason is no proof
 sed 's/^  \[ -n "\$WHY" \] || WHY="terraform validate of.*//' "$LP" > "$TMP/pw.sh"; t_silent "$TMP/pw.sh"
 check "the mutation that takes an empty reason for a proof is caught" "$([ $? != 0 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"
 # One owner of the clean-up: an interrupt during the nested validate, a termination, and no socket directory
-# leave nothing in /tmp or in the run. A copy whose directory has a name of this test's own.
-reset
+# leave nothing in /tmp or in the run. The copy notes the exact path of its socket directory.
+reset; : > "$TMP/socks"
 t_left() { # script, INT, TERM or none (the socket directory cannot be made)
-  local p n=0 rc sock="/tmp/lp$$."; mkdir -p "$TMP/refs"; cp -R "${LP%/*}/." "$TMP/refs/"; rm -rf "$RUND/verify" "$RUND/plugin-cache"; rm -f "$TMP/nested"
+  local p n=0 rc sock=/tmp/ladder.; mkdir -p "$TMP/refs"; cp -R "${LP%/*}/." "$TMP/refs/"; rm -rf "$RUND/verify" "$RUND/plugin-cache"; rm -f "$TMP/nested"
   [ "$2" != none ] || sock="$TMP/no such directory/x."
-  SOCK="$sock" MARK="$TMP/nested" perl -pe 's{/tmp/ladder\.}{$ENV{SOCK}}g unless /^#/; s{^  scratch$}{  scratch; if [ "\$CMD" = validate ]; then : > "$ENV{MARK}"; sleep 15; fi}' "$1" > "$TMP/refs/ladder-pass.sh"
+  SOCK="$sock" MARK="$TMP/nested" perl -pe 's{/tmp/ladder\.}{$ENV{SOCK}}g unless /^#/; s{^  scratch$}{  scratch; if [ "\$CMD" = validate ]; then printf "%s\\n" "\$TMPD" > "$ENV{MARK}"; sleep 15; fi}' "$1" > "$TMP/refs/ladder-pass.sh"
   if [ "$2" = none ]; then
     sed -i.bak 's/sleep 15/:/; s/mktemp -d \(.*no such directory[^)]*\))/mktemp -d "\1")/' "$TMP/refs/ladder-pass.sh"
     bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; rc=$?; [ "$rc" = 1 ] && [ ! -e "$TMP/nested" ] && grep -q '^sandbox unproven: provider profile: no directory' "$TMP/p.out" || return 2
   else # signals as a terminal gives them: to the whole group, not ignored as in a background job
     perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1 & p=$!
     while [ ! -e "$TMP/nested" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
-    [ -e "$TMP/nested" ] || return 2 # it never got there: the case proves nothing
+    [ -s "$TMP/nested" ] || return 2 # it never got there: the case proves nothing
+    cat "$TMP/nested" >> "$TMP/socks"
     kill "-$2" -- "-$p"; wait "$p" 2> /dev/null; rc=$?; [ "$rc" != 0 ] && ! grep -q '^sandbox proven' "$TMP/p.out" || return 2
   fi
-  [ -z "$(find /tmp/ -maxdepth 1 -name "lp$$.*" 2> /dev/null)" ] && [ ! -e "$RUND/verify" ] && [ ! -e "$RUND/plugin-cache" ]
+  { [ "$2" = none ] || [ ! -e "$(cat "$TMP/nested")" ]; } && [ ! -e "$RUND/verify" ] && [ ! -e "$RUND/plugin-cache" ]
 }
 for how in INT TERM none; do t_left "$LP" $how 2> /dev/null; check "probe: nothing is left behind ($how)" $?; done
 sed 's/^  local d; for d in \${OWN\[@\]+.*/  :/' "$LP" > "$TMP/pw.sh"
 for how in INT none; do t_left "$TMP/pw.sh" $how 2> /dev/null; check "the mutation without the owner of the clean-up is caught ($how)" "$([ $? = 1 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"; done
-find /tmp/ -maxdepth 1 -name "lp$$.*" -exec rm -rf {} + 2> /dev/null; rm -rf "$RUND/verify" "$RUND/plugin-cache"
+while IFS= read -r p; do case "$p" in /tmp/ladder.??????) rm -rf -- "$p" ;; esac; done < "$TMP/socks" # what the mutation left
+rm -rf "$RUND/verify" "$RUND/plugin-cache"
 # A file someone else puts into a directory the probe made stays, and the rest goes
 t_foreign() { # script
   cp -R "${LP%/*}/." "$TMP/refs/"; sed 's/^  scratch$/  scratch; [ "$CMD" != validate ] || echo x > "$RUN\/plugin-cache\/foreign"/' "$1" > "$TMP/refs/ladder-pass.sh"
