@@ -2278,6 +2278,19 @@ t_con_comment() { # a source in a comment is no source, and one beside it does n
   cone '{\n  # x, source = "hashicorp/random"\n  source = "hashicorp/aws"\n}' hashicorp/aws
 }
 t_con_twice() { cone '{ source = "hashicorp/aws", version = "source" }' provider; }
+# An alias in configuration_aliases is no mention of the source key, as a replication module writes it.
+t_con_alias() {
+  cone '{\n  source                = "hashicorp/aws"\n  version               = ">= 6"\n  configuration_aliases = [aws.source, aws.destination]\n}' hashicorp/aws &&
+    cone '{ source = "example/aws", configuration_aliases = [\n  aws.source,\n] }' example/aws &&
+    cone '{ version = ">= 6", configuration_aliases = [aws.source] }' hashicorp/aws
+}
+# Nothing else of the list or around it is left out.
+t_con_alias_not() {
+  cone '{ configuration_aliases = [aws.a], (source) = "example/x" }' provider &&
+    cone '{ source = "hashicorp/aws", configuration_aliases = [aws.a, "source"] }' provider &&
+    cone '{ source = "hashicorp/aws", other = [aws.source] }' provider &&
+    cone '{ source = "hashicorp/aws", configuration_aliases = [aws["source"]] }' provider
+}
 t_con_block() { cone '{\n/*\n  source = "hashicorp/aws"\n*/\n}' provider; }
 t_con_escape() { con required_providers.aws "$(jq -n '"{ \"sourc\\u0065\" = \"example/x\" }"')" provider; }
 t_con_host() { cone '{ source = "example.com/hashicorp/aws" }' provider && cone '{ source = "HashiCorp/aws" }' provider && cone '{ source = local.x }' provider; }
@@ -2286,6 +2299,8 @@ t_con_core; check "constraint: required_version is terraform, removed too" $?
 t_con_prov; check "constraint: a provider entry is its source, or hashicorp/<local name> with none" $?
 t_con_comment; check "constraint: a source in a line comment is not read" $?
 t_con_twice; check "constraint: a second mention of source is a provider not named" $?
+t_con_alias; check "constraint: an alias named source in configuration_aliases is no second mention" $?
+t_con_alias_not; check "constraint: a mention of source anywhere else still is" $?
 t_con_block; check "constraint: an entry with a block comment is a provider not named" $?
 t_con_escape; check "constraint: an entry with an escape is a provider not named" $?
 t_con_host; check "constraint: a source outside the grammar is a provider not named" $?
@@ -2293,6 +2308,8 @@ t_con_other; check "constraint: any other attribute has none" $?
 wmutate "constraint: required_version read as a provider" 's/then \{constraint: "terraform"\}/then {constraint: "provider"}/' t_con_core
 wmutate "constraint: line comments kept" 's/\|\(#\|\/\/\)\[\^\\\\n\]\*"; \.s/"; .s/' t_con_comment
 wmutate "constraint: a second mention of source taken" 's/elif \(\$n \| length\) > 1 then null/elif false then null/' t_con_twice
+wmutate "constraint: configuration_aliases counted as a mention" 's/else \[\$x \| gsub\([^\n]*?\) \| scan\("\\\\bsource\\\\b"\)\] as \$n/else [\$x | scan("\\\\bsource\\\\b")] as \$n/' t_con_alias
+wmutate "constraint: a list with a string left out of the count" 's/\[\^\\\\\[\\\\\]\\"\]\*\\\\\]/[^\\\\]]*\\\\]/' t_con_alias_not
 wmutate "constraint: a block comment read" 's/test\("\/\\\\\*\|<<\|/test("<<|/' t_con_block
 wmutate "constraint: an escape read" 's/\|<<\|\\\\\\\\"\) then null/|<<") then null/' t_con_escape
 wmutate "constraint: a source outside the grammar named" 's/if \$s != null and \(\$s \| test\([^\n]*?\)\) then \$s/if \$s != null then \$s/' t_con_host

@@ -93,7 +93,7 @@ The category `provider-version-floor-change` covers Terraform's `required_versio
 `constraint` is what the trigger constrains:
 
 - `terraform` for `required_version`.
-- The provider as `<namespace>/<name>`, from the one `source` of the entry at the head with `registry.terraform.io/` cut, or `hashicorp/<local name>` when the entry names none, as Terraform reads it.
+- The provider as `<namespace>/<name>`, from the one `source` of the entry at the head with `registry.terraform.io/` cut, or `hashicorp/<local name>` when the entry names none, as Terraform reads it. A second mention of the word `source` in the entry leaves the provider not named, except an alias such as `aws.source` in a `configuration_aliases` list that holds no string.
 - `provider` when the source is not in that form, is named twice, or the entry is not read.
 
 `floor_move` is how a provider's entry moves, one of two values:

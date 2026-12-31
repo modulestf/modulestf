@@ -1415,6 +1415,42 @@ t_cinone() {
     && ! grep -q "the Checks signal gates" "$O/comment.md"
 }
 t_cinone; check "behaviour: with no check on the head, non-hcl-dependency triggers stay gaps" $?
+# A test run judges only the file outside Terraform: a trigger that also carries a Terraform
+# category, or evidence of its own, is cleared by neither the Checks signal nor the test pass.
+# No released engine merges one; a run file that holds one is read the same way.
+NHM='{id: "T-001", file: "main.tf", line: 2, category: "non-hcl-dependency", also_categories: ["default-change"], state: "unverifiable"}'
+NHE="{id: \"T-001\", file: \"main.tf\", line: 2, category: \"non-hcl-dependency\", state: \"unverifiable\", complete: true, outstanding: [\"T-001|L1|empty|default\"], evidence_digest: \"$(printf 'a%.0s' $(seq 64))\"}"
+NHI='{id: "T-001", file: "main.tf", line: 2, category: "non-hcl-dependency", state: "unverifiable", complete: false}'
+nh_open() { # name, trigger -> passing checks leave it a gap
+  render "$NONE" "" "$(checks "$1" pass "$RUN1")" "$(brun "$1" "[$2]" '[]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -q '^- Behaviour change at `main.tf:2` (non-hcl-dependency)' "$O/comment.md" \
+    && ! grep -qF "the Checks signal gates" "$O/comment.md"
+}
+t_nh_ci_merged() { nh_open nhm "$NHM"; }
+t_nh_ci_evidence() { nh_open nhe "$NHE"; }
+t_nh_ci_complete() { nh_open nhi "$NHI"; }
+t_nh_ci_merged; check "behaviour: a passing check clears no trigger that also carries a Terraform category" $?
+t_nh_ci_evidence; check "behaviour: a passing check clears no trigger with differences of its own" $?
+t_nh_ci_complete; check "behaviour: a passing check clears no trigger with a completeness of its own" $?
+pym() { jq -nc --argjson x "$1" '{id: "T-001", file: "functions/app.py", line: 1, category: "non-hcl-dependency", state: "unverifiable"} + $x'; }
+ptm() { # name, extra trigger keys, result -> run file
+  runf "tm-$1" ".behaviour = {status: \"ran\", reason: null, claims: [], capped: 0, triggers: [$(pym "$2")]} | .tests = {dir: \"functions\", result: \"$3\"}"
+}
+t_nh_tests_merged() {
+  render "$NONE" "" "$(checks tm pass)" "$(ptm m '{"also_categories": ["default-change"]}' 'passed 4')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -q '^- Behaviour change at `functions/app.py:1`' "$O/comment.md"
+}
+t_nh_tests_evidence() {
+  render "$NONE" "" "$(checks te2 pass)" "$(ptm e '{"complete": false}' 'passed 4')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -q '^- Behaviour change at `functions/app.py:1`' "$O/comment.md"
+}
+t_nh_tests_refute() { # failing tests still block, merged or not
+  render "$NONE" "" "$(checks tr pass)" "$(ptm r '{"also_categories": ["default-change"]}' 'failed 2')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 2 ]
+}
+t_nh_tests_merged; check "tests: passed marks no trigger that also carries a Terraform category" $?
+t_nh_tests_evidence; check "tests: passed marks no trigger with evidence of its own" $?
+t_nh_tests_refute; check "tests: failed still refutes a merged trigger, a block at rule 2" $?
 # The test pass (test-pass.md): its result marks the Python non-hcl-dependency triggers of the tested
 # directory; a trigger elsewhere keeps its state.
 pyt() { jq -nc --arg i "$1" --arg f "$2" '{id: $i, file: $f, line: 1, category: "non-hcl-dependency", state: "unverifiable"}'; }
@@ -4442,6 +4478,7 @@ t_ag_marks() { # unexercised and identical marks the render does not take
 }
 t_ag_merged() { ag no "$NONE" "" "$(runf ag22 '.plan_ran = true | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "unverifiable"}]')"; }
 t_ag_tests() { ag no "$NONE" "" "$(trun ag23 '{dir: "functions", result: "failed 1"}')" "$NHC"; } # the change's own tests fail
+t_ag_nhmerged() { ag no "$NONE" "" "$(brun ag26 "[$NHM]" '[]')" "$(checks ag26 pass "$RUN1")"; }
 t_ag_nonhcl() { # an example the profile clears for the change, and one it does not
   ag yes "$NONE" "" "$(nhrun ag24 '["examples/build-package", "examples/container-image"]')" "$NHC" && ag no "$NONE" "" "$(nhrun ag25 '["examples/container-image"]')" "$NHC"
 }
@@ -4463,6 +4500,7 @@ t_ag_reported; check "accept agrees: differences a finding explains are taken" $
 t_ag_marks; check "accept agrees: over unexercised and identical marks the render does not take" $?
 t_ag_merged; check "accept agrees: over a trigger merged with one outside Terraform" $?
 t_ag_tests; check "accept agrees: over tests that fail at the head" $?
+t_ag_nhmerged; check "accept agrees: over a merged trigger a passing check does not clear" $?
 t_ag_nonhcl; check "accept agrees: over an example the module profile does not clear" $?
 AGX='s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and'
 mutate "a run file prefix of another module root taken" 's/\nRJ -e -n --slurpfile r "\$run" --slurpfile h "\$host" \x27\(\$r\[0\] \| has\("prefix"\)[^\n]*\n[^\n]*//' t_ag_prefix_bad
@@ -4477,6 +4515,11 @@ mutate_hp "accept reading a run file outside its grammar" 's/\n    jq -e -L "\$H
 mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
 mutate_hp "accept not reading the prefix" 's/prefix: \(\.prefix \/\/ ""\)/prefix: ""/' t_ag_prefix
 mutate_hp "accept not reading the depth's merge base" 's/\.depth\.binding\.merge_base\? \/\/ //' t_ag_base
+mutate "a passing check clearing a merged trigger" 's/if nonhcl_alone and \.state == "unverifiable" then \. \+ \{ci: true\}/if .category == "non-hcl-dependency" and .state == "unverifiable" then . + {ci: true}/' t_nh_ci_merged
+mutate "a trigger with evidence of its own taken as outside Terraform alone" 's/def nonhcl_alone: nonhcl_only and [^\n]*;/def nonhcl_alone: nonhcl_only;/' t_nh_ci_evidence
+mutate "passed tests marking a merged trigger" 's/if tested_by\(\$t\) and \(\(\$ok \| not\) or nonhcl_alone\)/if tested_by(\$t)/' t_nh_tests_merged
+mutate "failed tests refuting no merged trigger" 's/if tested_by\(\$t\) and \(\(\$ok \| not\) or nonhcl_alone\)/if tested_by(\$t) and nonhcl_alone/' t_nh_tests_refute
+mutate_hp "accept clearing a merged trigger by the checks" 's/if nonhcl_alone and \.state == "unverifiable" then \. \+ \{ci: true\}/if .category == "non-hcl-dependency" and .state == "unverifiable" then . + {ci: true}/' t_ag_nhmerged
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi

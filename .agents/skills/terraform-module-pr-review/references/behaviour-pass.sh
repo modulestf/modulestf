@@ -665,7 +665,8 @@ evaluate() {
       elif ($t.attribute | test("^required_providers\\.[^.]+$") | not) then {}
       else ($t.head_expr | entry_text) as $x
         | (if $x == null then null
-           else [$x | scan("\\bsource\\b")] as $n
+           # an alias such as aws.source in configuration_aliases is no mention of the source key
+        else [$x | gsub("\\bconfiguration_aliases\\s*=\\s*\\[[^\\[\\]\"]*\\]"; "") | scan("\\bsource\\b")] as $n
              | if $n == [] then "hashicorp/" + ($t.attribute | ltrimstr("required_providers."))
                elif ($n | length) > 1 then null
                else [$x | scan("[{,\\n]\\s*\"?source\"?\\s*[=:]\\s*\"([^\"\\n]*)\"") | .[0] | ltrimstr("registry.terraform.io/")][0] end end) as $s

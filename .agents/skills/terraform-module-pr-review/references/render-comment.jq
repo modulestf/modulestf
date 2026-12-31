@@ -181,9 +181,13 @@ def floor_ok: .floor == true;
 def demo_ok: .demo == true;
 # A trigger the host reads as identical (mark_undemonstrated): no gap either.
 def same_ok: .same == true;
+# A trigger of a change outside Terraform and of nothing else. One merged with a Terraform category,
+# or with differences of its own, says more than a test run of that file can judge.
+def nonhcl_only: .category == "non-hcl-dependency" and (((.also_categories // []) - ["non-hcl-dependency"]) == []);
+def nonhcl_alone: nonhcl_only and (has("complete") or has("outstanding") or has("evidence_digest") | not);
 # A workflow that never started a job ran no test, so with one the trigger stays a gap.
 def mark_ci($checks): if . == null or .status != "ran" or (($checks.runs // 0) == 0) or (($checks.jobless // []) != []) then .
-  else .triggers |= map(if .category == "non-hcl-dependency" and .state == "unverifiable" then . + {ci: true} else . end) end;
+  else .triggers |= map(if nonhcl_alone and .state == "unverifiable" then . + {ci: true} else . end) end;
 def behaviour_gaps: if . == null then 0 elif .status == "not-run" then 1
   # The changes over the classifier cap are one cause, so one gap however many they are.
   else ([(.triggers[] | select((ci_gated or floor_ok or demo_ok or same_ok) | not)), .claims[] | select(.state == "unverifiable")] | length)
@@ -205,8 +209,8 @@ def claims_consistent($findings; $run):
 
 # The test pass (test-pass.md): a second source of evidence for the non-hcl-dependency triggers,
 # beside the Checks signal of mark_ci. A Python trigger in the tested directory, not verified, becomes
-# tested on "passed <n>", no gap, and refuted on "failed <n>", a block at rule 2; error and not
-# run leave it as it was.
+# tested on "passed <n>", no gap, when it is of that file and nothing else (nonhcl_alone), and
+# refuted on "failed <n>", a block at rule 2; error and not run leave it as it was.
 def tests_result_re: "^((passed|failed) [0-9]{1,6}|error [a-z-]{1,32}|not run: [a-z ]{1,32})$";
 def valid_tests: type == "object" and keys == ["dir", "result"]
   and (.dir == null or (.dir | plain_path)) and (.result | type == "string" and test(tests_result_re));
@@ -216,7 +220,7 @@ def tested_by($t): .state == "unverifiable" and in_tested_dir($t);
 def mark_tests($t):
   if . == null or .status != "ran" or $t == null or ($t.result | test("^(passed|failed) [1-9]") | not) then .
   else ($t.result | startswith("passed ")) as $ok
-    | .triggers |= map(if tested_by($t) then .state = (if $ok then "tested" else "refuted" end) else . end) end;
+    | .triggers |= map(if tested_by($t) and (($ok | not) or nonhcl_alone) then .state = (if $ok then "tested" else "refuted" end) else . end) end;
 
 # --- Provider floor changes (verdict.md, Behaviour evidence). No level verifies a
 # provider-version-floor-change trigger; Check A judges it. The trigger leaves the gaps when a
@@ -1595,7 +1599,6 @@ def covered_of($in; $l; $b):
 # trigger is outside Terraform alone and no other rule 4 unknown is open, each example not planned
 # that the module profile proves runs none of the changed files leaves rule 4, whatever its reason;
 # every other example not planned stays an unknown. Covered skips take precedence.
-def nonhcl_only: .category == "non-hcl-dependency" and (((.also_categories // []) - ["non-hcl-dependency"]) == []);
 def nonhcl_triggers($b): [($b // {triggers: []}).triggers[] | select(.state != "inert")];
 def nonhcl_cap($b): $b != null and $b.status == "ran"
   and any(nonhcl_triggers($b)[]; .category == "non-hcl-dependency" or any((.also_categories // [])[]; . == "non-hcl-dependency"));
