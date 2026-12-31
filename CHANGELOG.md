@@ -1,3 +1,12 @@
+## [0.26.2](https://github.com/modulestf/modulestf/compare/v0.26.1...v0.26.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-fix:** Write replies once and never ask or answer the wrong question ([#389](https://github.com/modulestf/modulestf/issues/389)) ([5ea16ad](https://github.com/modulestf/modulestf/commit/5ea16ad603793b48abe1ab06c57d4409c543c129))
+
+
+
 ## [0.26.1](https://github.com/modulestf/modulestf/compare/v0.26.0...v0.26.1) (2026-12-31)
 
 
