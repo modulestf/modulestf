@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the suites tests/*.sh in parallel, each in its own TMPDIR, and prints one line per job with
-# its exit status and seconds. pr-fix-test.sh runs as PR_FIX_SHARDS jobs, one per mutation shard
+# its exit status and seconds. pr-fix-test.sh runs as PR_FIX_SHARDS jobs, one per shard of its cases and mutations
 # (PR_FIX_TEST_SHARD=i/N). Logs stay in the output directory. Exits 1 when any job fails.
 # Usage: bash tests/run-all.sh [-j JOBS] [-o DIR] [SUITE.sh ...]
 #        bash tests/run-all.sh --list    the jobs as a JSON array, the CI matrix
@@ -9,7 +9,7 @@ set -uo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")" || exit 2
 CWD="$(pwd -P)"
 cd "$(dirname "$SELF")/.." || exit 2
-PR_FIX_SHARDS=2 # the CI matrix takes the same number from --list
+PR_FIX_SHARDS=4 # the CI matrix takes the same number from --list
 
 jobs_of() { # the job lines, "suite shard", for the named suites or every tests/*.sh
   local s i
