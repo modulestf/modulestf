@@ -1181,6 +1181,10 @@ decl_check() { # tree
     ([$p | split("\n")[] | select(. != "") | dir_of] | unique) as $d
     | ([$a[0], $c[0] | unread($d)] | unique[]), (if $b[0].capped > 0 then "more changes than mtf-facts reports" else empty end)')" || x="the reports cannot be compared"
   [ -z "$x" ] || { printf '%s\n' "$x" | sed 's/^/declarations unreadable: /'; return 0; }
+  # The engine writes a label with a dot as two, so such a block has the address of a valid one. Terraform takes no such name, and the gate does
+  # not ask whether validate ran, so an added header with one is refused by its text.
+  x="$(G diff --no-ext-diff --no-textconv --no-renames -U0 "$PINNED" "$t" -- ':(top)*.tf' 2> /dev/null)" || { echo "declarations unreadable: the added lines cannot be read"; return 0; }
+  if perl -ne 'BEGIN { $r = 1 } $r = 0 if /^\+\s*(?:resource|data|ephemeral|action|list|provider|module|variable|output|check)\s*(?:"[^"]*"\s*|[A-Za-z0-9_-]+\s+)?"[^"]*\.[^"]*"[^{=]*\{/; END { $? = $r }' <<< "$x"; then echo "declarations unreadable: a block the fix adds has a name with a dot"; return 0; fi
   J -r -n --slurpfile a "$f/base-head.c" --slurpfile c "$f/head-new.c" 'include "fix-run"; ($a[0] | net.added) as $n | $c[0] | net.removed[] | select(IN($n[]))' > "$f/gone" ||
     { echo "declarations unreadable: the reports cannot be compared"; return 0; }
   refuse_gone "$f/gone"
@@ -1796,8 +1800,9 @@ proven() { # round: the tuples known to be the pull request's: round 0's, and th
 }
 
 # The evidence span check (write-path.md, Surfaced Late): kind (item or file), the judged blob, the
-# pinned blob and the line. Prints "same" when the span holding the line, as raw bytes with CR kept,
-# occurs at the pinned head at least as often as in the judged tree; anything it cannot read differs.
+# pinned blob and the line. Prints "same" and the span's last line when the span holding the line, as raw bytes with CR kept,
+# occurs at the pinned head at least as often as in the judged tree, each line at the same depth and code where it is code: text
+# in a comment or a heredoc is no evidence for a block. Anything it cannot read differs.
 span_same() {
   perl -e '
     use strict; use warnings;
@@ -1873,13 +1878,26 @@ span_same() {
     sub run { my ($a, $d0, $com, $s, $e) = @_; $s-- while $s > 0 && $d0->[$s - 1] == 0 && $com->($s - 1); return ($s, $e) }
     my ($s, $e) = (0, $#j);
     ($s, $e) = item(\@j, $l - 1) if $kind eq "item";
+    # Each line with its depth and whether it is a comment; with no depths, as they are, only a whole file is compared.
+    sub marked { my ($a) = @_; my ($d0) = depths($a); return @$a unless $d0; my $cl = comlines($a, $d0); return map { "$d0->[$_] $cl->[$_] $a->[$_]" } 0 .. $#$a }
+    my $last = $e + 1; @j = marked(\@j); @p = marked(\@p);
     my $span = join "", @j[$s .. $e]; my $w = $e - $s + 1;
     sub count { my ($a) = @_; my $c = 0; for my $x (0 .. @$a - $w) { $c++ if join("", @$a[$x .. $x + $w - 1]) eq $span } return $c }
     my $cp = count(\@p);
-    print(($cp > 0 && $cp >= count(\@j)) ? "same\n" : "differs\n");
+    print(($cp > 0 && $cp >= count(\@j)) ? "same $last\n" : "differs\n");
   ' "$@"
 }
 
+# Whether what span_same says holds for the engine too: its path, that answer, the judged blob and the pinned blob. The block
+# the span ends with is one the fix left alone. A span with no block after its comment, or one whose block is written on one
+# line, for which the engine gives no address, rests on the text alone.
+span_kept() {
+  local a
+  [ "$2" != differs ] && [ -n "$2" ] || return 1
+  ! cmp -s "$3" "$4" || return 0
+  a="$(line_block "$1" "$3" "${2#same }")" || return 0
+  J -e --arg p "$1" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; block_same($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c" > /dev/null
+}
 # Whether a finding is on the author's lines of a file the fix changed (write-path.md, On the Author's Lines of a Changed
 # File): its repository-relative path, line, index, the findings file, the judged blob and the pinned blob. Anything that
 # cannot be read says no.
@@ -1888,7 +1906,7 @@ beside_fix() {
   [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && a="$(line_block "$1" "$5" "$2")" && all_blocks new && all_blocks head &&
     J -e --arg p "$1" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; left_alone($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c" > /dev/null &&
     jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" > "$RD/words" &&
-    J -e --rawfile t "$RD/words" --argjson i "$3" --slurpfile f "$4" 'include "fix-run"; names_one($t; $f[0][$i] | fp("")[2]) | not' "$RUN/facts/head-new.c" > /dev/null || return 1
+    J -e --rawfile t "$RD/words" --argjson i "$3" --slurpfile f "$4" --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; names_one($t; $f[0][$i] | fp("")[2]; $b[0]) | not' "$RUN/facts/head-new.c" > /dev/null || return 1
   names_in "$1" "$RD/words"; [ $? = 1 ] # 1 is a plain no; a check that could not run leaves the finding on the fix's lines
 }
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
@@ -1926,7 +1944,7 @@ cmd_compare() {
     G cat-file blob "$tree:${PREFIX:+$PREFIX/}$fl" > "$RD/span-j" 2> /dev/null || continue
     named=false; if names_in "${PREFIX:+$PREFIX/}$fl" "$RD/span-j"; then named=true; refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"; fi
     [ "$ln" != - ] && G cat-file blob "$PINNED:${PREFIX:+$PREFIX/}$fl" > "$RD/span-p" 2> /dev/null || continue
-    if [ "$kind" != whole ]; then r="$(span_same "$kind" "$RD/span-j" "$RD/span-p" "$ln")"
+    if [ "$kind" != whole ]; then r="$(span_same "$kind" "$RD/span-j" "$RD/span-p" "$ln")"; span_kept "${PREFIX:+$PREFIX/}$fl" "$r" "$RD/span-j" "$RD/span-p" && r=same || r=differs
     elif [ "$named" = false ] && [ "$ln" -ge 1 ] && [ "$ln" -le "$(awk 'END { print NR }' "$RD/span-j")" ] && whole_same "${PREFIX:+$PREFIX/}$fl" "$RD/span-j" "$RD/span-p"; then r=same
     elif beside_fix "${PREFIX:+$PREFIX/}$fl" "$ln" "$i" "$f" "$RD/span-j" "$RD/span-p"; then r=differs; beside="$(jq -c --argjson i "$i" '. + [$i]' <<< "$beside")"
     else r=differs; fi

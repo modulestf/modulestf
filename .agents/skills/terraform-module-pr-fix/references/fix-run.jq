@@ -238,8 +238,9 @@ def finding_text: "  | " + (.summary, "Fix: " + .suggested_fix | split("\n") | j
 def finding: {id, file, line, text: (.summary + "\nFix: " + .suggested_fix), fingerprint: (fp("") | tojson)};
 # Of a fingerprint: the rule and the file, and the same with the block it names, or null for a comment or for no block.
 def rule_of: if . == null then null else fromjson | .[0:2] end;
-# A block with no name of its own, such as locals, is none here: a file can hold two of them.
-def block_of: if . == null then null else fromjson | .[0:3] | if .[2] | contains("\"") then tojson else null end end;
+def block_of: if . == null then null else fromjson | .[0:3] | if .[2] == "" then null else tojson end end;
+# The block an answer may go on by to a later finding: one with a name of its own. A file can hold two locals blocks.
+def named_block: if . == null or (fromjson | .[2] | contains("\"") | not) then null else block_of end;
 
 # The one reading of the log. in_force's output is all that decide, the round's items and task, the gate, compare and the
 # drafts know of the user's answers. Input {records, reviewed, said, refused, gone}: records the log; reviewed the rounds
@@ -297,12 +298,12 @@ def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key 
 # when a review holds those words there twice. One answer for one finding: when two of the whole review could take it, none
 # does, also when a round may edit for one of them alone. Which ones are to edit for is asked last, of the records to write.
 def carries($f; $reviews; $round):
-  def worded: . as $i | .fingerprint | block_of // empty | [., $i.text];
-  ($reviews | twice(.fingerprint | block_of // empty)) as $two | ($reviews | twice(worded)) as $same
+  def worded: . as $i | .fingerprint | named_block // empty | [., $i.text];
+  ($reviews | twice(.fingerprint | named_block // empty)) as $two | ($reviews | twice(worded)) as $same
   | [.[].id] as $edit
-  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
+  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | named_block) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
      # Other words go on by the first half of this "or" alone; the second half is the same words.
-     | [$f.decisions[] | select((.replaced | not) and (.fingerprint | block_of) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
+     | [$f.decisions[] | select((.replaced | not) and (.fingerprint | named_block) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
      | select(length == 1) | {$x, d: .[0]}] as $m
   | [$m[] | .d as $d | select([$m[] | select(.d.finding == $d.finding)] | length == 1) | .x | select(.id | IN($edit[]))
      | {kind: "carry", $round, item: .id, from: $d.last.id, file, line, text, fingerprint}];
@@ -517,18 +518,24 @@ def one_edited: if (.files | length) == 1 and .files[0].parsed and (.files[0].bl
 def left_alone($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
   def once: ([here | .parsed] | all) and ([here | .blocks[] | select(.address == $a)] | length) == 1;
   ([here | .parsed] | length > 0 and all) and ($new | once) and ($pin | once) and ([here | .blocks[] | select(.address == $a)] == []);
-# Input: that report. Whether the text $t names a declaration the fix changed, dropped or added, as whole words in any order:
-# its type and its name, or its kind and its name where the kind has one label. The bare word of a kind with no label, such as
-# terraform, is no name in prose: only a finding whose own block address $own is that kind names it. A block of a kind the table
-# does not hold, or with other labels than its kind has, one missing or empty, may be named by any text.
-def names_one($t; $own): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
-  | any(.files[].blocks[]; block_kinds[.kind] as $n | .kind as $k | ((.address | ascii_downcase | split(".")
+# The same for a span whose text did not change: whether every block of the address $a in the directory of $p is as it was. A
+# file can hold two blocks of one address, such as locals, so they are counted.
+def block_same($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
+  def n: [here | .blocks[] | select(.address == $a)] | length;
+  all((., $new, $pin) | here; .parsed) and ($new | n) > 0 and ($new | n) == ($pin | n) and n == 0;
+# Input: that report; $b the behaviour report of the same trees, which names each changed, dropped or added local. Whether the
+# text $t names one of these or a declaration the fix changed, dropped or added, as whole words in any order: its type and its
+# name, or its kind and its name where the kind has one label. The bare word of a kind with no label, such as terraform, is no
+# name in prose: only a finding whose own block address $own is that kind names it. A block of a kind the table does not hold,
+# or with other labels than its kind has, one missing or empty, may be named by any text.
+def names_one($t; $own; $b): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
+  | any(.files[].blocks[], ($b.triggers[] | select((.address // "") | startswith("local.")) | {kind: "local", address}); (block_kinds + {local: 1})[.kind] as $n | .kind as $k | ((.address | ascii_downcase | split(".")
         # With other labels than two the engine writes a resource with its kind, and a variable without var but for one label.
         | if $k == "resource" then select(.[0] != "resource") elif $k == "variable" then select(.[0] == "var") | .[1:] else .[1:] end) // null) as $l
       | if $n == null or $l == null or ($l | length) != $n or any($l[]; . == "") then true
         elif $n == 0 then $own == $k
         elif $n == 2 then all($l[]; IN($w[]))
-        else any({variable: ["var", "variable", "input"]}[$k] // [$k] | .[]; IN($w[])) and all($l[]; IN($w[])) end);
+        else any({variable: ["var", "variable", "input"]}[$k] // [$k] | .[] | ., . + "s"; IN($w[])) and all($l[]; IN($w[])) end);
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
 # Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.
