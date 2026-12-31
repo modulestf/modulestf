@@ -76,7 +76,7 @@ For each line `also stands on this block:` tell the user that both answers bind 
 
 A decision can change until a round has carried it out. After that `decide` refuses with `this run has carried it out already`, and nothing changes. So when the user wants something else than an earlier answer that is in the patch, say so before the push: do not push this fix, start a new run, and carry the user's whole words into it as the decision before its round 1. The pull request is untouched until a push.
 
-For an item with that note, tell the user before they answer that this run cannot add, remove or change an input there: a person makes the change and runs the hook. When `decisions` says that round 3 was the last, ask nothing: report what is open.
+For an item with that note, tell the user before they answer that this run cannot add, remove or change an input there: a person makes the change and runs the hook. When `decisions` says that a round was the last, ask nothing: report what is open.
 
 Then start the next round with Step 7, also when the loop had stopped. A round already started ends first. A choice to leave the code as it is needs no round when nothing else is open: go to Step 9b. An item the user does not answer stays open and is shown again.
 

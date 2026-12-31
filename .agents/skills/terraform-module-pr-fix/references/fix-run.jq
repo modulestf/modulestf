@@ -697,17 +697,25 @@ def last_answers($items): ([$items[] | select(.role == "bot" and .source != "fin
   | reduce (.[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t);
 # Input: the frozen items. The comment items one reply each is written for: all but a bot's notice that asks for nothing.
 def to_answer($table): . as $items | ($table | last_answers($items)) as $last | [.[] | select(.source != "finding" and $last[.id].decision != "no-request")];
+# Input: the reviews of one tree, the last one first, each {round, findings}. The findings no later review repeats, each once:
+# one finding is answered by one, that on the same line first.
+def unrepeated: def rest($seen): [group_by(fp(""))[] | . as $g | [$seen[] | select(fp("") == ($g[0] | fp(""))) | .line] as $l
+    | $g | sort_by(if .line | IN($l[]) then 0 else 1 end) | .[($l | length):][]];
+  . as $all | reduce $all[1:][] as $r ({seen: ($all[0].findings // []), out: []}; .seen as $s | ($r.findings | rest($s)) as $new | .out += ($new | map(. + {round: $r.round})) | .seen += $new) | .out;
 # Input: a text that becomes public. Why it is not fit for that, one string for each reason: $w holds the ids and rules of
-# the run and the user's answers, $commit says that it is a commit message, $owner that the user asked for their decisions in it.
-def public_hits($w; $commit; $owner): . as $t | def words: ascii_downcase | [scan("[^\\s]+")];
-  (words | join(" ")) as $n
+# the run, the user's answers and own, the text of the change itself; $commit says that it is a commit message, $owner that the
+# user asked for their decisions in it. When in doubt a text passes: the gate prints it whole, and the user reads it.
+def public_hits($w; $commit; $owner): . as $t | def plain: [ascii_downcase | scan("[a-z0-9_]+")] | " " + join(" ") + " ";
+  def runs($n): [ascii_downcase | scan("[a-z0-9_]+")] | . as $a | range(0; length - $n + 1) | " " + ($a[.:. + $n] | join(" ")) + " ";
+  ($t | plain) as $n | ($w.own // "" | plain) as $own | ($t | ascii_downcase | gsub("[ \\t]+"; " ")) as $l
   | ([$t | scan("[A-Za-z0-9-]+") | select(IN($w.ids[]) or test("^(R[0-9]-)?[FTCV]-[0-9]{3,}$"))] | unique | select(length > 0) | "it names \(.[0:3] | join(", ")), which nobody outside this run can look up"),
     ([$w.rules[] | select(. as $r | $t | contains($r))] | select(length > 0) | "it names the review rule \(.[0] | shown)"),
     (select($commit and ($t | test("(^|\\n)[ \\t]*\\|[^\\n]*\\|[ \\t]*(\\n|$)"))) | "it holds a table"),
-    (select($n | test("\\b(review(er)?('s)?|duplicate( of)?( the| a)?) finding\\b|\\bfindings? (of|in|from) (the|a|an|this|our) ([a-z]+ )?review|\\bthe review(er)? (also )?(questioned|asked|found|flagged|noted|raised|says|said)\\b|\\bdisposition\\b")) | "it points at a review or a finding that its reader cannot see"),
-    (select($owner | not) | select(($n | test("\\b(decided|chosen|confirmed|approved|requested|preferred|answered) by the (user|owner|maintainer)\\b|\\bthe (user|owner|maintainer) (has |had |also )?(decided|chose|chosen|preferred|wanted|asked|confirmed|agreed|picked|answered)\\b|\\b(user|owner|maintainer)'s ([a-z]+ )?(decision|choice|answer|wish|words)\\b"))
-        or ($t | test("(^|\\n)[^A-Za-z\\n]*decided[^A-Za-z\\n]*:"; "i"))
-        or any($w.choices[]; words | length >= 5 and (join(" ") | sub("[.!]+$"; "") | . as $c | $n | contains($c)))) | "it says who decided, or holds the user's own words");
+    (select($l | test("\\b(review(er)?('s)?|duplicate( of)?( the| a)?) finding\\b|\\bfindings? (of|in|from) (the|a|an|this|our) ([a-z]+ )?review|\\bthe review(er)? (also )?(questioned|asked|found|flagged|noted|raised|says|said)\\b|\\bdisposition (table|row)|\\bdispositions\\.json|(^|\\n) ?disposition:")) | "it points at a review or a finding that its reader cannot see"),
+    (select($owner | not) | select(($l | gsub("\\s+"; " ") | test("\\b(decided|chosen|confirmed|approved|requested|asked for|preferred|wanted|answered) by (the |our )?(owner|maintainer)s?\\b|\\bthe (owner|maintainer)s? (has |have |had |also )?(decided|chose|chosen|prefers?|preferred|wants?|wanted|asked|asks|requested|requests|confirmed|agreed|picked|answered|approved)\\b|\\bper (the (owner|maintainer)\\b|(owner|maintainer)('s)? (decision|request|choice|wish|answer))|\\bthe (owner|maintainer)'s ([a-z]+ )?(decision|choice|answer|wish|request|words)\\b"))
+        or ($l | test("(^|[.!?:;(] ?|\\n ?)(- )?(owner|maintainer) (has |had |also )?(decided|chose|asked|wants|wanted|requested|prefers|preferred)\\b|(^|\\n)[^a-z\\n]*decided[^a-z\\n]*:"))
+        or any($w.choices[]; . as $c | any($c | runs(5); . as $r | ($n | contains($r)) and ($own | contains($r) | not))
+          or (($c | [scan("[A-Za-z0-9_]+")] | length) as $all | $all > 1 and any($c | runs([3, $all] | min); . as $r | $n | contains($r)) and ($l | gsub("\\s+"; " ") | test("\\bby the user\\b|\\bthe user (has |had |also )?(decided|chose|asked|wants|wanted|requested|answered)\\b"))))) | "it says who decided, or holds the user's own words");
 # The notes of a review, what it saw and did not file: {rule_id, file, line, reason} each, and one in a line.
 def notes_ok: type == "array" and length <= 200 and all(.[]; type == "object" and keys == ["file", "line", "reason", "rule_id"]
   and all(.file, .reason, .rule_id; type == "string" and length <= 2000) and (.line == null or (.line | type == "number" and . == floor)));
