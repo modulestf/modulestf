@@ -79,6 +79,8 @@ cc() { JL -r -n --argjson x "$1" "$INC \$x | checks_class | .class"; }
 [ "$(cc '{"ok": true, "runs": [], "statuses": [], "pinned_total": 0}')" = passing ]; check "checks_class: no checks and none at the pinned head passes" $?
 [ "$(cc '{"ok": true, "runs": [{"name": "a", "id": 1, "status": "completed", "conclusion": "success"}], "statuses": [], "pinned_total": 1}')" = passing ]; check "checks_class: a successful run passes" $?
 [ "$(cc '{"ok": true, "runs": [{"name": "a", "id": 1, "status": "completed", "conclusion": "failure"}], "statuses": [], "pinned_total": 1}')" = "not finished" ]; check "checks_class: a failed run is not finished" $?
+[ "$(JL -r -n "$INC"' {ok: true, pinned_total: 1, runs: [{name: "b", id: 1, status: "completed", conclusion: "failure"}, {name: "q", id: 2, status: "queued", conclusion: null}, {name: "a", id: 3, status: "completed", conclusion: "success"}, {name: "r", id: 4, status: "in_progress", conclusion: null}], statuses: [{context: "s", id: 1, state: "pending"}, {context: "e", id: 2, state: "error"}]}
+  | ., (.runs |= .[1:] | .statuses |= .[:1]) | checks_class | "\(.class), \(.reason)"')" = "$(printf 'not finished, not passing: b, e; still running: q, r, s\nnot finished, still running: q, r, s')" ]; check "checks_class: a check still queued or running is not named with those that failed" $?
 
 # commit_title
 ct() { JL -c -n --arg t "$1" "$INC \$t | commit_title(7)"; }

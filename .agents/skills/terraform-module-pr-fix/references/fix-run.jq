@@ -148,8 +148,8 @@ def dispositions_ok($items): type == "array" and all(.[]; .item as $i
   | ([$items[] | select(.id == $i)] | first) as $it
   | $it != null and (.decision | decisions) and (.question == null or (.question | type == "string")) and (.decision != "no-request" or ($it.origin == "bot" and $it.source != "finding")));
 
-# Input {history, round, limit, verdict, nonactionable}: history is the open set of each reviewed
-# round, round 0 first, each a list of strings (a fingerprint as JSON text, or "item:<id>").
+# Input {history, round, used, limit, verdict, nonactionable}: used is how many rounds edited, limit how many may;
+# history is the open set of each reviewed round, round 0 or the final review first, each a list of strings (a fingerprint as JSON text, or "item:<id>").
 def loop_decision:
   .history as $h | ($h | length - 1) as $n | $h[$n] as $now |
   ([range(0; [$n - 1, 0] | max) | . as $k | msub($h[$k]; $h[$k + 1])[]] | unique) as $closed |
@@ -159,7 +159,7 @@ def loop_decision:
   elif $n >= 1 and any($now[]; IN($closed[])) then {stop: true, finished_review: false, reason: "no progress: a closed item reappears"}
   elif $n >= 1 and (msub($h[$n - 1]; $now) | length) == 0
   then {stop: true, finished_review: false, reason: "no progress: no item of the open set closed"}
-  elif .round >= .limit then {stop: true, finished_review: false, reason: "round \(.round) is the last"}
+  elif (.used // .round) >= .limit then {stop: true, finished_review: false, reason: "round \(.round) is the last"}
   else {stop: false, finished_review: false, reason: "the next round may start"} end;
 
 # --- Allowed paths ---------------------------------------------------------------------------
@@ -675,6 +675,21 @@ def last_answers($items): ([$items[] | select(.role == "bot" and .source != "fin
   | reduce (.[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t);
 # Input: the frozen items. The comment items one reply each is written for: all but a bot's notice that asks for nothing.
 def to_answer($table): . as $items | ($table | last_answers($items)) as $last | [.[] | select(.source != "finding" and $last[.id].decision != "no-request")];
+# Input: a text that becomes public. Why it is not fit for that, one string for each reason: $w holds the ids and rules of
+# the run and the user's answers, $commit says that it is a commit message, $owner that the user asked for their decisions in it.
+def public_hits($w; $commit; $owner): . as $t | def words: ascii_downcase | [scan("[^\\s]+")];
+  (words | join(" ")) as $n
+  | ([$t | scan("[A-Za-z0-9-]+") | select(IN($w.ids[]) or test("^(R[0-9]-)?[FTCV]-[0-9]{3,}$"))] | unique | select(length > 0) | "it names \(.[0:3] | join(", ")), which nobody outside this run can look up"),
+    ([$w.rules[] | select(. as $r | $t | contains($r))] | select(length > 0) | "it names the review rule \(.[0] | shown)"),
+    (select($commit and ($t | test("(^|\\n)[ \\t]*\\|[^\\n]*\\|[ \\t]*(\\n|$)"))) | "it holds a table"),
+    (select($n | test("\\b(review(er)?('s)?|duplicate( of)?( the| a)?) finding\\b|\\bfindings? (of|in|from) (the|a|an|this|our) ([a-z]+ )?review|\\bthe review(er)? (also )?(questioned|asked|found|flagged|noted|raised|says|said)\\b|\\bdisposition\\b")) | "it points at a review or a finding that its reader cannot see"),
+    (select($owner | not) | select(($n | test("\\b(decided|chosen|confirmed|approved|requested|preferred|answered) by the (user|owner|maintainer)\\b|\\bthe (user|owner|maintainer) (has |had |also )?(decided|chose|chosen|preferred|wanted|asked|confirmed|agreed|picked|answered)\\b|\\b(user|owner|maintainer)'s ([a-z]+ )?(decision|choice|answer|wish|words)\\b"))
+        or ($t | test("(^|\\n)[^A-Za-z\\n]*decided[^A-Za-z\\n]*:"; "i"))
+        or any($w.choices[]; words | length >= 5 and (join(" ") | sub("[.!]+$"; "") | . as $c | $n | contains($c)))) | "it says who decided, or holds the user's own words");
+# The notes of a review, what it saw and did not file: {rule_id, file, line, reason} each, and one in a line.
+def notes_ok: type == "array" and length <= 200 and all(.[]; type == "object" and keys == ["file", "line", "reason", "rule_id"]
+  and all(.file, .reason, .rule_id; type == "string" and length <= 2000) and (.line == null or (.line | type == "number" and . == floor)));
+def note_line: "seen, not filed: \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + ": \(.reason[0:400] | split("\n") | join(" ") | shown)";
 def drafts_ok: type == "array" and all(.[]; type == "object" and (.item | type == "string") and (.body | type == "string" and test("\\S"))) and (map(.item) | unique | length) == length;
 # Input: the reply drafts, {item, body}, $want the ids to answer. Each with its endpoint; out says why one is not offered.
 def reply_drafts($state; $want): [.[] | {item, body} | .endpoint = (.item as $i | $state | reply_endpoint($i))

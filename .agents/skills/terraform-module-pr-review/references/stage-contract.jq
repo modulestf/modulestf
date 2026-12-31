@@ -114,10 +114,12 @@ def checks_class:
       if .pinned_total == 0 then {class: "passing", reason: "no checks, and the pinned head had none"}
       else {class: "not finished", reason: "no checks yet, the pinned head had \(.pinned_total // "unknown")"} end
     else
-      ([$r[] | select((.status == "completed" and (.conclusion | IN("success", "skipped"))) | not) | .name]
-       + [$s[] | select(.state != "success") | .context]) as $bad |
-      if ($bad | length) == 0 then {class: "passing", reason: "\($r | length) check runs and \($s | length) statuses passed"}
-      else {class: "not finished", reason: ("not passing: " + ($bad | sort | .[0:5] | join(", ")))} end
+      # A check still queued or running has not failed, and the reason says which is which.
+      ([$r[] | select(.status == "completed" and (.conclusion | IN("success", "skipped") | not)) | .name]
+       + [$s[] | select(.state | IN("success", "pending") | not) | .context]) as $bad |
+      ([$r[] | select(.status != "completed") | .name] + [$s[] | select(.state == "pending") | .context]) as $wait |
+      if ($bad + $wait | length) == 0 then {class: "passing", reason: "\($r | length) check runs and \($s | length) statuses passed"}
+      else {class: "not finished", reason: ([(["not passing", $bad], ["still running", $wait]) | select(.[1] | length > 0) | "\(.[0]): " + (.[1] | sort | .[0:5] | join(", "))] | join("; "))} end
     end
   end;
 

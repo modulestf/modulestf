@@ -270,10 +270,10 @@ retrust() {
   local f k list
   list="$(sed -n 's/^TRUST_FILES="\(.*\)"$/\1/p' "$FR")"
   [ ! -f "$RUN/reviewed.json" ] || list="$list reviewed.json"
-  for k in 1 2 3; do
+  for k in 1 2 3 4 5; do
     [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/dispositions.json"
   done
-  for k in 1 2 3; do for f in refused.txt unchanged.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
+  for k in 1 2 3 4 5; do for f in refused.txt unchanged.txt final.txt seen.json; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
   for f in $list; do
     if [ -f "$RUN/$f" ]; then printf '%s %s\n' "$(shasum -a 256 < "$RUN/$f" | cut -d' ' -f1)" "$f"; else printf 'absent %s\n' "$f"; fi
   done > "$OUT/trust.sha256"
@@ -294,7 +294,7 @@ PUSH() { # [overrides]: a push confirmed with the target, the branch and the gat
 }
 fix_edit() { # the maintainer's round: a fix the edit rule allows, a message and the dispositions
   printf 'variable "name" {\n  type = string\n}\n\nvariable "size" {\n  description = "Size."\n  type        = number\n}\n' > "$RUN/clone/variables.tf"
-  printf 'fix: document size\n\nF-001 apply\n' > "$RUN/rounds/1/commit-message.txt"
+  printf 'fix: document size\n\nIt had no description.\n' > "$RUN/rounds/1/commit-message.txt"
   printf '[{"item": "F-001", "decision": "apply"}, {"item": "T-601", "decision": "apply"}]\n' > "$RUN/rounds/1/dispositions.json"
 }
 PLAN_RA=2026-11-10T10:00:00Z
@@ -501,6 +501,8 @@ t_loop() {
   loop '{"history": [["a","b"],["b","x"],["x","y"],["y","z"]], "round": 3, "limit": 3, "verdict": "open", "nonactionable": false}' | grep -q '^true round 3 is the last' &&
   loop '{"history": [["a","b"],["b"],["a"]], "round": 2, "limit": 3, "verdict": "open", "nonactionable": false}' | grep -q '^true no progress: a closed item reappears' &&
   loop '{"history": [["a","b","c"],["a","b"],["a"]], "round": 3, "limit": 3, "verdict": "open", "nonactionable": false}' | grep -q '^true round 3 is the last' &&
+  loop '{"history": [["a"],["b"]], "round": 5, "used": 3, "limit": 4, "verdict": "open", "nonactionable": false}' | grep -q '^false the next round may start' &&
+  loop '{"history": [["a"],["b"]], "round": 5, "used": 4, "limit": 4, "verdict": "open", "nonactionable": false}' | grep -q '^true round 5 is the last' &&
   loop '{"history": [["a"],[]], "round": 1, "limit": 3, "verdict": "nits", "nonactionable": false}' | grep -q '^true the local verdict is nits' &&
   loop '{"history": [["a"],["a"]], "round": 1, "limit": 3, "verdict": "open", "nonactionable": true}' | grep -q '^true every open item is non-actionable'
 }
@@ -1074,7 +1076,7 @@ t_out() {
   mkdir -p "$TMP/o-par/real"; ln -sfn "$TMP/o-par/real" "$TMP/o-par/l"; mkdir -p "$TMP/o-par/l/sub"
   local n0; n0="$(find "$TMPDIR" -maxdepth 1 -name 'pr-fix.*' | wc -l | tr -d ' ')"
   outof fr prepare --repo o/r --pr 7 --out "$TMP/o-link" | grep -qE 'refused: not an existing directory|symbolic link' &&
-  outof fr prepare --repo o/r --pr 7 --out "$TMP/o-par/l/sub" | grep -q 'symbolic link in its path' &&
+  outof fr prepare --repo o/r --pr 7 --out "$TMP/o-par/l/sub" | grep -q 'symbolic link in its path; the same directory with no link in it is ' &&
   outof fr prepare --repo o/r --pr 7 --out "$M/examples" | grep -q 'inside a git work tree' &&
   outof fr prepare --repo o/r --pr 7 --out "$TMP/o-full" | grep -q 'not empty' &&
   outof fr prepare --repo o/r --pr 7 --out o-real | grep -q 'not an absolute path' &&
@@ -2285,7 +2287,7 @@ t_wrap_links_() { # a wrapper or module file that is a link at the pinned head
   fr wrappers "$RUN" --round 1 > "$TMP/w.out" 2>&1 && return 1
   grep -qx 'path refused: work tree wrappers/versions.tf (reserved)' "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
   raise versions.real.tf 6.46 6.50
-  fr wrappers "$RUN" --round 1 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: skipped wrappers/versions.tf' "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
+  fr wrappers "$RUN" --round 1 > "$TMP/w.out" 2>&1 && grep -qx "wrappers: skipped wrappers/versions.tf neither it nor its module's versions.tf differs from the pinned head" "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
 t_wrap_links() { pilot t_wrap_links_; }
@@ -2474,7 +2476,7 @@ run t_gen_file "generated-only: generated-artifacts.txt with comments and one ge
 t_gen_many_() { # 22 skipped submodule wrappers: the gate prints every one, with no cap
   gen_run "$GBM" "$GHM" || { cat "$TMP/g.out"; return 1; }
   GATE || { cat "$TMP/gate.last"; return 1; }
-  [ "$(grep -cE '^wrappers: skipped wrappers/s[0-9]{2}/versions\.tf$' "$TMP/gate.last")" = 22 ] && ! grep -q '^information: ' "$TMP/gate.last" ||
+  [ "$(grep -cE "^wrappers: skipped wrappers/s[0-9]{2}/versions\.tf neither it nor its module's versions\.tf differs from the pinned head\$" "$TMP/gate.last")" = 22 ] && ! grep -q '^information: ' "$TMP/gate.last" ||
     { cat "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
@@ -3603,6 +3605,182 @@ t_owner_more_() { # which answers go in: by what the round did, the rule, the bl
 }
 t_owner_more() { pilot t_owner_more_; }
 run t_owner_more "owner decisions: every answer is in the file or in the list with its reason; words a later answer took back, and an answer the review would take for another finding, are not written; another receipt of the push writes nothing and keeps the good file; none with no answer, with no landed push or when the reader's check fails"
+# --- The final review, the public text and what a reviewer leaves behind ---------------------------
+FMED='[{"id": "F-001", "rule_id": "structure.q", "severity": "MEDIUM", "file": "variables.tf", "line": 6, "summary": "The size has no unit.", "suggested_fix": "Name it."}]'
+FLOW='[{"id": "F-009", "rule_id": "structure.low", "severity": "LOW", "file": "variables.tf", "line": 2, "summary": "The type is loose.", "suggested_fix": "Leave it."}]'
+fin() { fr final "$RUN" > "$TMP/fin.out" 2>&1 || { cat "$TMP/fin.out"; return 1; }; } # starts the final review
+cmp_n() { printf '%s\n' "$2" > "$TMP/cn.json"; fr compare "$RUN" --round "$1" --findings "$TMP/cn.json" > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }; } # round, findings
+next_n() { # round, a text for the description: starts it and commits that fix
+  fr round "$RUN" > "$TMP/r.out" 2>&1 && perl -pi -e "s/description = .*/description = \"$2\"/" "$RUN/clone/variables.tf" && printf 'docs: say what size is\n' > "$RUN/rounds/$1/commit-message.txt" &&
+    fr docs "$RUN" --round "$1" > /dev/null 2>&1 && fr commit "$RUN" --round "$1" > "$TMP/t.out" 2>&1 || { cat "$TMP/r.out" "$TMP/t.out"; return 1; }
+}
+t_final() { # a clean review asks for one more; the second reviewer is told nothing of the first; what it finds is the next round's
+  local t c
+  reviewed_run && grep -qx "final review: needed; next: final $RUN" "$TMP/compare.out" && GATE && sq_has "$TMP/gate.last" "no final review ran: it is due, since the last review is clean: final $RUN, then this gate again" || { cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+  fr verify "$RUN" --round 1 > "$TMP/v.out" 2>&1 && c="$(CG rev-parse HEAD)" && fin && t="$RUN/rounds/2/review-task.md" || { cat "$TMP/v.out"; return 1; }
+  sq_has "$TMP/fin.out" 'final review: round 2, of the tree round 1 was reviewed on' "review: workspace $RUN/clone, task $t" "next: a new reviewer that is told nothing of an earlier review, then: compare $RUN --round 2 --findings $RUN/rounds/2/findings.json" || return 1
+  # The same task as the first review's but for its output path, the block's suffix and the texts of the fix.
+  [ "$(sed -E '/^Texts to read /d; s/rounds\/2/rounds\/1/; s/[0-9a-f]{12}$/N/; s/-[0-9a-f]{12}( |:|\])/-N\1/' "$t")" = "$(sed -E 's/[0-9a-f]{12}$/N/; s/-[0-9a-f]{12}( |:|\])/-N\1/' "$RUN/rounds/1/review-task.md")" ] && grep -qx "Head revision: $c" "$t" &&
+    grep -qx 'Texts to read against the code they speak of, each a comment, a description, an error message or prose of the change: variables.tf:6. One that says what the code does not do is a finding like any other.' "$t" &&
+    ! grep -qwiE 'F-[0-9]+|round 1|earlier|first|final|again|second' <(sed '/^UNTRUSTED/,$d' "$t") || { cat "$t"; return 1; }
+  # It edits nothing, is started once, and the next round waits for it.
+  for c in wrappers docs commit verify; do fr "$c" "$RUN" --round 2 > "$TMP/t.out" 2>&1 && return 1; grep -qx 'fix-run.sh: round 2 is the final review: it edits nothing, and only compare takes it' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }; done
+  fin && grep -qx 'final review: round 2 is started and has no result yet' "$TMP/fin.out" && [ ! -e "$RUN/rounds/3" ] && ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -q 'round 2, the final review, has no result yet, so round 3 cannot start' "$TMP/t.out" || { cat "$TMP/t.out" "$TMP/fin.out"; return 1; }
+  cmp_n 2 "$FMED" && sq_has "$TMP/c.out" 'round 2: verdict open, 1 open, 1 new or rated higher' 'loop: the next round may start' && sq_not "$TMP/c.out" 'final review: needed' 'one extra round' || return 1
+  ! fin && grep -q 'this run had its one final review, round 2' "$TMP/fin.out" || return 1
+  GATE; sq_not "$TMP/gate.last" 'no final review ran' || return 1
+  next_n 3 "Size in GiB." && sq_has "$TMP/r.out" 'round 3, the 2 of 3 that edit; round 2 was the final review' && grep -qx 'Round: 2 of 3' "$RUN/rounds/3/task.md" && grep -qx 'Apply: R2-F-001, T-601' "$RUN/rounds/3/task.md" || { cat "$TMP/r.out" "$RUN/rounds/3/task.md"; return 1; }
+  cmp_n 3 '[]' && sq_has "$TMP/c.out" 'loop: stop, the local verdict is clean: finished among attributable findings, 0 unattributed' && sq_not "$TMP/c.out" 'final review: needed' &&
+    GATE && sq_has "$TMP/gate.last" 'final review: round 2, and round 3 changed the tree after it; the review of round 3 is the only one of this tree' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+}
+run t_final "final review: a clean loop asks for it; its task holds the same tree, base and record, the texts of the fix and nothing of the first result; it edits nothing and runs once; its findings are the next round's items"
+t_final_open() { # what the first review found and the second does not repeat is still open; a loop that stopped gets none
+  reviewed_run "" "$TMP/first.json" 2> /dev/null; printf '%s\n' "$FLOW" > "$TMP/first.json"
+  jq -c '. + [.[0] | .id = "F-010" | .rule_id = "structure.other" | .severity = "MEDIUM" | .file = "." | .line = null | .summary = "The whole module."]' <<< "$FLOW" > "$TMP/first.json"
+  fr cleanup "$RUN" > /dev/null 2>&1; reviewed_run "" "$TMP/first.json" && jq -e '.unattributed | length == 1' "$RUN/rounds/1/review.json" > /dev/null || { cat "$TMP/compare.out"; return 1; }
+  fin && cmp_n 2 '[]' && sq_has "$TMP/c.out" 'loop: stop, the local verdict is clean: finished among attributable findings, 0 unattributed' && GATE &&
+    sq_has "$TMP/gate.last" 'final review: round 2, by a second reviewer who was not told the first result' 'not mergeable: 1 blocking, which the final review does not repeat and no fix answered' \
+      'still open, from the review before the final one: R1-F-009 structure.low variables.tf:2 LOW' '  | The type is loose.' 'still open, from the review before the final one: R1-F-010 structure.other . MEDIUM' || { cat "$TMP/gate.last"; return 1; }
+  local n; PUSH > "$TMP/p.out" 2>&1 && n="$(CG rev-parse HEAD)" || { cat "$TMP/p.out"; return 1; }
+  pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; grep -q '^not finished: verdict clean, checks passing, 1 unattributed of MEDIUM or higher open' "$TMP/k.out" || { cat "$TMP/k.out"; return 1; }
+  ! fin && grep -q 'no final after a host write' "$TMP/fin.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/fin.out"; return 1; }
+  # The same finding in both reviews is said once, and checks says when none ran.
+  fx_default; printf '%s\n' "$FLOW" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && fin && cmp_n 2 "$FLOW" && GATE && sq_not "$TMP/gate.last" 'before the final one' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+  reviewed_run && GATE && PUSH > "$TMP/p.out" 2>&1 && n="$(CG rev-parse HEAD)" || return 1
+  pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; grep -q '^finished: clean, checks passing; checked: the last round review and the checks, and no final review ran; not checked: ' "$TMP/k.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/k.out"; return 1; }
+  # A loop that stopped with something open: none, and the gate says why.
+  fx_default; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json"; ! fin && grep -q 'the last review is not clean (.*), so no final review is due' "$TMP/fin.out" && [ ! -e "$RUN/rounds/2" ] || { cat "$TMP/fin.out"; return 1; }
+  fr cleanup "$RUN" > /dev/null; reviewed_run && printf '# x\n' >> "$RUN/clone/main.tf" && ! fin && grep -q 'the tree is not the last reviewed tree' "$TMP/fin.out" && [ ! -e "$RUN/rounds/2" ] && fr cleanup "$RUN" > /dev/null
+}
+run t_final_open "final review: what the first review found and the second does not repeat is still open at the gate and at checks; none for a loop that stopped with something open, for another tree or after the push, and checks says that none ran"
+t_final_extra() { # after the third round: one extra round for what the final review found alone, and no other after it
+  local k; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" || return 1
+  printf '[{"item": "F-001", "decision": "apply"}, {"item": "T-601", "decision": "needs-decision"}]\n' > "$TMP/none"
+  next_n 2 "Two." && cmp_n 2 "$(jq -c '.[0].rule_id = "structure.r" | .' <<< "$FMED")" && next_n 3 "Three." && cmp_n 3 '[]' && sq_has "$TMP/c.out" "final review: needed; next: final $RUN" || { cat "$TMP/c.out"; return 1; }
+  ! fr decide "$RUN" --item T-601 --choice "x" > "$TMP/t.out" 2>&1 && fin && cmp_n 4 "$(jq -c '.[0].rule_id = "structure.s"' <<< "$FMED")" && sq_has "$TMP/c.out" 'loop: the next round may start' 'one extra round may start, for what this review found alone, and no other after it' || { cat "$TMP/c.out"; return 1; }
+  # A comment nobody closed is not the extra round's, and no decision on it is taken.
+  chmod u+w "$RUN/rounds/1/dispositions.json" 2> /dev/null; printf '[{"item": "F-001", "decision": "apply"}, {"item": "T-601", "decision": "needs-decision", "question": "Which?"}]\n' > "$RUN/rounds/1/dispositions.json"; retrust
+  ! fr decide "$RUN" --item T-601 --choice "This one." > "$TMP/t.out" 2>&1 && grep -q 'T-601 is a comment, and the one extra round takes only what the final review found' "$TMP/t.out" && fr decide "$RUN" --item R4-F-001 --choice "Fix it." > "$TMP/t.out" 2>&1 && grep -qx "next: round $RUN, which is round 5, the 4 of 4 that edit" "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
+  next_n 5 "Five." && [ "$(jq -c 'map(.id)' "$RUN/rounds/5/items.json")" = '["R4-F-001"]' ] && grep -qx 'Round: 4 of 4' "$RUN/rounds/5/task.md" || { cat "$RUN/rounds/5/task.md"; return 1; }
+  cmp_n 5 "$(jq -c '.[0].rule_id = "structure.t"' <<< "$FMED")" && sq_has "$TMP/c.out" 'loop: stop, round 5 is the last' && sq_not "$TMP/c.out" 'one extra round' || return 1
+  ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -qx 'fix-run.sh: round 5 was the last; the loop stops' "$TMP/t.out" && ! fr decide "$RUN" --item R5-F-001 --choice "x" > "$TMP/t.out" 2>&1 && grep -q 'round 5 was the last, so no round can take a decision' "$TMP/t.out" && [ ! -e "$RUN/rounds/6" ] || { cat "$TMP/t.out"; return 1; }
+  fr cleanup "$RUN" > /dev/null
+  # Clean after the third round: nothing more may start.
+  printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && next_n 2 "Two." && cmp_n 2 "$(jq -c '.[0].rule_id = "structure.r"' <<< "$FMED")" && next_n 3 "Three." && cmp_n 3 '[]' && fin && cmp_n 4 '[]' && sq_not "$TMP/c.out" 'one extra round' &&
+    ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -qx 'fix-run.sh: round 3 was the last; the loop stops' "$TMP/t.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
+}
+run t_final_extra "final review: after the third round what it finds gets one extra round of those findings alone, a comment is refused, and no round follows; a clean one starts nothing"
+t_final_again_() { # a finding an earlier round closed and the final review has again is no item come back, and an answer of the user goes on to it
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && fin || return 1
+  printf '%s\n' "$SQ0" > "$TMP/b.json"; sq_compare 2 "$TMP/b.json" && sq_has "$TMP/c.out" 'loop: the next round may start' && grep -q '^same words again, as you answered F-002: R2-F-002 ' "$TMP/c.out" && sq_round 3 && jq -e 'any(.[]; .id == "R2-F-002" and .decided.choice == "Keep it.")' "$RUN/rounds/3/items.json" > /dev/null && sq_end || { cat "$TMP/c.out"; return 1; }
+}
+t_final_again() { pilot t_final_again_; }
+run t_final_again "final review: a finding an earlier review had and the round after it had not is no item come back, and the user's answer goes on to it"
+t_texts() { # what the fix wrote, by file and line
+  local d="$TMP/texts" got; mkdir -p "$d"
+  got="$(sed -n "/^TEXTS_PL='/,/ }'\$/p" "$FR")"; eval "$got"
+  printf '# one\nresource "a" "b" { # two\n  x = "http://h"\n  y = 1 // three\n}\nvariable "v" {\n  description = <<-EOT\n    long\n    text\n  EOT\n  type = string\n  validation {\n    error_message = "no"\n  }\n}\n/* four */\n' > "$d/a.tf"
+  printf 'Prose.\n\n<!-- BEGIN_TF_DOCS -->\nmade\n<!-- END_TF_DOCS -->\nMore.\n' > "$d/b.md"
+  [ "$(printf '@@ -0,0 +1,16 @@\n' | perl -e "$TEXTS_PL" a.tf "$d/a.tf" | tr '\n' ' ')" = 'a.tf:1-2 a.tf:4 a.tf:7-10 a.tf:13 a.tf:16 ' ] && [ "$(printf '@@ -1 +4 @@\n@@ -3,2 +9,0 @@\n@@ -5 +13,2 @@\n' | perl -e "$TEXTS_PL" a.tf "$d/a.tf" | tr '\n' ' ')" = 'a.tf:4 a.tf:13 ' ] &&
+    [ "$(printf '@@ -0,0 +1,6 @@\n' | perl -e "$TEXTS_PL" b.md "$d/b.md" | tr '\n' ' ')" = 'b.md:1 b.md:6 ' ] || { printf '@@ -0,0 +1,16 @@\n' | perl -e "$TEXTS_PL" a.tf "$d/a.tf"; return 1; }
+}
+run t_texts "final review: the texts of the fix are its new comments, descriptions, error messages and prose, a heredoc whole, and nothing of a generated region or an old line"
+t_base_tree_() { # the reviewer gets the merge base as a directory of the module root
+  local b
+  sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 1 && fr verify "$RUN" --round 1 > "$TMP/v.out" 2>&1 || { cat "$TMP/v.out"; return 1; }
+  b="$(sed -n 's/^Base tree: //p' "$RUN/rounds/1/review-task.md")"; [ "$b" = "$RUN/base" ] && [ "$(sed -n '/^Base tree: /=' "$RUN/rounds/1/review-task.md")" -lt "$(sed -n '/^UNTRUSTED-/=' "$RUN/rounds/1/review-task.md" | head -n 1)" ] || return 1
+  [ "$(cd "$b" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(RG hash-object --no-filters "$f")" "${f#./}"; done)" = "$(RG -C "$SQ" ls-tree -r "$SB" | awk '{ print $3 " " $4 }' | LC_ALL=C sort -k 2)" ] && sq_end || return 1
+}
+t_base_tree() { pilot t_base_tree_; }
+run t_base_tree "review task: the merge base's tree is a directory outside the workspace, named before the untrusted block, file for file"
+t_public_words() { # the check on a text that becomes public
+  local got
+  got="$(JL -n -r 'include "fix-run"; {ids: ["F-002", "T-601", "R1-F-002"], rules: ["scope.boundary"], choices: ["no new inputs, only the comment.", "Keep the alarm."]} as $w
+    | def n($t; $c; $o): [$t | public_hits($w; $c; $o)] | map(if startswith("it names the review") then "R" elif startswith("it names") then "I" elif startswith("it holds") then "T" elif startswith("it points") then "P" else "W" end) | join("");
+    [("feat: expose the alarm ARN\n\nCallers had no way to subscribe to it.", "Keep the alarm, and say which queues it reads", "The bucket owner keeps full control", "Fixed in <sha>: the review of the plan output is easier now", "GuardDuty findings go to the topic", "Sizes above 256 KiB need F-size", "as decided in the provider documentation: 14 days") | n(.; true; false) + "-"],
+    [("F-002 apply", "Closes T-601", "see R1-F-002", "F-123") | n(.; true; false)], [("scope.boundary: keep it") | n(.; true; false)], [("fix\n\n| a | b |\n|---|---|") | n(.; true; false), n(.; false; false) + "-"],
+    [("Duplicate of the review finding above.", "The review also questioned the alarm.", "A finding of the last review", "the reviewer\u0027s finding", "see the disposition") | n(.; false; true)],
+    [("Decided by the user: keep it", "The owner chose to keep it", "the user has decided", "- Decided: high overrides", "per the maintainer\u0027s choice", "So: No new inputs,\n  only the comment") | n(.; true; false), n(.; true; true) + "-"] | join(" ")')"
+  [ "$got" = "$(printf '%s\n' '- - - - - - -' 'I I I I' 'R' 'T -' 'P P P P P' 'W - W - W - W - W - W -')" ] || { echo "$got"; return 1; }
+}
+run t_public_words "public text: ids, rule names, a table, a pointer at a review and who decided what are named, plain words on the code are not, and the user can want their decision in it"
+t_public_() { # the whole public text of a run that has decisions
+  local m b n
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Keep the alarm where it is, my team reads it" --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "duplicate"}]' || return 1
+  grep -q '^Commit: one commit per round, made by the caller\. .* It is public: ' "$RUN/rounds/1/task.md" && ! grep -q 'table in its body' "$RUN/rounds/1/task.md" && fr docs "$RUN" --round 1 > /dev/null 2>&1 || return 1
+  # Each message as the pilot wrote it is refused: nothing moves, the work stays, and the round is not used up.
+  b="$(CG rev-parse HEAD) $(CG status --porcelain | LC_ALL=C sort)"
+  for m in 'feat: output\n\n| Item | Decision |\n|---|---|\n| x | apply |' 'feat: output\n\nF-004 and C-801' 'feat: output\n\nDecided by the user: keep the alarm' 'feat: output\n\nMy team reads it: keep the alarm where it is, my team reads it.' 'fix: coverage.attribute-not-output'; do
+    printf "$m\n" > "$RUN/rounds/1/commit-message.txt"; fr commit "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "taken: $m"; return 1; }
+    grep -q "^fix-run.sh: the commit message becomes public, and it .*; write it again at $RUN/rounds/1/commit-message.txt, then run this command again; nothing changed\$" "$TMP/t.out" && [ "$(CG rev-parse HEAD) $(CG status --porcelain | LC_ALL=C sort)" = "$b" ] && [ ! -e "$RUN/rounds/1/refused.txt" ] || { cat "$TMP/t.out"; return 1; }
+  done
+  printf 'feat: expose the ARN of the alarm\n\nCallers had no way to subscribe to it.\n' > "$RUN/rounds/1/commit-message.txt"; fr commit "$RUN" --round 1 > /dev/null 2>&1 && sq_compare 1 "$TMP/empty.json" || return 1
+  # The pilot's own reply is left out and named, and nothing of the user's answer is offered; a reply that stands alone goes.
+  DRAFTS '[{"item": "C-801", "body": "Duplicate of the review finding on the missing output. The owner chose to keep the alarm."}]' && GATE && grep -q '^reply drafts left out: C-801 (a reply is public, and it points at a review or a finding that its reader cannot see; it says who decided, ' "$TMP/gate.last" && [ ! -e "$OUT/replies.json" ] &&
+    grep -q '^reply drafts to write again, in .*/drafts/replies.json, then this gate again; or push without them$' "$TMP/gate.last" && grep -q '^Decisions is for you alone: no reply says ' "$RUN/drafts/task.md" && ! grep -q "as the owner's choice" "$RUN/drafts/task.md" || { cat "$TMP/gate.last"; return 1; }
+  printf '[{"item": "C-801", "body": "Fixed in <sha>: `dead_letter_queue_alarm_arn` is an output now."}]\n' > "$RUN/drafts/replies.json"
+  GATE && sq_has "$TMP/gate.last" "commit message, public with the push: $(CG rev-parse HEAD | cut -c1-12)" '  | feat: expose the ARN of the alarm' '  | Callers had no way to subscribe to it.' && sq_not "$TMP/gate.last" 'left out' && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
+  n="$(CG rev-parse HEAD)"; : > "$FX/posted.log"; LIVE; REPLIES "$OUT/replies.json" C-801 > "$TMP/r.out" 2>&1 || { cat "$TMP/r.out"; return 1; }
+  # Everything the run made public: no id, no rule, no word of a review or of who decided, none of the answer.
+  { RG --git-dir="$REM/o/r.git" log --format=%B%an%cn "$SA..refs/heads/feat"; cat "$FX/posted.log"; } > "$TMP/public.txt"; [ "$(grep -c . "$TMP/public.txt")" -ge 4 ] && grep -q "Fixed in $n" "$TMP/public.txt" && ! grep -qiE 'F-0|C-801|T-6|decided|chose|owner|finding|review|my team|scope\.|coverage\.|\|' <(sed 's/Pat Owner//g' "$TMP/public.txt") && sq_end || { cat "$TMP/public.txt"; return 1; }
+}
+t_public() { pilot t_public_; }
+run t_public "public text: in a run with decisions a commit message with a table, an id, a rule or the user's words is refused with nothing changed, such a reply is left out, the gate shows each message whole, and all that was pushed and posted says none of it"
+t_reword_() { # the user asks at the gate for other words, or for their decision in them: the trees stay
+  local a b t1 t2 n
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && fr verify "$RUN" --round 1 > /dev/null 2>&1 && printf '%s\n' "$FMED" > "$TMP/m.json" && sq_compare 1 "$TMP/m.json" &&
+    sq_round 2 && printf '# The queue.\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || return 1
+  a="$(CG rev-parse HEAD~1)"; b="$(CG rev-parse HEAD)"; t1="$(CG rev-parse HEAD~1^{tree})"; t2="$(CG rev-parse HEAD^{tree})"
+  printf 'feat: expose the alarm\n\nThe owner chose to keep it.\n' > "$RUN/rounds/1/commit-message.txt"
+  ! fr reword "$RUN" --round 1 > "$TMP/t.out" 2>&1 && grep -q 'the commit message becomes public, and it says who decided' "$TMP/t.out" && [ "$(CG rev-parse HEAD)" = "$b" ] || { cat "$TMP/t.out"; return 1; }
+  fr reword "$RUN" --round 1 --owner-words > "$TMP/t.out" 2>&1 && n="$(CG rev-parse HEAD)" && [ "$n" != "$b" ] && [ "$(CG rev-parse HEAD~2)" = "$SA" ] && [ "$(CG rev-parse HEAD~1^{tree}) $(CG rev-parse HEAD^{tree})" = "$t1 $t2" ] &&
+    [ "$(CG log -1 --format='%B%an %ae %cn' HEAD~1)" = "$(printf 'feat: expose the alarm\n\nThe owner chose to keep it.\nPat Owner pat@example.com Pat Owner')" ] && [ "$(CG log -1 --format=%B)" = fix ] || { cat "$TMP/t.out"; CG log; return 1; }
+  # No record names an old commit, the confirmation of the old head no longer holds, and the new one is pushed.
+  ! grep -rqE "$a|$b" "$RUN/reviewed.json" "$RUN"/rounds/[12]/commit.txt "$RUN"/rounds/[12]/review.json "$RUN/rounds/1/verified.txt" && [ "$(cat "$RUN/rounds/2/commit.txt")" = "$n" ] && [ "$(cat "$RUN/rounds/1/verified.txt")" = "$(CG rev-parse HEAD~1)" ] || return 1
+  ! PUSH > "$TMP/p.out" 2>&1 && grep -q 'HEAD is not the head the confirmation names' "$TMP/p.out" && GATE && sq_has "$TMP/gate.last" "new SHA: $n" '  | The owner chose to keep it.' || { cat "$TMP/p.out" "$TMP/gate.last"; return 1; }
+  # Its last commit alone, a refusal of an id also with the user's leave, and a reply with their decision when they ask.
+  printf 'docs: F-002\n' > "$RUN/rounds/2/commit-message.txt"; ! fr reword "$RUN" --round 2 --owner-words > "$TMP/t.out" 2>&1 && grep -q 'it names F-002' "$TMP/t.out" || return 1
+  printf 'docs: name the queue\n' > "$RUN/rounds/2/commit-message.txt"; fr reword "$RUN" --round 2 > /dev/null 2>&1 && [ "$(CG log -1 --format=%s)" = 'docs: name the queue' ] && [ "$(CG rev-parse HEAD~1)" = "$(cat "$RUN/rounds/1/commit.txt")" ] || return 1
+  fr drafts "$RUN" --owner-words > "$TMP/dr.out" 2>&1 && grep -q "a reply may say what they decided, as the owner's choice" "$RUN/drafts/task.md" && printf '[{"item": "C-801", "body": "It is an output now. The owner chose to keep the alarm."}]\n' > "$RUN/drafts/replies.json" && GATE && [ -s "$OUT/replies.json" ] && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/dr.out" "$TMP/gate.last" "$TMP/p.out"; return 1; }
+  ! fr reword "$RUN" --round 1 > "$TMP/t.out" 2>&1 && grep -q 'no reword after a host write' "$TMP/t.out" && sq_end || { cat "$TMP/t.out"; return 1; }
+}
+t_reword() { pilot t_reword_; }
+run t_reword "public text: reword gives a commit another message and keeps every tree, moves the records, voids the old confirmation, and takes the user's decision only when they ask for it"
+t_notes() { # what a reviewer saw and did not file
+  local E; E="$(printf '\033')"
+  reviewed_run && fr cleanup "$RUN" > /dev/null; mkdir -p "$TMP/nr"; echo '[]' > "$TMP/nr/f.json"
+  jq -n -c --arg e "$E" '[{rule_id: "structure.x", file: "main.tf", line: 3, reason: "Not sure\($e)[31m.\nIt may be meant."}, {rule_id: "compat.y", file: ".", line: null, reason: "No page."}]' > "$TMP/nr/notes.json"
+  reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: structure.x main.tf:3: Not sure?[31m. It may be meant.' 'seen, not filed: compat.y .: No page.' 'round 1: verdict clean, 0 open, 0 new or rated higher' || return 1
+  # The final review has one of its own and one again: the gate says each once.
+  jq -c '[.[1], (.[0] | .reason = "Another.")]' "$TMP/nr/notes.json" > "$TMP/nr/n2" && mv "$TMP/nr/n2" "$TMP/nr/notes.json" && fin && fr compare "$RUN" --round 2 --findings "$TMP/nr/f.json" > "$TMP/c.out" 2>&1 && GATE && [ "$(grep -c '^seen, not filed: ' "$TMP/gate.last")" = 3 ] && [ "$(grep -c 'No page' "$TMP/gate.last")" = 1 ] && sq_has "$TMP/gate.last" 'seen, not filed: structure.x main.tf:3: Another.' &&
+    PUSH > "$TMP/p.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+  fx_default
+  for E in '{"a": 1}' '[{"rule_id": "x", "file": "a", "line": 1}]' '[] []' '[{"rule_id": "x", "file": "a", "line": "1", "reason": "r"}]'; do
+    printf '%s\n' "$E" > "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && [ ! -e "$RUN/rounds/1/seen.json" ] && fr cleanup "$RUN" > /dev/null || { echo "$E"; cat "$TMP/compare.out"; return 1; }
+  done
+  rm "$TMP/nr/notes.json"; ln -s "$TMP/nr/f.json" "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && fr cleanup "$RUN" > /dev/null || return 1
+  rm "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_not "$TMP/compare.out" 'seen, not filed' && fr cleanup "$RUN" > /dev/null
+}
+run t_notes "seen, not filed: a review's notes are shown at compare and at the gate, each once and with control characters as ?, block nothing, and a file in another form is named"
+t_said_before_() { # what no round can do is said where the choice is offered
+  sq_run "$SR" "$(jq -c '. + [.[0] | .id = "F-009" | .rule_id = "structure.z" | .severity = "LOW" | .file = "outputs.tf" | .line = 1 | .summary = "The output has no text." | .suggested_fix = "needs decision: (a) describe it, (b) drop it."]' <<< "$SR0")" || return 1
+  sq_end; use "$SQ" "$SB" "$SR"; new_run; round0 "$OUT" "$(jq -c '(.[0].suggested_fix = "needs decision: (a) an input for it, (b) a comment.") | . + [.[0] | .id = "F-009" | .rule_id = "structure.z" | .severity = "LOW" | .file = "main.tf" | .line = 1 | .summary = "The queue has no text." | .suggested_fix = "needs decision: (a) describe it, (b) drop it."]' <<< "$SR0")"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > "$TMP/i.out" 2>&1 && fr decisions "$RUN" > "$TMP/d.out" 2>&1 || { cat "$TMP/i.out"; return 1; }
+  [ "$(awk '/^(decision|item): / { i = $2 } /  note \| this module has a generated wrapper, so no round of this run can add/ { print i }' "$TMP/d.out" | grep -cx F-002)" = 1 ] && ! awk '/^(decision|item): / { i = $2 } /  note \| this module has/ { print i }' "$TMP/d.out" | grep -qx F-009 || { cat "$TMP/d.out"; return 1; }
+  # Without a wrapper main.tf there is nothing to say.
+  CG rm -q -r wrappers > /dev/null 2>&1 && CG -c user.name=x -c user.email=x@example.com commit -qm x && fr decisions "$RUN" > "$TMP/d.out" 2>&1; ! grep -q 'this module has a generated wrapper' "$TMP/d.out" && sq_end || { cat "$TMP/d.out"; return 1; }
+}
+t_said_before() { pilot t_said_before_; }
+run t_said_before "decisions: an item that speaks of an input in a module with a wrapper says that no round can change one, before the user chooses; another item and a module without a wrapper do not"
+t_next_line() { # items: with nothing drafted only there is nothing to ask
+  local C='[[{"id": 601, "user": {"id": 42, "login": "bob", "type": "User"}, "author_association": "MEMBER", "body": "x", "path": "variables.tf", "line": 5}]]'
+  fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1; fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > "$TMP/i.out" 2>&1; grep -qx "next: show the items, ask once which of those drafted only to apply, then: apply $RUN --item <id> per named item, or round $RUN" "$TMP/i.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/i.out"; return 1; }
+  pages repos/o/r/pulls/7/comments '[[]]'; pages repos/o/r/issues/7/comments '[[]]'; pages repos/o/r/pulls/7/reviews '[[]]'; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1; fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > "$TMP/i.out" 2>&1
+  grep -qx "next: round $RUN, which applies every item; with open decisions above first: decisions $RUN" "$TMP/i.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/i.out"; return 1; }
+}
+run t_next_line "items: the next step asks which items to apply only when one is drafted only"
 t_other_() { # every other finding of the rule in the file is asked, with the earlier answer offered and never taken
   local A Q e old
   A="$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005"), $o[1]]' <<< "$OAU1")"; Q="$(jq -c '[.[0] | .summary = "The queue omits one."]' <<< "$OAU1")"
