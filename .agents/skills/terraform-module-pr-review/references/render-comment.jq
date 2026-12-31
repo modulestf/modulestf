@@ -652,16 +652,6 @@ def same_count: if . == null then 0 else [.triggers[] | select(same_ok)] | lengt
 # resource plans, not that existing callers get what they had, so it keeps the verdict off rule 8.
 def added_ok: .state == "covered" and any(.category, (.also_categories // [])[]; . == "resource-added-or-removed");
 def added_count: if . == null then 0 else [.triggers[] | select(added_ok)] | length end;
-# A location is a code span; under --links (link_base set) a link to the file at the head when
-# the path is in the allowed set, and is not the module root `.`, so the URL holds no character the pull request could choose.
-def link_base: $ARGS.named.link_base // "";
-def loc_span($f): "`" + $f + (if .line == null then "" else ":\(.line)" end) + "`";
-def loc_at($f): loc_span($f) as $s
-  | if link_base != "" and $f != "." and ($f | test("^[A-Za-z0-9._/-]+$"))
-    then "[" + $s + "](" + link_base + "/" + $f + (if .line == null then "" else "#L\(.line)" end) + ")"
-    else $s end;
-def loc($p): loc_at(.file | repo_path($p));
-def trigger_at($p): {category, location: loc_at(.file | repo_path($p))};
 
 # --- The ladder (verdict.md). Input: {findings, signals: {checks, threads, review_decision,
 # mergeability}, unresolved, triage, gaps, refuted, unplanned, covered}. The disputed note is the
@@ -975,7 +965,7 @@ def texts: {
   "behaviour-changes-many": "{count} changes",
   "behaviour-claims-one": "1 claim",
   "behaviour-claims-many": "{count} claims",
-  "tests-passed": "Unit tests of {dir} in the isolated runner: passed {count}; changes outside Terraform in that directory: {changes}.",
+  "tests-passed": "Unit tests of {dir} in the isolated runner: passed {count}; Python changes outside Terraform in that directory marked tested: {changes}.",
   "tests-failed": "Unit tests of {dir} in the isolated runner: failed {count}; changes outside Terraform they refute: {changes}.",
   "own-review-replaced": "Earlier review from this account: {state} on {sha}; this review replaces it.",
   "own-review-stays": "Earlier review from this account: {state} on {sha}; it stays in effect until this account replaces it or it is dismissed.",
@@ -999,6 +989,27 @@ def texts: {
 
 def tx($k; $v): texts[$k] | gsub("\\{(?<n>[a-z_]+)\\}"; $v[.n] | tostring);
 def tx($k): texts[$k];
+
+# A name from the pull request never ends a review with no comment: one the leak scan would
+# match, as it prints, is withheld as a name outside the charset is. The scan stays, and reads
+# what prints. $lits and $res are the scan's sets, absent outside a render.
+def leak_prone: . as $t
+  | any(($ARGS.named.lits // [])[]; .v as $v | $t | index($v) != null)
+    or any(($ARGS.named.res // [])[]; .v as $v | $t | test($v));
+def printed: if leak_prone then tx("name-withheld") else . end;
+
+# A location is a code span; under --links (link_base set) a link to the file at the head when
+# the path is in the allowed set, and is not the module root `.`, so the URL holds no character the pull request could choose.
+def link_base: $ARGS.named.link_base // "";
+def loc_span($f): "`" + $f + (if .line == null then "" else ":\(.line)" end) + "`";
+def loc_at($f): loc_span($f) as $s
+  | (if link_base != "" and $f != "." and ($f | test("^[A-Za-z0-9._/-]+$"))
+     then "[" + $s + "](" + link_base + "/" + $f + (if .line == null then "" else "#L\(.line)" end) + ")"
+     else $s end) as $l
+  # a link can hold what the name alone does not: then the span stands without it
+  | if $l | leak_prone then $s | printed else $l end;
+def loc($p): loc_at(.file | repo_path($p));
+def trigger_at($p): {category, location: loc_at(.file | repo_path($p))};
 
 # The rationale states the fact and the rule that fired, in words and by number. Rule 4 names its first unknown in
 # this order: triage, the host signals, the unknown findings, then the listed checks.
@@ -1142,7 +1153,7 @@ def loc_list($p): # the first eight locations, then the count of the rest
 # $gaps: the section 5 entries less the thread resolution one, which has its own item.
 # The optional items and the gaps line are quiet: a rule 4 list of quiet items alone does not render.
 # A job-less run's workflow file, in a code span, or (unnamed) when the host had none in its grammar.
-def workflow_name: if .workflow == null then "(unnamed)" else "`\(.workflow)`" end;
+def workflow_name: if .workflow == null then "(unnamed)" else "`\(.workflow)`" | printed end;
 
 def todo_items($l; $rule; $p; $gaps):
   # A finding the owner decided is no item: nobody is asked for it again (verdict.md, Owner Decisions).
@@ -1206,7 +1217,7 @@ def witnesses($cs): reduce ($cs[].witnesses[] | {attribute, example, address}) a
 # The covered skips under the key prefix of the tier: one line per skipped example, its gate hit
 # measured at the base or in a downloaded module, then one line per distinct witness. Every name
 # the pull request controls is in a code span when allowlisted, else withheld.
-def nm(ok): if ok then "`\(.)`" else tx("name-withheld") end;
+def nm(ok): if ok then "`\(.)`" | printed else tx("name-withheld") end;
 # The depth lines (depth.md, Comment lines): the depth and its reasons, then the checks and the
 # examples out of scope, the first 20 and a count of the rest; example names as covered names.
 def depth_lines($run):
@@ -1266,7 +1277,7 @@ def covered_lines($key; $cov; $run):
          {dir: ($c.dir | nm(allowed)), gate: $c.gate, path: (($c.path // "") | nm(allowed)), base: $run.coverage.skip_base_sha[:7], head: $run.coverage.skip_head_sha[:7], reason: $c.reason,
           exception: ({"role": "a role in another account", "docker": "a Docker daemon"}[$c.gate] // "")})),
     (witnesses($cov)[]
-     | tx($key + "-by"; {attribute, example: (.example | nm(allowed)),
+     | tx($key + "-by"; {attribute: (.attribute | printed), example: (.example | nm(allowed)),
          address: (.address | nm(test("^[A-Za-z0-9_.-]{1,300}$"))), head: $run.coverage.skip_head_sha[:7]})) ];
 
 # The examples not planned, which both tiers count, and the covered sentence of a tier: $k is
@@ -1279,15 +1290,15 @@ def covered_sentence($k; $run; $cov): (not_planned($run) | length) as $n
   | ([$cov[] | covered_kind] | unique) as $kinds
   | tx($k + (if ($kinds | length) > 1 then "-mixed" else $kinds[0] end)
        + (if $n == 1 then "-one" else "-many" end); {count: $n, total: $run.examples.count,
-      where: (if ($e | length) == 1 and ($e[0] | allowed) then "in `\($e[0])`" else "in other examples" end)});
+      where: (if ($e | length) == 1 and ($e[0] | allowed) and ("`\($e[0])`" | leak_prone | not) then "in `\($e[0])`" else "in other examples" end)});
 
 def gap_lines($h; $run; $b; $p; $cov):
   # Several prose-truncated entries, one per cut item class, render one line; each still counts.
   [ ($h.could_not_run | pos(.kind == "prose-truncated")) as $first
     | $h.could_not_run | to_entries[] | select(.value.kind != "prose-truncated" or .key == $first) | .value
-    | tx(.kind; {path: ((.path // "") | repo_path($p)), count: (.count // 0)}) ]
+    | tx(.kind; {path: ((.path // "") | repo_path($p) | printed), count: (.count // 0)}) ]
   + [ $run.verify_gaps[:100][]
-      | tx("verification"; {dir, reason: (if .reason == "init failed" then "`init` failed" else .reason end)}) ]
+      | tx("verification"; {dir: (.dir | printed), reason: (if .reason == "init failed" then "`init` failed" else .reason end)}) ]
   + ($run.verify_gaps | length - 100 | if . > 0 then [tx("verification-more"; {count: .})] else [] end)
   + (if $run.coverage.inert and ($run | plan_not_run_gap) == 0 and any($run.coverage.unplanned[]; .reason != "no example directory") then [tx(if $run.coverage.by_triggers then "unplanned-triggers-inert" else "unplanned-inert" end)] else [] end)
   # Covered skips, information and no gap, take the place of the reason clauses.
@@ -1298,7 +1309,7 @@ def gap_lines($h; $run; $b; $p; $cov):
       | [ unplanned_reasons[] as $r | [$run.coverage.unplanned[] | select(.reason == $r)] as $all | select($all != [])
           | if $r == "no example directory" then (if $run.coverage.by_triggers then empty else tx("unplanned-no-examples") end)
             else ([tx(if ($all | length) == 1 then "unplanned-group-one" else "unplanned-group-many" end; {count: ($all | length), reason: $r})]
-                  + [$shown[] | select(.reason == $r) | tx("unplanned-name"; {dir})] | join("\n")) end ])
+                  + [$shown[] | select(.reason == $r) | tx("unplanned-name"; {dir: (.dir | printed)})] | join("\n")) end ])
      + ($run.coverage.unplanned | length - 100 | if . > 0 then [tx("unplanned-more"; {count: .})] else [] end) end)
   # Every selected example ran validate at the head and none passed: the trigger lines say so. A
   # verification gap other than a merge base re-run, or a version bump skip, means validate did not
@@ -1320,7 +1331,7 @@ def gap_lines($h; $run; $b; $p; $cov):
 
 # Names the pull request controls render allowlisted, sorted, at most
 # three and the count of the rest; a name outside the charset is withheld and still counts.
-def name_list: sort | (.[:3] | map(if allowed then "`\(.)`" else tx("name-withheld") end))
+def name_list: sort | (.[:3] | map(if allowed then "`\(.)`" | printed else tx("name-withheld") end))
   + (if length > 3 then [tx("evidence-more"; {count: (length - 3)})] else [] end) | join(", ");
 
 # The one evidence line under the rationale, when the behaviour step ran and a trigger or claim
@@ -1353,12 +1364,12 @@ def evidence_lines($b; $p):
   end;
 
 # The test pass's line under the evidence line, when it marked a trigger tested or refuted.
-def tests_lines($t; $b):
+def tests_lines($t; $b; $p):
   if $t == null or $b == null or $b.status != "ran" then [] else
     ($t.result | split(" ")) as [$word, $count]
     | ([$b.triggers[] | select(in_tested_dir($t) and .state == (if $word == "passed" then "tested" else "refuted" end))] | length) as $k
     | if $k == 0 or ($word | IN("passed", "failed") | not) then []
-      else [tx("tests-" + $word; {dir: ($t.dir | nm(allowed)), count: $count, changes: $k})] end end;
+      else [tx("tests-" + $word; {dir: ($t.dir | repo_path($p) | nm(allowed)), count: $count, changes: $k})] end end;
 
 # A merged or closed pull request has no mergeability: host.json says not-applicable, which is no
 # unknown. On an open pull request the word proves nothing, so it reads as unknown.
@@ -1768,7 +1779,7 @@ def render($in):
      + (if $quiet then action_line($c) else [] end)
      + [$why]
      + evidence_lines($b; $p)
-     + tests_lines($in.run.tests; $b)
+     + tests_lines($in.run.tests; $b; $p)
      # Rule 7 reached by covered skips alone has no optional item to list.
      + (if $v.rule == 8 or $quiet or (($cov != [] or $l.undemonstrated > 0 or $l.identical > 0 or $l.added > 0 or $l.nonhcl_cap) and $items == []) or ($l.example_floors > 0 and $items == []) or ($dids != [] and $items == []) then [] else ["### What to do\n\n" + todo_md($v.rule; $items; $h.state.state == "closed" and ($h.state.merged | not); $dc)] end)
      + (if $listed == [] then [] else ["### Findings\n\n" + ($listed | findings_md($v.rule; 10; $p))] end)
@@ -1791,10 +1802,10 @@ def render($in):
      + section("Resources added or removed"; [($b // {triggers: []}).triggers[] | select(added_ok) | tx("added-trigger"; trigger_at($p))]; "\n")
      # Identical plans are information too: one line per trigger, naming its examples.
      + section("Changes the examples plan the same"; [($b // {triggers: []}).triggers[] | select(same_ok)
-         | tx("identical-trigger"; trigger_at($p) + {examples: (.identical | map("`" + . + "`") | join(", "))})]; "\n")
+         | tx("identical-trigger"; trigger_at($p) + {examples: (.identical | map("`" + . + "`" | printed) | join(", "))})]; "\n")
      # A Terraform floor in an example is information too: one line per trigger, naming the example.
      + section("Terraform floors in examples"; [($b // {triggers: []}).triggers[] | select(example_floor_ok)
-         | tx("example-floor-trigger"; trigger_at($p) + {example: (.file | file_dir)})]; "\n")
+         | tx("example-floor-trigger"; trigger_at($p) + {example: (.file | file_dir | printed)})]; "\n")
      + section("Review depth"; depth_lines($in.run); "\n\n")
      + section("Profile"; profile_lines($in.run); "\n\n")
      + section("Earlier review"; earlier_lines($h; $e; $event; $p); "\n\n")
@@ -1812,6 +1823,6 @@ def render($in):
      fallback: $over, decided: (if $in.run | has("owner_decisions") then $dec | length else null end),
      body: $out.body, findings: $out.findings,
      parts: ([{src: "the assessment", text: $in.assessment}]
-             + [$in.findings[] | {src: "finding \(.id)", text: "\(.file) \(.summary) \(.suggested_fix)"}]
+             + [$in.findings[] | {src: "finding \(.id)", text: "\(.file | printed) \(.summary) \(.suggested_fix)"}]
              + [$dec[] | select(.choice != null) | {src: "the owner's decision on finding \(.id)", text: .choice}]
              + [{src: "the host records", text: $out.body}])};

@@ -1255,7 +1255,7 @@ ordinary_case "fix block: a newline in a summary renders unfolded" t_newline
 # The leak scan and the at-mention step reach the new section.
 t_leak_todo() {
   render "$(f structure.grouping MEDIUM a.tf 1 "S." "F." | list wt-leak)" "$(host wt-leak '.prefix = "x/home/y"')"
-  [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'leak scan: /home/ in the host records' &&
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF '/home/' "$O/comment.md" &&
   jq -e -n -L "$REF" --slurpfile f "$TMP/wt-leak.json" --slurpfile h "$TMP/host-wt-leak.json" --slurpfile r "$RUNF" \
     --argjson reg "$REGISTRY" '
     include "render-comment";
@@ -1583,6 +1583,52 @@ t_untested_prefix() {
   grep -qxF "$(untested '`modules/x/main.tf`')" "$O/comment.md"
 }
 ordinary_case "behaviour: a file no test is known to cover is named under the module root" t_untested_prefix
+# A name of the pull request that the leak scan would match is withheld, and the review is written.
+nht() { jq -nc --arg f "$1" '{id: "T-001", file: $f, line: 1, category: "non-hcl-dependency", state: "unverifiable"}'; }
+named_out() { # -> the render wrote a comment that withholds a name and holds no /tmp/
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF '/tmp/' "$O/comment.md"
+}
+t_name_gated() {
+  render "$NONE" "" "$(checks ng pass "$RUN1")" "$(brun ng "[$(nht scripts/tmp/package.py)]" '[]')"
+  named_out && grep -qxF "$(untested 'name withheld')" "$O/comment.md"
+}
+t_name_open() {
+  render "$NONE" "" "$(checks no pass)" "$(brun no "[$(nht scripts/tmp/package.py)]" '[]')"
+  named_out && grep -qF -- '- Behaviour change at name withheld (non-hcl-dependency)' "$O/comment.md"
+}
+t_name_finding() {
+  render "$(f structure.grouping LOW scripts/tmp/package.py 3 "S." "F." | list nf)"
+  named_out && grep -qF 'structure.grouping' "$O/comment.md"
+}
+t_name_link() { # a root directory tmp/: the link would hold /tmp/, the name alone does not
+  render "$NONE" "" "$(checks nl pass)" "$(brun nl "[$(nht tmp/x.py)]" '[]')" "" --links
+  [ "$ST" = 0 ] && grep -qF -- '- Behaviour change at `tmp/x.py:1` (non-hcl-dependency)' "$O/comment.md"
+}
+t_name_skipped() {
+  render "$NONE" "" "" "$(runf ns '.skipped_files = ["scripts/tmp/a.tf"]')"
+  named_out
+}
+t_name_gaps() {
+  render "$NONE" "" "" "$(runf ngp '.verify_gaps = [{dir: "a/tmp/b", reason: "init failed"}] | .coverage = {class: "partial", inert: false, unplanned: [{dir: "a/tmp/c", reason: "budget"}]}')"
+  named_out && grep -qF 'Verification of `name withheld`' "$O/comment.md" && grep -qxF '  - `name withheld`' "$O/comment.md"
+}
+t_name_host() { # a thread path and a job-less workflow
+  render "$NONE" "$(host nth '.unresolved_threads = [{path: "a/tmp/b.tf", line: 3}]')" \
+    "$(checks nwf unknown '.jobless = [{workflow: "ghp_x.yml", conclusion: "failure"}] | .check_runs = []')"
+  named_out && ! grep -qF 'ghp_x' "$O/comment.md" && grep -qF 'workflow name withheld ended' "$O/comment.md"
+}
+t_name_shape() { # keyJson.tf has the shape of a web token, which the scan reads after a plan pass
+  render "$(f structure.grouping LOW keyJson.tf 3 "S." "F." | list nsh)" "" "" "$(runf nsh '.plan_ran = true')"
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF 'keyJson' "$O/comment.md"
+}
+ordinary_case "names: a gated change the leak scan would match is withheld, and the review is written" t_name_gated
+ordinary_case "names: an open change the leak scan would match is withheld in section 5" t_name_open
+ordinary_case "names: a finding at a file the leak scan would match renders" t_name_finding
+ordinary_case "names: a link that alone would match leaves the plain name" t_name_link
+ordinary_case "names: a skipped file the leak scan would match is withheld" t_name_skipped
+ordinary_case "names: an unverified and an unplanned directory are withheld" t_name_gaps
+ordinary_case "names: a thread path and a workflow name are withheld" t_name_host
+ordinary_case "names: a file with the shape of a credential is withheld after a plan pass" t_name_shape
 # With no check run and no status on the head there is no test evidence: the trigger stays a gap.
 t_cinone() {
   render "$NONE" "" "$(checks cin pass)" "$(brun cin "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
@@ -1636,7 +1682,7 @@ trun() { # name, tests json -> run file with two Python triggers in functions/ a
 }
 t_tests_pass() {
   render "$NONE" "" "$(checks tp pass)" "$(trun pass '{dir: "functions", result: "passed 10"}')"
-  grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; changes outside Terraform in that directory: 2.' "$O/comment.md" \
+  grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; Python changes outside Terraform in that directory marked tested: 2.' "$O/comment.md" \
     && grep -qF 'other/x.py' "$O/comment.md" && grep -qxF "$(untested '`functions/app.py`, `functions/util.py`')" "$O/comment.md" && [ "$(rule)" = 4 ]
 }
 if ordinary_cases; then
@@ -1647,9 +1693,14 @@ fi
 t_tests_all() {
   render "$NONE" "" "$(checks ta pass)" "$(runf t-all '.behaviour = {status: "ran", reason: null, claims: [], capped: 0,
     triggers: ['"$(pyt T-001 app.py)"']} | .tests = {dir: ".", result: "passed 3"}')"
-  [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; changes outside Terraform in that directory: 1.' "$O/comment.md" && grep -qxF "$(untested '`app.py`')" "$O/comment.md"
+  [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; Python changes outside Terraform in that directory marked tested: 1.' "$O/comment.md" && grep -qxF "$(untested '`app.py`')" "$O/comment.md"
 }
 ordinary_case "tests: passed at the module root with no other gap is approve with nits, the cap of a change outside Terraform" t_tests_all
+t_tests_prefix() { # the unit test line names its directory as the line above names the files
+  render "$NONE" "$(host tpx '.prefix = "modules/x"')" "$(checks tpx pass)" "$(trun tpx '{dir: "functions", result: "passed 4"}')"
+  grep -qxF 'Unit tests of `modules/x/functions` in the isolated runner: passed 4; Python changes outside Terraform in that directory marked tested: 2.' "$O/comment.md"
+}
+ordinary_case "tests: the tested directory is repository-relative under a module root prefix" t_tests_prefix
 t_tests_fail() {
   render "$NONE" "" "$(checks tf pass)" "$(trun fail '{dir: "functions", result: "failed 2"}')"
   [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] \
@@ -1668,7 +1719,7 @@ ordinary_case "tests: an error result renders as no test pass at all" t_tests_er
 t_tests_ci() {
   render "$NONE" "" "$(checks tc pass "$RUN1")" "$(trun ci '{dir: "functions", result: "passed 4"}')"
   grep -qxF "$(untested '`functions/app.py`, `functions/util.py`, `other/x.py`')" "$O/comment.md" \
-    && grep -qF 'in that directory: 2.' "$O/comment.md"
+    && grep -qF 'in that directory marked tested: 2.' "$O/comment.md"
 }
 if ordinary_cases; then
   t_tests_ci; check "tests: beside a check run, the untested trigger is left to the Checks signal" $?
@@ -2590,9 +2641,9 @@ t_cov_names() {
 ordinary_case "covered: names outside the charset are withheld" t_cov_names
 t_cov_leak() {
   rc "$NONE" "$(R556K kleak "$VER"' | .coverage.covered_skips[0].witnesses[0].address = "module.ghp_abc.aws_db_instance.this"')" "$H556N"
-  [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'leak scan: ghp_ in the host records'
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF 'ghp_' "$O/comment.md"
 }
-ordinary_case "covered: the leak scan runs over the witness lines" t_cov_leak
+ordinary_case "covered: a witness address the leak scan would match is withheld" t_cov_leak
 
 # Rule 8 is out of reach while a covered skip exists: rule 7, COMMENT, never APPROVE.
 t_cov_rule8() {
@@ -4717,6 +4768,19 @@ mutate "the line only for a change the test pass cleared" 's/select\(ci_gated or
 mutate "the line only for a change the checks cleared" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(ci_gated) | .file/' t_tests_all
 mutate "a file named once per change" 's/\| \.file \| repo_path\(\$p\)\] \| unique/| .file | repo_path(\$p)]/' t_untested_names
 mutate "a file named without the module root" 's/\| \.file \| repo_path\(\$p\)\] \| unique/| .file] | unique/' t_untested_prefix
+mutate "the line for an open change" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(.category == "non-hcl-dependency") | .file/' t_cinone
+mutate "the line for a refuted change" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(.category == "non-hcl-dependency") | .file/' t_tests_fail
+mutate "the tested directory without the module root" 's/\$t\.dir \| repo_path\(\$p\) \| nm/\$t.dir | nm/' t_tests_prefix
+mutate "a location the leak scan would match printed" 's/if \$l \| leak_prone then \$s \| printed else \$l end;/\$l;/' t_name_open
+mutate "a link that matches keeping its link" 's/if \$l \| leak_prone then \$s \| printed else \$l end;/\$l;/' t_name_link
+mutate "a matching link withholding the name" 's/then \$s \| printed else \$l end;/then tx("name-withheld") else \$l end;/' t_name_link
+mutate "a finding file read by the scan as it is" 's/text: "\\\(\.file \| printed\) /text: "\\(.file) /' t_name_finding
+mutate "a listed name the leak scan would match printed" 's/def nm\(ok\): if ok then "`\\\(\.\)`" \| printed/def nm(ok): if ok then "`\\(.)`"/' t_name_skipped
+mutate "an evidence name the leak scan would match printed" 's/map\(if allowed then "`\\\(\.\)`" \| printed/map(if allowed then "`\\(.)`"/' t_name_gated
+mutate "a gap directory the leak scan would match printed" 's/\{dir: \(\.dir \| printed\), reason:/{dir, reason:/' t_name_gaps
+mutate "an unplanned directory the leak scan would match printed" 's/\{dir: \(\.dir \| printed\)\}\)/{dir})/' t_name_gaps
+mutate "a workflow name the leak scan would match printed" 's/else "`\\\(\.workflow\)`" \| printed end;/else "`\\(.workflow)`" end;/' t_name_host
+mutate "the credential shapes not read for names" 's/--argjson res "\$res" /--argjson res "[]" /' t_name_shape
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi

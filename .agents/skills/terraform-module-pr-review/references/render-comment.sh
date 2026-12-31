@@ -263,17 +263,19 @@ lits="$(jq -n --arg run "$RUN" --arg home "${HOME-}" --arg pwd "${PWD-}" --arg t
   + [ $ENV | to_entries[] | select((.key | test("TOKEN|KEY|SECRET|PASSWORD|PAT")) and (.value | length >= 12))
       | {name: "the value of \(.key)", v: .value} ]')" || die "the leak scan set cannot be built"
 
+# The credential shapes, when the plan pass ran.
+res="$(jq -c 'if .plan_ran then
+       [ "(AKIA|ASIA)[A-Z0-9]{16}", "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "-----BEGIN", "X-Amz-Signature",
+         "Authorization:" ] | map({name: ., v: .})
+     else [] end' "$run")" || die "the leak scan set cannot be built"
+
 RJ -n --slurpfile f "$findings" --slurpfile h "$host" --slurpfile r "$run" --rawfile a "$assessment" \
-  --argjson c "$cj" --argjson lits "$lits" --argjson std "$standard" --arg link_base "$link_base" --argjson reg "$registry" \
+  --argjson c "$cj" --argjson lits "$lits" --argjson res "$res" --argjson std "$standard" --arg link_base "$link_base" --argjson reg "$registry" \
   --arg confirmed "$confirmed" '
   include "render-comment";
   ($a | assessment_text) as $text
   | render({findings: $f[0], host: $h[0], checks: $c, run: $r[0], assessment: $text, standard: $std, registry: $reg,
             confirmed: (if $confirmed == "" then null else $confirmed end)}) as $o
-  | (if $r[0].plan_ran then
-       [ "(AKIA|ASIA)[A-Z0-9]{16}", "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "-----BEGIN", "X-Amz-Signature",
-         "Authorization:" ] | map({name: ., v: .})
-     else [] end) as $res
   | $o + {leak: leak_hit($o.parts; $lits; $res)}
   | .body |= wrap_mentions
   | .mention_left = (.body | bare_mention)
