@@ -650,9 +650,12 @@ cmd_prepare() {
       broot="$RUN/base"; bt=(--base "$RUN/base")
       [ "$new_module" = true ] || ! base_root_ok "$prefix" || bmod=(--base "$RUN/base${prefix:+/$prefix}")
     fi
+    # Both trees are the whole repository, checked out at the pinned head and merge base: only then
+    # can the engine say that no configuration loads an example (behaviour-pass.md, Example Floors).
+    local rroot=(); [ -n "$prefix" ] || [ "${#bmod[@]}" = 0 ] || rroot=(--repository-root)
     stats_for behaviour classify
     bash "$HERE/behaviour-pass.sh" classify --facts "$facts" --dir "$mroot" --diff "$RUN/host/files.json" \
-      --prefix "$prefix" ${bmod[@]+"${bmod[@]}"} ${sch[@]+"${sch[@]}"} ${SPASS[@]+"${SPASS[@]}"} \
+      --prefix "$prefix" ${bmod[@]+"${bmod[@]}"} ${rroot[@]+"${rroot[@]}"} ${sch[@]+"${sch[@]}"} ${SPASS[@]+"${SPASS[@]}"} \
       --out "$RUN/behaviour" > "$RUN/state/classify.out" 2>&1
     if [ -f "$RUN/behaviour/behaviour.json" ]; then behaviour=classified
     else behaviour="not-run: $(head -c 64 "$RUN/behaviour/status" 2> /dev/null | tr -cd 'a-z -')"; fi
@@ -1857,7 +1860,9 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
        elif \$ver != null then (\$ver | $GAPS_JQ)
        else [\$sel[0].dirs[] | {dir, reason: \"merge base not available\"}] end),
      coverage: (if \$cov == null then {class: \"complete\", inert: true, unplanned: []}
-       else {class: \$cov.class, inert: \$cov.inert, unplanned: \$cov.unplanned} end
+       # planned: the examples whose own plan succeeded, since class counts one that failed as at the base
+       else {class: \$cov.class, inert: \$cov.inert, unplanned: \$cov.unplanned,
+             planned: ([\$cov.examples[] | select(.head | IN(\"planned\", \"planned-no-changes\")) | .dir] | unique)} end
        + (if \$skip != null and (\$skip.covered | length) > 0
           then {covered_skips: \$skip.covered, skip_head_sha: \$skip.head_sha, skip_base_sha: \$skip.base_sha}
           else {} end)),
