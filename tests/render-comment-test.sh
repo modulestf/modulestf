@@ -4612,7 +4612,6 @@ t_od_fallback_two() { od_miss fb2 "$F2DIFF" "[$(dj scope.boundary main.tf "")]";
 ordinary_case "owner decisions: a decision with no block against two findings of its rule and file matches nothing" t_od_fallback_two
 t_od_fallback_twodec() { od_miss fb2d "$FB" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "" "second")]"; }
 ordinary_case "owner decisions: two decisions with no block for one rule and file match nothing" t_od_fallback_twodec
-# Two sides that name no block are no exact match: a second decision or finding of the rule and file leaves nothing matched.
 FNOADDR="$(df scope.boundary HIGH main.tf "" | list od-noaddr1)"
 t_od_empty_twodec() { od_miss e2d "$FNOADDR" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "$ADDR")]"; }
 ordinary_case "owner decisions: a finding with no block against a decision with none and one naming a block matches nothing" t_od_empty_twodec
@@ -4629,9 +4628,9 @@ t_od_matcher() {
       def row($n; $f; $d; $want): ([decided($f | fs; $d | ds)[] | .id] | sort) as $got
         | if $got == $want then empty else "\($n): got \($got), want \($want)" end;
     [ row("named, same block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
-      row("named finding, decision with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", ""]]; ["F-1"]),
-      row("finding with none, named decision"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A]]; ["F-1"]),
-      row("none on both sides"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("named finding, decision with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", ""]]; []),
+      row("finding with none, named decision"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A]]; []),
+      row("none on both sides"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""]]; []),
       row("two blocks that differ"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $B]]; []),
       row("finding with none, decisions none and named"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; []),
       row("finding with none, two named decisions"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; []),
@@ -4649,22 +4648,26 @@ t_od_matcher() {
       row("two findings of one block"; [[$r, "m.tf", $A], [$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; []),
       row("two blocks, decision with none"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", ""]]; []),
       row("one block in two files, one decided"; [[$r, "m.tf", $A], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
-      row("none in two files, one decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
-      row("none in two files, both decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; ["F-1", "F-2"]),
+      row("none in two files, one decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""]]; []),
+      row("none in two files, both decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; []),
       row("none, decision for another file"; [[$r, "m.tf", ""]]; [[$r, "o.tf", ""]]; []),
       row("named, decision for another file"; [[$r, "m.tf", $A]]; [[$r, "o.tf", $A]]; []),
-      row("none in one file, named in another, named decision for the first"; [[$r, "m.tf", ""], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
-      row("two rules in one file, one decided"; [[$r, "m.tf", ""], [$c, "m.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("none in one file, named in another, named decision for the first"; [[$r, "m.tf", ""], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; []),
+      row("two rules in one file, one decided"; [[$r, "m.tf", $A], [$c, "m.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
       row("two rules, one block, the other rule decided"; [[$r, "m.tf", $A]]; [[$c, "m.tf", $A]]; []),
       row("CRITICAL"; [[$r, "m.tf", $A, "CRITICAL"]]; [[$r, "m.tf", $A]]; []),
       row("a rule off the list"; [["scope.provider", "m.tf", $A]]; [["scope.provider", "m.tf", $A]]; []),
+      row("two locals blocks have one address"; [[$r, "m.tf", "locals"]]; [[$r, "m.tf", "locals"]]; []),
+      row("a terraform block"; [[$r, "m.tf", "terraform"]]; [[$r, "m.tf", "terraform"]]; []),
+      row("a variable"; [[$r, "m.tf", "variable \"v\""]]; [[$r, "m.tf", "variable \"v\""]]; ["F-1"]),
       row("no decision"; [[$r, "m.tf", $A]]; []; []) ]
     | if . == [] then true else (.[] | stderr | empty), false end' > /dev/null; }
-ordinary_case "owner decisions: the matcher, 31 rows over a block named or not on each side, several findings, several decisions and two files" t_od_matcher
-# The fallback: one finding and one decision of a rule and file, one of them naming no block.
-t_od_fallback() { render "$FB" "" "" "$(od fb "[$(dj scope.boundary main.tf "")]")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided || return 1
-  render "$(df scope.boundary HIGH main.tf "" | list od-noaddr)" "" "" "$(od fbr "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided; }
-ordinary_case "owner decisions: one finding and one decision of a rule and file match when either names no block" t_od_fallback
+ordinary_case "owner decisions: the matcher, 34 rows over a block named or not on each side, several findings, several decisions and two files" t_od_matcher
+# A finding or a decision with no block matches nothing, also as the only one of its rule and file.
+t_od_noblock() { od_miss nb1 "$FB" "[$(dj scope.boundary main.tf "")]" && od_miss nb2 "$FNOADDR" "$D1" && od_miss nb3 "$FNOADDR" "[$(dj scope.boundary main.tf "")]"; }
+ordinary_case "owner decisions: one finding and one decision of a rule and file match nothing when either or both name no block" t_od_noblock
+t_od_nameless() { od_miss nl1 "$(df scope.boundary HIGH main.tf locals | list od-nl1)" "[$(dj scope.boundary main.tf locals)]" && od_miss nl2 "$(df scope.boundary HIGH main.tf terraform | list od-nl2)" "[$(dj scope.boundary main.tf terraform)]"; }
+ordinary_case "owner decisions: a finding on a locals or terraform block, of which a file can hold two, still asks for the change" t_od_nameless
 t_od_exact_beside() { render "$F2DIFF" "" "" "$(od exb "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
   printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
   grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:30`.' "$O/comment.md" && ! grep -qF 'apply the Fix at `main.tf:12`' "$O/comment.md"; }
@@ -4814,17 +4817,18 @@ t_od_bad_shape() { od_refused empty '[]' && od_refused extra "[$(dj scope.bounda
 ordinary_case "owner decisions: an empty list, an unknown key, a climbing file, a rule outside the grammar or a backtick in the block is refused" t_od_bad_shape
 t_od_cap() { od_refused cap "$(jq -nc '[range(21) | {rule_id: "scope.boundary", file: "f\(.).tf", address: "", choice: null}]')"; }
 ordinary_case "owner decisions: more than 20 decisions are refused" t_od_cap
-mutate "a decision matched whatever its block" 's/\| \[\$d2\[\] \| select\(\.address == \$f\.addr\)\] as \$d3/| \$d2 as \$d3/' t_od_addr
-mutate "the fallback taken beside two blocks that differ" 's/ and \(\$d2\[0\]\.address == "" or \$f\.addr == ""\) then \$d2\[0\]/ then \$d2[0]/' t_od_addr
-mutate "two findings of one block both decided" 's/and \(\$d3 \| length\) == 1 and \(\$f3 \| length\) == 1 then/and (\$d3 | length) == 1 then/' t_od_twofindings
-mutate "the first of two decisions taken" 's/and \(\$d3 \| length\) == 1 and/and (\$d3 | length) >= 1 and/' t_od_twodecisions
-mutate "the fallback taken beside a second finding" 's/elif \(\$d2 \| length\) == 1 and \(\$f2 \| length\) == 1 and/elif (\$d2 | length) == 1 and/' t_od_fallback_two
-mutate "the fallback taking the first of two decisions" 's/elif \(\$d2 \| length\) == 1 and/elif (\$d2 | length) >= 1 and/' t_od_fallback_twodec
-mutate "a decision matched whatever its file" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.rule_id == \$f.rule_id)] as \$d2/' t_od_file
-mutate "a decision matched whatever its rule" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.file == \$f.file)] as \$d2/' t_od_rule
-mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(decidable | has(\$f.rule_id))/' t_od_critical
+mutate "a decision matched whatever its block" 's/ and \.address == \$f\.addr\)\] as \$d/)] as \$d/' t_od_addr
+mutate "a decision with no block matched" 's/ and \.address == \$f\.addr\)\] as \$d/ and (.address == \$f.addr or .address == ""))] as \$d/' t_od_noblock
+mutate "two findings of one block both decided" 's/ and \(\$same \| length\) == 1\)/)/' t_od_twofindings
+mutate "the first of two decisions taken" 's/select\(\(\$d \| length\) == 1 and/select((\$d | length) >= 1 and/' t_od_twodecisions
+mutate "a finding with no block matched to a decision with none" 's/ and \(\.addr \| names_block\) and \(decidable/ and (decidable/' t_od_noblock
+mutate "a finding with no block matched to a decision that names one" 's/ and \(\.addr \| names_block\) and \(decidable/ and (decidable/; s/ and \.address == \$f\.addr\)\] as \$d/ and (.address == \$f.addr or \$f.addr == ""))] as \$d/' t_od_matcher
+mutate "a decision matched whatever its file" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file and /[\$ds[] | select(.rule_id == \$f.rule_id and /' t_od_file
+mutate "a decision matched whatever its rule" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and /[\$ds[] | select(/' t_od_rule
+mutate "a block with no name of its own matched" 's/def names_block: contains\("\\""\);/def names_block: . != "";/' t_od_nameless
+mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \(\.addr/select((.addr/' t_od_critical
 # With a line for a rule off the list too, so the copy renders the rule as decided and does not stop on a missing string.
-mutate "any rule decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(.severity != "CRITICAL")/; s/tx\(decidable\[\$f\.rule_id\]; \{choice:/tx(decidable[\$f.rule_id] \/\/ "decided-record"; {choice:/' t_od_excluded_decided
+mutate "any rule decided" 's/ and \(decidable \| has\(\$f\.rule_id\)\)\)/)/; s/tx\(decidable\[\$f\.rule_id\]; \{choice:/tx(decidable[\$f.rule_id] \/\/ "decided-record"; {choice:/' t_od_excluded_decided
 mutate "a rule added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "scope.provider": "decided-record",/' t_od_excluded
 mutate "a rule that can be CRITICAL added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "structure.insecure-default": "decided-record",/' t_od_list
 mutate "a decided-only block proposing REQUEST_CHANGES" 's/\| \(if \$donly then "COMMENT" else \$proposed end\) as \$proposed/| \$proposed as \$proposed/' t_od_match
@@ -4840,9 +4844,6 @@ mutate "the no-change wording under a confirmed REQUEST_CHANGES" 's/\| \(\$donly
 mutate "the decided sentence of the rationale under a confirmed REQUEST_CHANGES" 's/\(if \(\$in \| decided_only\) and \$in\.event == "COMMENT" then/(if (\$in | decided_only) then/' t_od_confirmed
 mutate "an empty What to do section under a decided-only block" 's/ or \(\$dids != \[\] and \$items == \[\]\) then \[\] else/ then [] else/' t_od_match
 mutate "an empty What to do section beside a decided finding and an unknown" 's/ or \(\$dids != \[\] and \$items == \[\]\) then \[\] else/ or (\$dc and \$items == []) then [] else/' t_od_unknown
-mutate "two sides with no block taken as an exact match" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_matcher
-mutate "a finding with no block decided beside a second decision" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_empty_twodec
-mutate "a finding with no block decided beside a second finding" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_empty_twofind
 mutate "COMPACT over a decided finding" 's/ and \$l\.decided_ids == \[\]//' t_od_compact
 mutate "the wording outside a code span" 's/else "`" \+ \$d\.choice \+ "`" end\)/else \$d.choice end)/' t_od_words
 mutate "the wording not named by the leak scan" 's/\n             \+ \[\$dec\[\] \| select\(\.choice != null\) \| \{src: [^\n]*//' t_od_leak

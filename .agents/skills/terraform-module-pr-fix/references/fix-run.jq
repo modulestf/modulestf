@@ -126,6 +126,7 @@ def addr:
 def fp($prefix):
   [.rule_id, (if $prefix == "" then .file elif .file == "." then $prefix else $prefix + "/" + .file end), addr, .severity];
 def open_sev: IN("CRITICAL", "HIGH", "MEDIUM");
+def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity];
 def verdict: if length == 0 then "clean" elif all(.[]; .severity == "LOW") then "nits" else "open" end;
 def counts: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
 # The MEDIUM or higher tuples whose count at $now is above their count at $pin.
@@ -188,9 +189,10 @@ def span_kind: .rule_id as $r | late_rules[$r] // "whole";
 # of the findings whose evidence span is byte-identical at the pinned head. Output {attributable,
 # unattributed, late}, repository-relative; late are the attributable findings the pull request
 # already held. A5 comes first, so a malformed file never reaches A2.
-# refs the indexes of those whose file names a declaration the fix dropped or changed (A6).
+# refs the indexes of those whose file names a declaration the fix dropped or changed (A6). asked, by index, those the user is
+# asked about, each {untouched, why}, which the finding takes as may; the output has them in beside too, but one with stop.
 def attribution:
-  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.refs // []) as $rf |
+  .prefix as $x | .changed as $ch | (.same // []) as $sm | (.asked // {}) as $q | (.refs // []) as $rf |
   [.pinned[] | [.rule_id, .file, addr]] as $pk |
   [.findings | to_entries[] | .key as $i | .value | .file as $f | ([.rule_id, fp($x)[1], addr] | IN($pk[])) as $a3 |
     ( ($f != "." and ($f | path_grammar | not))
@@ -200,22 +202,44 @@ def attribution:
       or (.severity | IN("HIGH", "CRITICAL"))
       or ($i | IN($rf[])) ) as $a
     | ($a and ($i | IN($sm[]))) as $late
-    | {a: $a, late: $late, f: (.file = fp($x)[1])}]
-  | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f)};
+    | {a: $a, late: $late, beside: ($a and ($late | not) and $q[$i | tostring] != null and ($q[$i | tostring].stop | not)), f: ((.file = fp($x)[1]) + ($q[$i | tostring] | if . then {may: .} else {} end))}]
+  | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f), beside: map(select(.beside) | .f)};
 # The multiset union by maximum of lists of values: a tuple late in two rounds counts once.
 def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
   | [.[] as $k | ([$c[] | .[$k] // 0] | max) as $n | range($n) | $k | fromjson];
 # The introduced tuples of a round: the round's attributable tuples less its late ones, against the
 # pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
 def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
+# Whether a finding is known to be another one than the earlier ones of its tuple: asked about, or the fix's on evidence.
+def another: .may.prior == true or .may.stop == true;
+# Input: a round's review {attributable, late, beside}; $pin and $lb as above. The introduced tuples with the findings beside
+# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that. One known
+# to be another finding takes no place of the earlier ones.
+def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(another | not) | fp("")] as $bs
+  | [.attributable[] | select(another | not) | fp("")] as $now
+  | introduced_late($pin; $lb; $now; $late) as $all
+  | {introduced: (introduced_late($pin; $lb; $now; $late + $bs) + [.attributable[] | select(.may.stop and (.severity | open_sev)) | fp("")] | unique),
+     asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
+# Input: the findings of round 0 and each counted round's late ones, a list of lists. The earlier findings, each once: one a later
+# round repeated is no second one, nor is one that an earlier finding stood for.
+def earlier: reduce (.[] | .[] | select(.may.said | not)) as $f ({k: {}, l: []}; ($f | [fp(""), .summary, .suggested_fix] | tojson) as $k
+  | if .k[$k] then . else .k[$k] = true | .l += [$f] end) | .l;
+# Input: the round's findings, $e the earlier ones, repository-relative, $i the index of a finding with no line, $x the prefix.
+# Whether an earlier finding of its rule and file, rated as high or higher, stands for it: one for one, the highest first.
+def said_before($e; $i; $x): . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
+  | [$e[] | select(fp("")[0:2] == $k)] as $old | [$f | to_entries[] | select(.value | fp($x)[0:2] == $k)] as $now
+  | ([$now[].value.summary] | unique) as $said | ([$old[].summary] | unique) as $told
+  | [$old[] | select((.summary | IN($said[]) | not) and rank >= ($m | rank))] as $left | [$now[] | select(.value.summary | IN($told[]) | not)] | sort_by(-(.value | rank), .key) | map(.key) | . as $new
+  | ($new | index($i)) as $at | $at != null and $at < ($left | length);
 
-# Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
-# in the pull request while its tuple occurs no more often than among the $proven ones, else unproven.
-# $more is what stands under each line.
-def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(fp("")) | counts) as $n |
+# Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already in the pull
+# request while its tuple occurs no more often than among the $proven ones, or when an earlier one stands for it, else unproven,
+# with what ties it to the fix when that is known. $more is what stands under each line.
+def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(select(another | not) | fp("")) | counts) as $n |
   .[] | (fp("") | tojson) as $k
-  | (if $n[$k] <= ($c[$k] // 0) then "already in the pull request" else "on code the fix did not change; the cause may be the fix" end)
-    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", more;
+  | (.may.said == true or ((another | not) and $n[$k] <= ($c[$k] // 0))) as $was
+  | (if $was then "already in the pull request" elif .may.untouched == false then "the fix may be the cause" else "on code the fix did not change; the cause may be the fix" end)
+    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", (select($was | not) | .may.why | strings | "  may be the fix\u0027s: \(shown)"), more;
 def held_lines($proven; $all): held_lines($proven; $all; empty);
 # A finding's own words under its line.
 def finding_text: "  | " + (.summary, "Fix: " + .suggested_fix | split("\n") | join(" ") | shown);
@@ -233,6 +257,8 @@ def finding: {id, file, line, text: (.summary + "\nFix: " + .suggested_fix), fin
 # Of a fingerprint: the rule and the file, and the same with the block it names, or null for a comment or for no block.
 def rule_of: if . == null then null else fromjson | .[0:2] end;
 def block_of: if . == null then null else fromjson | .[0:3] | if .[2] == "" then null else tojson end end;
+# The block an answer may go on by to a later finding: one with a name of its own. A file can hold two locals blocks.
+def named_block: if . == null or (fromjson | .[2] | contains("\"") | not) then null else block_of end;
 
 # The one reading of the log. in_force's output is all that decide, the round's items and task, the gate, compare and the
 # drafts know of the user's answers. Input {records, reviewed, said, refused, gone}: records the log; reviewed the rounds
@@ -281,6 +307,8 @@ def current($f; $id): ($id | root($f.links)) as $g | [.[] | select((.id | root($
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
+# Input: the findings of each review. Each value of g that one review has more than once.
+def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
 # Input: a review's findings to edit for, as finding gives them; $f the output of in_force, $reviews every finding of every
 # review up to this one, itself included, those that are not to edit for among them, $round its round. The carry records to
 # add: a finding is an answered one come again with the same rule, file and named block, whatever its words and severity;
@@ -288,13 +316,12 @@ def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) "
 # when a review holds those words there twice. One answer for one finding: when two of the whole review could take it, none
 # does, also when a round may edit for one of them alone. Which ones are to edit for is asked last, of the records to write.
 def carries($f; $reviews; $round):
-  def twice(g): [$reviews[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
-  def worded: . as $i | .fingerprint | block_of // empty | [., $i.text];
-  twice(.fingerprint | block_of // empty) as $two | twice(worded) as $same
+  def worded: . as $i | .fingerprint | named_block // empty | [., $i.text];
+  ($reviews | twice(.fingerprint | named_block // empty)) as $two | ($reviews | twice(worded)) as $same
   | [.[].id] as $edit
-  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
+  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | named_block) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
      # Other words go on by the first half of this "or" alone; the second half is the same words.
-     | [$f.decisions[] | select((.replaced | not) and (.fingerprint | block_of) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
+     | [$f.decisions[] | select((.replaced | not) and (.fingerprint | named_block) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
      | select(length == 1) | {$x, d: .[0]}] as $m
   | [$m[] | .d as $d | select([$m[] | select(.d.finding == $d.finding)] | length == 1) | .x | select(.id | IN($edit[]))
      | {kind: "carry", $round, item: .id, from: $d.last.id, file, line, text, fingerprint}];
@@ -353,6 +380,40 @@ def take($f; $id; $addresses; $gone; $also): . as $now | (current($f; $id) | fir
       others: [$near[] | select(.finding | IN($a[]) | not) | . as $o | {item, choice: words, settled: ($now | settled($f; $o))}]} + (if $i.id == $id then {} else {was: $id} end) end;
 # Input: {basis, rounds, choice, remove, keep, keep_inputs}, the user's answer; $t what take gave. The records, one for each finding.
 def decision($t): . as $c | [$t.entries[] | {kind: "decision"} + . + $c];
+# Input: the output of in_force. Every answer of the user, for owner-decisions.json (write-path.md, Owner Decisions File):
+# each under its finding's own rule, file and block, ids every id the finding had, round the counted round that acted on
+# it, and acted why its state keeps it out of the file, or null: a round left the pull request as it is on that answer.
+def owner_candidates: .links as $k | . as $f
+  | [.decisions[] | select(.replaced | not) | ((.last.fingerprint // "[\"\",\"\",\"\",\"\"]") | fromjson) as $p | .finding as $g
+     | {item: .last.id, ids: ([.finding] + [$k | keys[] | select(root($k) == $g)] | unique), rule_id: $p[0], file: $p[1], address: $p[2], severity: $p[3], choice, keep, remove,
+        round: (if .state == "done" then .row.round else null end),
+        acted: (if .fingerprint == null then "an answer on a comment, and the review reads findings"
+          elif .lost != [] then "a later answer took part of it back"
+          elif .state == "open" then "no round carried the answer out" elif .remove != [] then "the answer lets an address go"
+          elif .row.decision == "apply" and .state == "done" and .keep != [] then null
+          elif .state == "held" or .row.decision == "apply" then "a round edited the code on this answer"
+          elif .row.decision | IN("reject", "out-of-scope") then null
+          else "the round closed the finding as \(.row.decision), not on this answer" end)}];
+# Input {rules, answers}: the rules the review may match, and owner_candidates, each with named, whether the review matches its
+# address, and fits, whether the review's own
+# checks take it. Output {take, left}: the answers for the file, within its caps of 20 and of 65536 bytes, of which the pin
+# and the keys take a part, still to be held to the review's match; and the others, each with why the review cannot take it.
+def owner_split: .rules as $rules
+  | reduce (.answers[] | . as $d | .why = (
+      if .acted then .acted
+      elif .rule_id | IN($rules[]) | not then "the review takes no decision on this rule"
+      elif .severity == "CRITICAL" then "a CRITICAL finding is always asked again"
+      elif .address == "" then "the finding names no block"
+      elif .named | not then "its block has no name of its own, and a file can hold two of them"
+      elif .fits | not then "it does not fit the file's form"
+      else null end)) as $d ({take: [], left: [], n: 0};
+      ($d | tojson | utf8bytelength) as $b
+      | if $d.why then .left += [$d]
+        elif (.take | length) >= 20 or .n + $b > 60000 then .left += [$d | .why = "the file is full"]
+        else .take += [$d] | .n += $b end)
+  | {take, left};
+# Input: the answers the review's match agreed with; $pin the pin of the pushed head, $user the token user's id. The stage file.
+def owner_file($pin; $user): {kind: "owner-decisions", schema: 1, pin: $pin, user_id: $user, decisions: [.take[] | del(.item, .ids, .acted, .named, .fits, .why)]};
 # An item in one line, its text whole.
 def place: "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end);
 def at: "\(place): \(.text | split("\n") | join(" ") | shown)";
@@ -417,11 +478,22 @@ def behaviour_ok: type == "object" and .schema_version == 1 and (.capped | type 
     and (.change_kind | type == "string") and (.address == null or (.address | type == "string"))));
 # An address in the form it is shown, taken and compared in: "[<directory>:]<address>", one line of plain characters.
 def address_ok: test("\\A([A-Za-z0-9_][A-Za-z0-9._/-]*:)?[A-Za-z][A-Za-z0-9_.-]*\\z");
+# Input: NUL-separated paths, or the records of git diff-tree --raw -z. The .tf files of them, those Terraform ignores
+# aside; of the records only the files whose content differs.
+def tf_paths: [split("\u0000")[] | select(endswith(".tf") and (split("/")[-1] | startswith(".") | not))];
+def tf_changed: split("\u0000") as $r | [range(0; ($r | length) - 1; 2) | select($r[.] | split(" ") | .[2] != .[3]) | $r[. + 1]] | join("\u0000") | tf_paths;
+def holds($paths): $paths - [.files[].path] == [];
+# Input: a changes report of two trees, $paths the .tf files whose content differs, $a and $b the reports that list every block
+# of the two. Whether it is of exactly these trees and holds each file, with a changed block or a change outside them.
+# Not held against the behaviour report: the address of its trigger can be another than the block's, as for a moved block.
+def whole($paths; $a; $b): def sum: type == "string" and test("\\A[0-9a-f]{64}\\z");
+  holds($paths) and (.base.tree_sha256 | sum) and (.head_tree_sha256 | sum) and .base.tree_sha256 == $a.head_tree_sha256 and .head_tree_sha256 == $b.head_tree_sha256
+  and all(.files[] | select(.path | IN($paths[])); .outside == true or .blocks != []);
 # The addresses a changes report adds and removes, per directory. A block that moves to another file of its
 # directory is neither. moved, import, removed and provider blocks share an address, so they are counted.
 def net:
   [.files[] | (.path | dir_of | in_dir) as $d | .blocks[]
-   | select(.kind | IN("resource", "data", "ephemeral", "action", "variable", "output", "module", "moved", "import", "removed", "check", "provider"))
+   | select(.kind | IN("locals", "terraform") | not)
    | {a: ($d + .address), n: (if .status == "added" then 1 elif .status == "removed" then -1 else 0 end)}]
   | group_by(.a) | map({a: .[0].a, n: (map(.n) | add)})
   | {added: map(select(.n > 0) | .a), removed: map(select(.n < 0) | .a)};
@@ -434,7 +506,10 @@ def inputs($b):
   [(net | (.added + .removed)[] | capture("^(?:(?<d>[^:]*):)?var\\.(?<n>[^.]+)$") | [.d // "", .n]),
    ($b.triggers[] | select(((.address // "") | startswith("var.")) and ([.category, .also_categories[]?] | index("default-change")))
      | [(.file | dir_of), .address[4:]])] | unique;
-# The names the fix gives a reason to look at, as {re, dir, scope}: a pattern, the directory of the declaration, and
+# Input: a behaviour trigger. Whether it is a validation a variable gained and nothing else: it can break a caller, never the
+# module's own code.
+def validation: .category == "type-validation-change" and .attribute == "validation" and .change_kind == "added" and ((.also_categories // []) | length) == 0;
+# The names the fix gives a reason to look at, as {a, re, dir, scope}: the address, a pattern, the directory of the declaration, and
 # the files it counts in. "any": the declaration was dropped or changed. "callers": it only gained a validation,
 # which can break a file of another directory and none of its own. "docs": only its description or a comment
 # changed, which can make a file other than .tf wrong. A new declaration gives none; what cannot be named is in every file.
@@ -442,16 +517,56 @@ def changed_names($b):
   net as $n | . as $c
   | def pat: if test("\\A[A-Za-z0-9_.-]+\\z") | not then "" elif test("^(var|output)\\.") then "(?<![A-Za-z0-9_-])" + (sub("^[a-z]+\\."; "") | gsub("\\."; "\\.")) + "(?![A-Za-z0-9_-])"
       elif test("\\.") then "(?<![A-Za-z0-9_-])" + gsub("\\."; "\\.") + "(?![A-Za-z0-9_-])" else empty end;
-  def validation: .category == "type-validation-change" and .attribute == "validation" and .change_kind == "added" and ((.also_categories // []) | length) == 0;
-  [ (if $b.capped > 0 or any($c.files[]; .parsed | not) then {re: "", dir: null, scope: "any"} else empty end),
-    ($n.removed[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>[\\s\\S]*)\\z") | {re: (.a | pat), dir: (.d // ""), scope: "any"}),
-    ($c.files[] | (.path | dir_of) as $d | .blocks[] | select((.kind | IN("variable", "output")) and .status == "edited") | {re: (.address | pat), dir: $d, scope: "docs"}),
+  [ (if $b.capped > 0 or any($c.files[]; .parsed | not) then {a: null, re: "", dir: null, scope: "any"} else empty end),
+    ($n.removed[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>[\\s\\S]*)\\z") | {a, re: (.a | pat), dir: (.d // ""), scope: "any"}),
+    ($c.files[] | (.path | dir_of) as $d | .blocks[] | select((.kind | IN("variable", "output")) and .status == "edited") | {a: .address, re: (.address | pat), dir: $d, scope: "docs"}),
     ($b.triggers[] | select(.file | test("\\.tf\\z")) | (.file | dir_of) as $d
      | select(.address == null or ((($d | in_dir) + .address) | IN($n.added[]) | not))
-     | {re: (if .address == null then "" else .address | pat end), dir: $d, scope: (if validation then "callers" else "any" end)}) ] | unique;
-# Whether the text $t of the file $path names one of them.
+     | {a: .address, re: (if .address == null then "" else .address | pat end), dir: $d, scope: (if validation then "callers" else "any" end)}) ] | unique;
+# Those the text $t of the file $path names.
 def names_in($path; $t): ($path | dir_of) as $d
-  | any(.[]; (.scope == "any" or (.scope == "callers" and .dir != $d) or (.scope == "docs" and ($path | endswith(".tf") | not))) and (.re as $re | $t | test($re)));
+  | map(select((.scope == "any" or (.scope == "callers" and .dir != $d) or (.scope == "docs" and ($path | endswith(".tf") | not))) and (.re as $re | $t | test($re))));
+# Input: a changes report of one file against itself with a comment line put in. The address of the one edited block, or "".
+def one_edited: if (.files | length) == 1 and .files[0].parsed and (.files[0].blocks | length) == 1 and .files[0].blocks[0].status == "edited" then .files[0].blocks[0].address else "" end;
+# Input: the changes report from the pinned head to the judged tree; $new and $pin the reports that list every block of the two
+# trees. What became of the block $a of the file $p: "same", when its directory was read whole and no block of that address
+# changed; "changed", when one did and it is the only one; else "unclear", as for two locals blocks of which one changed.
+def block_state($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
+  def n: [here | .blocks[] | select(.address == $a)] | length;
+  if n > 0 then (if ($new | n) == 1 then "changed" else "unclear" end)
+  elif all((., $new, $pin) | here; .parsed) and ($new | n) > 0 and ($new | n) == ($pin | n) then "same" else "unclear" end;
+# Input: that report; $b the behaviour report of the same trees. Each address the fix changed, added or dropped, as {d, a, sure}
+# with its directory; not sure is one of which only a comment or a description differs, or that gained a validation.
+def touched($b): (net | .added + .removed) as $n
+  | [(.files[] | (.path | dir_of) as $d | .blocks[] | {$d, a: .address, sure: (($d | in_dir) + .address | IN($n[]))}),
+     ($b.triggers[] | select(.address != null and (.file | endswith(".tf"))) | (.file | dir_of) as $d | (validation | not) as $sure | .address
+       | (., (select(startswith("local.")) | "locals")) | {$d, a: ., $sure})]
+  | group_by([.d, .a]) | map(.[0] + {sure: any(.[]; .sure)});
+# Input: an address with a name. The header of its block, as a finding writes it.
+def header: split(".") as $p | if $p[0] == "var" then "variable \"\($p[1])\"" elif ($p | length) > 2 then "\($p[0]) \"\($p[1])\" \"\($p[2])\""
+  elif $p[0] | IN("output", "module", "provider", "check") then "\($p[0]) \"\($p[1])\"" else "resource \"\($p[0])\" \"\($p[1])\"" end;
+# Input: that report; $b as above. The variables and outputs by which the fix can break a caller, one for each directory: {d, what},
+# the declaration by its header. Those are the ones it dropped or changed, a description alone aside, and a variable it added
+# with no default. Any other added variable breaks nobody unless it holds a validation, and an added output unless it is
+# sensitive or ephemeral: $strict lists the files that may hold such a one, as "<kind> <path>".
+def faces($b; $strict): net as $n
+  | [.files[] | .path as $p | .blocks[] | select(.status == "added" and (.kind + " " + $p | IN($strict[]))) | ($p | dir_of | in_dir) + .address] as $hold
+  | ([($n.added[] | select(test("(\\A|:)output\\."))),
+    ($b.triggers[] | select(.declaration.added == true and (.declaration.default | IN("null", "literal", "other"))) | (.file | dir_of | in_dir) + .address)] - $hold) as $free
+  | [(($n.added + $n.removed)[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>(?:var|output)\\.[^.]+)\\z") | {d: (.d // ""), a}),
+    ($b.triggers[] | select((.address // "" | test("\\A(var|output)\\.[^.]+\\z")) and (.file | endswith(".tf"))) | {d: (.file | dir_of), a: .address})]
+  | map(select(((.d | in_dir) + .a | IN($free[])) | not)) | group_by(.d) | map({d: .[0].d, what: (map(.a) | max | header)});
+# Input: that list. Evidence that a finding in the directory $d is the fix's: its text $t holds the whole address of something
+# the fix surely changed there, dotted or as a header, or its own block address $own is a block with no name that it changed and
+# that is the only one of $all, the report that lists every block of the judged tree.
+def evidence($t; $own; $d; $all): any(.[] | select(.sure and .d == $d) | .a; . as $a | if contains(".") | not
+  then $own == $a and ([$all.files[] | select((.path | dir_of) == $d) | .blocks[] | select(.address == $a)] | length) == 1
+  else ($t | contains($a | header)) or ($t | test("(?<![A-Za-z0-9_.-])" + ($a | gsub("(?<c>[^A-Za-z0-9_])"; "\\" + .c)) + "(?![A-Za-z0-9_-])")) end);
+# Input: that list. What only may tie the text $t to the fix, for the user to judge: the name of something it changed, with the
+# other words of its address the text holds; or null. A word of one letter alone is no name, and neither is "this".
+def hint($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
+  | [.[] | . + {said: [.a | ascii_downcase | split(".") | select(.[-1] | IN($w[])) | reverse[] | select(IN($w[]))]} | select((.said | length) > 1 or ((.said[0] | length) > 1 and .said != ["this"]))] | sort_by([-(.said | length), .d, .a]) | first
+  | if . == null then null else "its text says " + (.said | map("\"\(.)\"") | join(" and ")) + ", and the fix changed " + (if .a | contains(".") then (.d | in_dir) + .a else "a \(.a) block" end) end;
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
 # Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.

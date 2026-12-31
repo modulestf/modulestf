@@ -451,6 +451,9 @@ def block_addr:
   [(.summary // ""), (.suggested_fix // "") | [scan("`([^`]+)`")[0]] | .[]
    | select(test("^(resource|data) \"[^\"]+\" \"[^\"]+\"$|^(variable|output|module) \"[^\"]+\"$|^(locals|terraform)$"))]
   | .[0] // "";
+# Whether an address names one block of a file: only one with a name of its own does. A file can hold two locals or terraform
+# blocks, and one address for both. The pull request fix asks this function too before it writes a decision.
+def names_block: contains("\"");
 # choice is the owner's own wording, null unless the run opted in to showing it.
 def valid_owner_decisions:
   type == "array" and length > 0 and length <= 20 and all(.[]; type == "object"
@@ -460,24 +463,16 @@ def valid_owner_decisions:
     and (.address | type == "string" and length <= 300 and (test("[\\x00-\\x1f\\x7f`]") | not))
     and (.choice == null or (.choice | type == "string" and length <= 200 and test("^[\\x20-\\x7e]+$") and (test("`") | not))));
 # The findings a decision matches, [{id, choice}]. A finding that names a block matches the one
-# decision of its rule, file and block address when no other finding shares the three. Else, when
-# the finding or the decision names no block, it matches only as the one finding of its rule and
-# file against the one decision of that rule and file: two empty addresses are no exact match, so a
-# second decision or a second finding of the rule and file leaves nothing matched. Two addresses
-# that differ, two candidates on either side, a rule outside the list or a CRITICAL finding: no
-# match, and the finding renders as without the file.
+# decision of its rule, file and block address when no other finding shares the three. A finding or
+# a decision that names no block, or one with no name of its own, such as locals, two addresses that differ, two candidates on either side, a rule
+# outside the list or a CRITICAL finding: no match, and the finding renders as without the file.
 def decided($findings; $ds):
   ($findings | map(. + {addr: block_addr})) as $all
   | [ $all[] | . as $f
-      | select(.severity != "CRITICAL" and (decidable | has($f.rule_id)))
-      | [$ds[] | select(.rule_id == $f.rule_id and .file == $f.file)] as $d2
-      | [$all[] | select(.rule_id == $f.rule_id and .file == $f.file)] as $f2
-      | [$d2[] | select(.address == $f.addr)] as $d3
-      | [$f2[] | select(.addr == $f.addr)] as $f3
-      | (if $f.addr != "" and ($d3 | length) == 1 and ($f3 | length) == 1 then $d3[0]
-         elif ($d2 | length) == 1 and ($f2 | length) == 1 and ($d2[0].address == "" or $f.addr == "") then $d2[0]
-         else null end) as $d
-      | select($d != null) | {id: $f.id, choice: $d.choice} ];
+      | select(.severity != "CRITICAL" and (.addr | names_block) and (decidable | has($f.rule_id)))
+      | [$ds[] | select(.rule_id == $f.rule_id and .file == $f.file and .address == $f.addr)] as $d
+      | [$all[] | select(.rule_id == $f.rule_id and .file == $f.file and .addr == $f.addr)] as $same
+      | select(($d | length) == 1 and ($same | length) == 1) | {id: $f.id, choice: $d[0].choice} ];
 
 def valid_run:
   type == "object"
