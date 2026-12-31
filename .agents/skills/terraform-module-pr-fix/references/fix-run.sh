@@ -1322,9 +1322,10 @@ docs_body() { # results file [, reason]: the docs pass on the selection; with a 
 # What the text of a run must not say outside it: the ids and rule names of its items and findings, and the user's answers; own is
 # the text of the change itself, its findings, its diff and the pull request's own words, which anybody may use.
 run_words() {
-  local k fs=("$RUN/items.json" "$RUN/round0-findings.json")
+  local k t fs=("$RUN/items.json" "$RUN/round0-findings.json")
   for k in $ROUNDS; do [ ! -f "$RUN/rounds/$k/findings-id.json" ] || fs+=("$RUN/rounds/$k/findings-id.json"); done
-  G add -A > /dev/null 2>&1; { cat "$RUN/prose.txt" 2> /dev/null; G diff --cached --no-ext-diff --no-textconv "$PINNED"; } | LC_ALL=C tr -c '[:print:]\n\t' '?' > "$RUN/own.tmp"
+  t="$(wt_tree)" && G diff --no-ext-diff --no-textconv "$PINNED" "$t" > "$RUN/own.diff" || return 1
+  { cat "$RUN/prose.txt" 2> /dev/null; cat "$RUN/own.diff"; } | LC_ALL=C tr -c '[:print:]\n\t' '?' > "$RUN/own.tmp"
   jq -s --slurpfile d <(decisions) --rawfile own "$RUN/own.tmp" 'add | {ids: (map(.id) | unique), rules: (map(.rule_id | strings) | unique), choices: [$d[0][] | .choice | strings],
     own: ([$own, (.[] | .text, .summary, .suggested_fix | strings)] | join("\n"))}' "${fs[@]}"
 }
