@@ -238,8 +238,9 @@ def finding_text: "  | " + (.summary, "Fix: " + .suggested_fix | split("\n") | j
 def finding: {id, file, line, text: (.summary + "\nFix: " + .suggested_fix), fingerprint: (fp("") | tojson)};
 # Of a fingerprint: the rule and the file, and the same with the block it names, or null for a comment or for no block.
 def rule_of: if . == null then null else fromjson | .[0:2] end;
-# A block with no name of its own, such as locals, is none here: a file can hold two of them.
-def block_of: if . == null then null else fromjson | .[0:3] | if .[2] | contains("\"") then tojson else null end end;
+def block_of: if . == null then null else fromjson | .[0:3] | if .[2] == "" then null else tojson end end;
+# The block an answer may go on by to a later finding: one with a name of its own. A file can hold two locals blocks.
+def named_block: if . == null or (fromjson | .[2] | contains("\"") | not) then null else block_of end;
 
 # The one reading of the log. in_force's output is all that decide, the round's items and task, the gate, compare and the
 # drafts know of the user's answers. Input {records, reviewed, said, refused, gone}: records the log; reviewed the rounds
@@ -297,12 +298,12 @@ def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key 
 # when a review holds those words there twice. One answer for one finding: when two of the whole review could take it, none
 # does, also when a round may edit for one of them alone. Which ones are to edit for is asked last, of the records to write.
 def carries($f; $reviews; $round):
-  def worded: . as $i | .fingerprint | block_of // empty | [., $i.text];
-  ($reviews | twice(.fingerprint | block_of // empty)) as $two | ($reviews | twice(worded)) as $same
+  def worded: . as $i | .fingerprint | named_block // empty | [., $i.text];
+  ($reviews | twice(.fingerprint | named_block // empty)) as $two | ($reviews | twice(worded)) as $same
   | [.[].id] as $edit
-  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | block_of) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
+  | [$reviews[-1][] | . as $x | .text as $t | (.fingerprint | named_block) as $b | select($b != null and ([$b, $t] | IN($same[]) | not))
      # Other words go on by the first half of this "or" alone; the second half is the same words.
-     | [$f.decisions[] | select((.replaced | not) and (.fingerprint | block_of) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
+     | [$f.decisions[] | select((.replaced | not) and (.fingerprint | named_block) == $b and (($b | IN($two[]) | not) or any(.text, .takes[].text; . == $t)))]
      | select(length == 1) | {$x, d: .[0]}] as $m
   | [$m[] | .d as $d | select([$m[] | select(.d.finding == $d.finding)] | length == 1) | .x | select(.id | IN($edit[]))
      | {kind: "carry", $round, item: .id, from: $d.last.id, file, line, text, fingerprint}];

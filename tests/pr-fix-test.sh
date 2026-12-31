@@ -2994,13 +2994,18 @@ t_named() { # an answer goes from one finding to another, and to the review, onl
       {id: "F-1", rule_id: "scope.boundary", severity: "HIGH", file: "main.tf", line: 1, summary: "The change adds `\($x)`.", suggested_fix: "Remove it."} as $f | ($f | block_addr) as $a
       | {rule_id: "scope.boundary", file: "main.tf", address: $a, choice: null} as $d
       | ({rules: ["scope.boundary"], answers: [$d + {item: "F-1", severity: "HIGH", choice: "c", keep: [], remove: [], round: 1, acted: null, named: ($a | names_block), fits: true}]} | owner_split.take | length) as $e
-      | [([decided([$f]; [$d])[]] | length), $e, (if ($f | fp("") | tojson | block_of) == null then 0 else 1 end)] | map(tostring) | join("")')
+      | [([decided([$f]; [$d])[]] | length), $e, (if ($f | fp("") | tojson | named_block) == null then 0 else 1 end)] | map(tostring) | join("")')
 "
   done
   [ "$got" = "$(printf '%s\n' 'action two 000' 'check two 000' 'data one 111' 'ephemeral two 000' 'import two 000' 'list two 000' 'locals two 000' 'module one 111' 'moved two 000' 'output one 111' 'provider two 000' 'removed two 000' 'resource one 111' 'terraform two 000' 'variable one 111')
 " ] || { printf '%s' "$got"; return 1; }
+  # A question on a locals block holds the finding on that block, and no other one of its rule in the file while the review has it.
+  got="$(JL -n -r 'include "fix-run"; def f($i; $a): {id: $i, rule_id: "scope.boundary", severity: "LOW", file: "main.tf", line: 1, summary: "It adds `\($a)`.", suggested_fix: "Fix."} | finding + {source: "finding", origin: "x", apply: true};
+    {records: [], reviewed: [0, 1], refused: [], gone: [], said: [{round: 1, done: true, counted: true, id: "F-1", fingerprint: f("F-1"; "locals").fingerprint, decision: "needs-decision", reason: null, question: "Which name?"}]} | in_force as $f
+    | [f("R1-F-1"; "locals"), f("R1-F-2"; "variable \"x\"")] | with_removes([]; $f) | with_decisions($f) | with_state | map("\(.id) \(.open != null)") | join(" ")')"
+  [ "$got" = 'R1-F-1 true R1-F-2 false' ] || { echo "$got"; return 1; }
 }
-run t_named "an answer and its block: over every kind of the table the reader matches, the export writes and a later finding takes over only a block of which the engine lets a file hold one, never locals or terraform"
+run t_named "an answer and its block: over every kind of the table the reader matches, the export writes and a later finding takes over only a block of which the engine lets a file hold one, never locals or terraform, and a question on a locals block holds no finding on another block"
 t_whole_() { # a changes report that is partial or of other trees: compare, the gate and the push refuse
   local e g N='declarations unreadable: the mtf-facts changes report is not of the whole change' Z='("0" * 64)' ref
   sq_run "$SR" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
@@ -4002,7 +4007,8 @@ mutate "a file Terraform ignores asked for" 's/ and \(split\("\/"\)\[-1\] \| sta
 mutate "the prefix of an address taken for its type" 's/then select\(\.\[0\] == "var"\) \| \.\[1:\] else \.\[1:\] end\) \/\/ null/then select(.[0] == "var") | .[1:] elif \$k != "data" then . else .[1:] end) \/\/ null/' t_block_kinds
 mutate "a resource with no name taken for one with two labels" 's/if \$k == "resource" then select\(\.\[0\] != "resource"\)/if \$k == "resource" then ./' t_block_kinds
 mutate "an empty name taken for a name" 's/ or any\(\$l\[\]; \. == ""\) then true/ then true/' t_block_kinds
-mutate "an answer carried by a block with no name of its own" 's/if \.\[2\] \| contains\("\\""\) then tojson else null end end/if .[2] == "" then null else tojson end end/' t_named
+mutate "an answer carried by a block with no name of its own" 's/if \. == null or \(fromjson \| \.\[2\] \| contains\("\\""\) \| not\) then null else block_of end/block_of/' t_named
+mutate "a question on a locals block asked at every finding of its rule" 's/if \.\[2\] == "" then null else tojson end end/if .[2] | contains("\\"") then tojson else null end end/' t_named
 mutate "a block with no name of its own exported" 's/elif \.named \| not then/elif false then/' t_named
 mutate "a kind the table does not hold named by nothing" 's/if \$n == null or \$l == null or \(\$l \| length\) != \$n or any\(\$l\[\]; \. == ""\) then true/if \$n == null or \$l == null or (\$l | length) != \$n or any(\$l[]; . == "") then false/' t_block_kinds
 mutate "a block with other labels than its kind has named by its kind" 's/ or \(\$l \| length\) != \$n or any/ or any/' t_block_kinds
@@ -4014,7 +4020,7 @@ mutate "text in a comment taken for the block" 's/\@j = marked\(\\\@j\); \@p = m
 mutate "a name with a dot added" 's/; then echo "declarations unreadable: a block the fix adds has a name with a dot"; return 0; fi/; then :; fi/' t_engine
 mutate "the bare word terraform taken for the block's name" 's/elif \$n == 0 then \$own == \$k/elif \$n == 0 then \$k | IN(\$w[])/' t_beside_refuse
 mutate "a finding on a changed terraform block taken for one beside it" 's/elif \$n == 0 then \$own == \$k/elif \$n == 0 then false/' t_beside_refuse
-mutate "a name in another form not seen" 's/names_one\(\$t; \$f\[0\]\[\$i\] \| fp\(""\)\[2\]\) \| not/true/' t_beside_refuse
+mutate "a name in another form not seen" 's/names_one\(\$t; \$f\[0\]\[\$i\] \| fp\(""\)\[2\]; \$b\[0\]\) \| not/true/' t_beside_refuse
 mutate "the finding's own words not read" 's/\x27\.\[\$i\] \| \.summary, \.suggested_fix\x27/\x27""\x27/' t_beside_refuse
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
 mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
@@ -4196,13 +4202,13 @@ mutate "a missing draft not named" 's/"reply drafts missing: /"x: /' t_drafts
 mutate "a bot's notice answered" 's/\.source != "finding" and \$last\[\.id\]\.decision != "no-request"/.source != "finding"/' t_drafts
 mutate "a no-request on a person's item taken as an answer" 's/select\(\.decision != "no-request" or \(\.item \| IN\(\$bots\[\]\)\)\)/./' t_left_out
 mutate "a decision lost with the wording" 's/(\n  carry "\$ROUND" \|\| [^\n]*)//' t_kin
-mutate "an answer on one block taken for another block" 's/select\(\(\.replaced \| not\) and \(\.fingerprint \| block_of\) == \$b and \(\(/select((.replaced | not) and ((/' t_force
+mutate "an answer on one block taken for another block" 's/select\(\(\.replaced \| not\) and \(\.fingerprint \| named_block\) == \$b and \(\(/select((.replaced | not) and ((/' t_force
 mutate "a wish to keep it standing after a later removal" 's/\{remove: "keep", keep: "remove"\}/{remove: "keep", keep: "none"}/' t_latest
 mutate "a refused round's answers left out of the drafts' state" 's/counted_table dispositions\.json; said; decisions/counted_table dispositions.json; decisions/' t_drafts_refused
 mutate "drafts spoken of at a gate that refuses" 's/ \|\| \[ -n "\$why" \] \|\| offer_drafts/ || offer_drafts/' t_loop_e2e
 mutate "drafts asked for on path B" 's/  \[ -f "\$d\/key" \] \|\| \[ "\$\(jq -r[^\n]*path B[^\n]*\n//' t_noident_restore
 mutate "a finding that may be the author's called introduced" 's/^NEW_LABEL=.*$/NEW_LABEL=introduced/m' t_held_refuse
-mutate "two findings that name no block told apart by nothing" 's/if \.\[2\] \| contains\("\\""\) then tojson else null end end/tojson end/' t_force
+mutate "two findings that name no block told apart by nothing" 's/if \.\[2\] == "" then null else tojson end end/tojson end/' t_force
 mutate "an answer lost with other words" 's/\(\(\$b \| IN\(\$two\[\]\) \| not\) or any/(any/' t_reword
 mutate "new words not told after the round" 's/\\\(at\)"\), reworded,/\\(at)"),/' t_reword
 mutate "new words not told by decisions" 's/    reworded, \(\.\[\] \| select\(\.carried\)/    (.[] | select(.carried)/' t_reword

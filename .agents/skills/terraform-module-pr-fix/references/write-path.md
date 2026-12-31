@@ -275,7 +275,7 @@ An answer belongs to exactly one finding. A review gives every finding a new id,
 - `decide` adds a decision: the id of the finding it answers, that finding's whole text, and the user's words and addresses. It stands until the user answers the same finding again; the earlier answer never binds again.
 - `compare` adds a carry for each answered finding that came again: its new id, `from`, the id it had, and its whole summary and fix. The answer that stands on it goes on.
 
-A block with no name of its own, `locals` or `terraform`, counts as no block here: a file can hold two of them under one address, so an answer never goes on by one.
+A block with no name of its own, `locals` or `terraform`, carries no answer to a later finding: a file can hold two of them under one address, so the user is asked again, also on the same words.
 
 Answering one id never changes, closes or answers another. `decide` names each other answer that stands on the same block, and all of them bind the round until the user says otherwise; for one that a round has carried out it says that no other answer is taken. When the user says that the new answer takes the place of one of those, `--replaces <id>` writes a second entry with the same words: the other finding's own id and own text. From then on the two are independent, and `decide` prints one line for each entry it wrote. Only the addresses reach further: a permission to remove an address, or the wish to keep it, belongs to the address, whichever finding it was given on ([Decisions](#decisions)).
 
