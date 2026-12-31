@@ -54,7 +54,7 @@ The `Output:` line names where the reviewer writes, all under `<run>/review/`: `
 
 ## The Assessment
 
-The assessment is section 1 of the comment and the only text the model writes for it ([comment-format.md](comment-format.md#section-order)): what the change does and what matters in it, from the findings and the diff, never a finding of its own. Write it to a file outside the clone, such as `<run>/a.txt`. Printable ASCII, at most two short paragraphs and 700 characters. Put code in single backticks: only code spans render, and everything else is printed as [plain text](comment-format.md#model-text). A `render` that refuses the text writes nothing and names the limit it breaks: write the assessment again and run `render` again. The COMPACT tier takes at most 350 characters in one paragraph; over that the body renders STANDARD, and the render says why.
+The assessment is section 1 of the comment and the only text the model writes for it ([comment-format.md](comment-format.md#section-order)): what the change does and what matters in it, from the findings and the diff, never a finding of its own. Write it to a file outside the clone, such as `<run>/a.txt`. ASCII, at most two short paragraphs and 700 characters; only code in single backticks [renders as markdown](comment-format.md#model-text). A `render` that refuses it names the limit: write it again and rerun. Over 350 characters or one paragraph, COMPACT becomes STANDARD.
 
 ## Render and Confirm
 
