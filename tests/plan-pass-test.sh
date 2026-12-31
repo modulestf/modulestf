@@ -1915,6 +1915,7 @@ check "PDIFF_JQ: at most 50 names, each in the name charset" \
 pdcmp() { # script, PDIFF_JQ override or "", base show -> the plan-diff line
   { sed -n "/^PDIFF_JQ='\$/,/^'\$/p" "$1"; sed -n '/^pd_compare() {/,/^}$/p' "$1"
     [ -z "$2" ] || printf 'PDIFF_JQ=%q\n' "$2"
+    [ -z "${PDFN:-}" ] || printf '%s\n' "$PDFN"
     printf 'pd_compare %q %q %q %q %q\n' "$3" "${PDHEAD:-$TMP/pdq-a.json}" "${PDSCHEMA:-$TMP/pdq-schema.json}" "${4-$TMP/pdv-a.txt}" "${5-$TMP/pdv-a.txt}"; } > "$TMP/pdcmp.sh"
   bash "$TMP/pdcmp.sh" 2> /dev/null
 }
@@ -1948,8 +1949,8 @@ printf 'module m terraform-aws-modules/s3-bucket/aws 6.9.1' > "$TMP/pdv-cut.txt"
 check "pd_compare: two records cut alike are unknown versions" \
   "$([ "$(pdcmp "$PP" "" "$TMP/pdq-vd.json" "$TMP/pdv-cut.txt" "$TMP/pdv-cut.txt")" = 'plan-diff: unknown versions' ]; echo $?)"
 pdvn=0
-for m in 's/  \{ \[ "\$\(tail[^\n]*\n[^\n]*unknown versions"; return; \}\n//' \
-  's/\[ "\$\(tail -n 1 "\$4"[^\n]*?= end \] && \[ "\$\(tail -n 1 "\$5"[^\n]*?= end \] && //' 's/ && cmp -s "\$4" "\$5"; \}/; }/'; do
+for m in 's/  \{ e4=[^\n]*\n[^\n]*unknown versions"; return; \}\n//' \
+  's/\[ "\$e4" = end \] && \[ "\$e5" = end \] && //' 's/ && cmp -s "\$4" "\$5"; \}/; }/'; do
   perl -0pe "$m" "$PP" > "$TMP/pp-cmp.sh"
   pdvn=$((pdvn + 1))
   check "pd_compare: mutation $pdvn of the versions rule is caught" \
@@ -1959,9 +1960,9 @@ done
 : > "$TMP/pd-noschema.json"; jq -c '.resource_changes = []' "$TMP/pdq-a.json" > "$TMP/pd-nochange.json"
 pdnos() { PDHEAD="$TMP/pd-nochange.json" PDSCHEMA="$TMP/pd-noschema.json" pdcmp "$1" "" "$TMP/pd-nochange.json"; }
 check "pd_compare: an empty schema is unknown schema, with no change that needs one" "$([ "$(pdnos "$PP")" = 'plan-diff: unknown schema' ]; echo $?)"
-perl -0pe 's/  \[ -s "\$3" \] \|\| \{ echo "plan-diff: unknown schema"[^\n]*\n//' "$PP" > "$TMP/pp-cmp.sh"
+perl -0pe 's/  elif \(\$s \| length\) == 0 then [^\n]*\n//' "$PP" > "$TMP/pp-cmp.sh"
 check "pd_compare: the mutation that compares with an empty schema is caught" \
-  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && [ "$(pdnos "$TMP/pp-cmp.sh")" = 'plan-diff: not-run show' ]; echo $?)"
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(pdnos "$TMP/pp-cmp.sh")" = 'plan-diff: not-run show' ]; echo $?)"
 # Checks, in the shape Terraform 1.17 shows them: a check block warns and the plan still ends
 # with 0, so only this list tells. Any status but "pass", on either side, is unknown.
 PDCK='[{"address":{"kind":"check","name":"c","to_display":"check.c"},"status":"pass","instances":[{"address":{"to_display":"check.c"},"status":"pass"}]},{"address":{"kind":"resource","mode":"managed","name":"z","to_display":"terraform_data.z","type":"terraform_data"},"status":"pass"}]'
@@ -1983,15 +1984,50 @@ pdckc "a check only one side holds differs" . '.checks += [{address: {to_display
 pdckc "another instance of a check differs" . '.checks[0].instances += [{address: {to_display: "check.c[\"k\"]"}, status: "pass"}]' "differs check.c"
 pdckm() { # name, perl substitution, base update, head update, the real result
   local m; m="$(printf '%s\n' "$PDJ" | perl -0pe "$2")"
-  check "PDIFF_JQ: checks: the mutation $1 is caught" "$([ "$m" != "$PDJ" ] && [ "$(pdck "$m" "$3" "$4")" != "$5" ]; echo $?)"
+  # a mutation that does not parse prints nothing, which is no catch
+  local o; o="$(pdck "$m" "$3" "$4")"
+  check "PDIFF_JQ: checks: the mutation $1 is caught" "$([ "$m" != "$PDJ" ] && [ -n "$o" ] && [ "$o" != "$5" ]; echo $?)"
 }
 pdckm "without the status rule" 's/ then "checks"\n/ and false then "checks"\n/' . '.checks[0].status = "fail"' "unknown checks"
-pdckm "without the instance statuses" 's/ or \(\(\.instances \/\/ \[\]\) \| type != "array" or any\(\.\[\]; unchecked\)\)//' . '.checks[0].instances[0].status = "unknown"' "unknown checks"
+pdckm "without the instance statuses" 's/ or \(\.instances != null and \(\.instances \| type != "array" or any\(\.\[\]; unchecked\)\)\)//' . '.checks[0].instances[0].status = "unknown"' "unknown checks"
 pdckm "without the check addresses" 's/\n       \+ \[\(\$ca \+ \$cb[^\n]*//' . '.checks += [{address: {to_display: "check.d"}, status: "pass"}]' "differs check.d"
+# An unindexed instance has the address of its object: count = 0 on its module takes the instance
+# and leaves the object, passing.
+pdckc "an instance that is gone under a passing object differs" . 'del(.checks[0].instances)' "differs check.c"
+pdckm "that merges an object with its instance" 's/def cks: \[.*?from_entries;\n(?=# A list)/def cks: [.checks[]? | ., .instances[]? | {key: .address.to_display, value: .status}] | from_entries;\n/s' . 'del(.checks[0].instances)' "differs check.c"
+pdckc "checks that are false" . '.checks = false' "unknown checks"
+pdckc "instances that are false" . '.checks[0].instances = false' "unknown checks"
+pdckm "that takes false checks as none" 's/elif \(\.checks != null and \(\.checks \| type/elif ((.checks \/\/ null) != null and (.checks | type/' . '.checks = false' "unknown checks"
+pdckm "that takes false instances as none" 's/\(\.instances != null and \(\.instances \| type/((.instances \/\/ null) != null and (.instances | type/' . '.checks[0].instances = false' "unknown checks"
+pdckc "deferred changes that are false" . '.deferred_changes = false' "unknown deferred"
+pdckc "an empty list of actions is nothing" . '.action_invocations = [] | .deferred_action_invocations = []' equal
+pdckc "an action invocation" . '.action_invocations = [{address: "action.x.y"}]' "unknown compare"
+pdckc "a deferred action invocation" '.deferred_action_invocations = [{reason: "x"}]' . "unknown compare"
+pdckm "without the action invocations" 's/\(\.action_invocations \| some\) or //' . '.action_invocations = [{address: "action.x.y"}]' "unknown compare"
+pdckm "without the deferred action invocations" 's/ or \(\.deferred_action_invocations \| some\)//' . '.deferred_action_invocations = [{reason: "x"}]' "unknown compare"
+# One JSON document per show and schema.
+cat "$TMP/pdq-a.json" "$TMP/pdq-a.json" > "$TMP/pd-twice.json"; cat "$TMP/pdq-schema.json" "$TMP/pdq-schema.json" > "$TMP/pd-schema-twice.json"
+check "pd_compare: a show of two documents is unknown compare" "$([ "$(pdcmp "$PP" "" "$TMP/pd-twice.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+check "pd_compare: a head show of two documents is unknown compare" "$([ "$(PDHEAD="$TMP/pd-twice.json" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+check "pd_compare: a schema of two documents is unknown compare" "$([ "$(PDSCHEMA="$TMP/pd-schema-twice.json" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+perl -0pe 's/if \(\$a \| length\) != 1 or \(\$b \| length\) != 1 or \(\$s \| length\) > 1\n/if false\n/' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that takes the first of two documents is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pd-twice.json")" = 'plan-diff: not-run show' ]; echo $?)"
+# The statuses of the reads of the record's end and of the result.
+PDTAIL='tail() { command tail "$@"; return 1; }'
+PDRES='jq() { command jq "$@"; local s=$?; [ "$2" != .result ] || return 1; return $s; }'
+check "pd_compare: a read of a record's end that fails is unknown versions" "$([ "$(PDFN="$PDTAIL" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown versions' ]; echo $?)"
+perl -0pe 's/\{ e4="\$\(tail[^\n]*\n[^\n]*cmp -s "\$4" "\$5"; \}/{ [ "\$(tail -n 1 "\$4")" = end ] && [ "\$(tail -n 1 "\$5")" = end ] && cmp -s "\$4" "\$5"; }/' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that drops the status of those reads is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(PDFN="$PDTAIL" pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-a.json")" = 'plan-diff: not-run show' ]; echo $?)"
+check "pd_compare: a read of the result that fails is unknown compare" "$([ "$(PDFN="$PDRES" pdcmp "$PP" "" "$TMP/pdq-a.json")" = 'plan-diff: unknown compare' ]; echo $?)"
+perl -0pe 's/ \|\| res=\n/\n/' "$PP" > "$TMP/pp-cmp.sh"
+check "pd_compare: the mutation that drops the status of the result read is caught" \
+  "$( ! cmp -s "$PP" "$TMP/pp-cmp.sh" && bash -n "$TMP/pp-cmp.sh" && [ "$(PDFN="$PDRES" pdcmp "$TMP/pp-cmp.sh" "" "$TMP/pdq-a.json")" = 'plan-diff: not-run show' ]; echo $?)"
 jq -c ".checks = $PDCK | .checks[0].status = \"fail\"" "$TMP/pdq-a.json" > "$TMP/pdck-a.json"
 check "pd_compare: a failing check is unknown checks" "$([ "$(pdcmp "$PP" "" "$TMP/pdck-a.json")" = 'plan-diff: unknown checks' ]; echo $?)"
 # Every reader of the record line takes the same reasons as the comparison writes.
-PDREASONS="$({ printf '%s\n' "$PDJ" | sed -n 's/^def reasons: \[\(.*\)\];$/\1/p' | tr -d '" ' | tr ',' '\n'; echo versions; echo compare; } | LC_ALL=C sort | tr '\n' ' ')"
+PDREASONS="$({ printf '%s\n' "$PDJ" | sed -n 's/^def reasons: \[\(.*\)\];$/\1/p' | tr -d '" ' | tr ',' '\n'; echo versions; echo compare; } | LC_ALL=C sort -u | tr '\n' ' ')"
 pdtokens() { LC_ALL=C sort | tr '\n' ' '; }
 check "plan diff reasons: the runner's grammar" \
   "$([ "$(sed -n "s/^pdiff_re=.*unknown (\([a-z|]*\))|.*/\1/p" "${PP%/*}/plan-runner/run-pass.sh" | tr '|' '\n' | pdtokens)" = "$PDREASONS" ]; echo $?)"
@@ -2187,7 +2223,7 @@ pdjmut "without actions" 's/\{actions, after,/{after,/' '.resource_changes[0].ch
 pdjmut "without after_sensitive" 's/, after_sensitive, replace_paths\}/, replace_paths}/' '.resource_changes[0].change.after_sensitive = {name: true}' "" 'differs aws_x.this'
 pdjmut "without replace_paths" 's/, replace_paths\}/}/' '.resource_changes[0].change.replace_paths = [["name"]]' "" 'differs aws_x.this'
 pdjmut "without the outputs" 's/\| "output\.\\\(\.\)"\]/| empty]/' '.output_changes.o.after = "w"' "" 'differs output.o'
-pdjmut "without the deferred check" 's/\n  elif \(\(\.deferred_changes \/\/ \[\]\) \| length\) > 0 then "deferred"//' '.deferred_changes = [{reason: "x"}]' "" unknown
+pdjmut "without the deferred check" 's/\n  elif \(\.deferred_changes \| some\) then "deferred"//' '.deferred_changes = [{reason: "x"}]' "" unknown
 pdjmut "without the marker check" 's/ or \(\.change\.after_sensitive \| marker \| not\)//' '.resource_changes[0].change.after_sensitive = true' "" unknown
 pdjmut "that takes an optional attribute as computed-only" 's/\(\.optional \| not\)/true/' '.resource_changes[0].change.after_unknown.tags = true | .configuration.root_module.resources[0].expressions.tags = {references: ["aws_y.z.id"]}' "" unknown
 pdjmut "that ignores what the configuration sets" 's/\(\$ex != null and \(\$set \| not\) and \$v == true\)\)\)/true))/' \
@@ -2246,7 +2282,7 @@ pdboth "a block key before a configured key names configured, whatever the key o
 pdjmut "that names the reason of the first key only" 's/else \[\(\$u \| to_entries\[\]\) as \$e \| select\(([^\n]*)\n([^\n]*)\]\n          \| if \. == \[\] then "configured" else first_reason end end/else first((\$u | to_entries[]) as \$e | select($1\n$2) \/\/ "configured" end/' '.resource_changes[0].change.after_unknown = ({rule: [{v: true}]} + (.resource_changes[0].change.after_unknown | del(.rule)) + {name: true})' "" "unknown configured"
 pdjmut "that names a resource with no configuration configured" 's/if \$ex == null then "config"/if false then "config"/' '.resource_changes[0].change.after_unknown.tags = true | del(.configuration)' "" "unknown config"
 pdjmut "that names an errored plan marker" 's/\.errored == true or \(\.resource_changes \| type\) != "array" then "errored"/false then "errored"/' '.errored = true | .resource_changes[0].change.after_unknown = true' "" "unknown errored"
-pdjmut "that names a deferred plan marker" 's/> 0 then "deferred"/> 0 and false then "deferred"/' '.deferred_changes = [{reason: "x"}] | .resource_changes[0].change.after_unknown = true' "" "unknown deferred"
+pdjmut "that names a deferred plan marker" 's/some\) then "deferred"/some) and false then "deferred"/' '.deferred_changes = [{reason: "x"}] | .resource_changes[0].change.after_unknown = true' "" "unknown deferred"
 pdjmut "that names a marker that is no object configured" 's/then "marker"/then empty/' '.resource_changes[0].change.after_unknown = true' "" "unknown marker"
 
 # The runner phases of the plan diff, from a copy without the container check: diff-init adds the

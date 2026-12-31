@@ -1037,8 +1037,12 @@ def ds: [.prior_state.values.root_module | objects | mods | .resources[]?
     | {key: .address, value: {values, sensitive_values}}] | from_entries;
 def marker: . == null or . == false or type == "object";
 # The checkable objects of a plan and their instances (check blocks, conditions, validations):
-# address to status. Only "pass" compares; a failed or unknown check is unknown (plan_reason).
-def cks: [.checks[]? | ., .instances[]? | {key: .address.to_display, value: .status}] | from_entries;
+# per object its status and, apart, its instances by address, since an unindexed instance has the
+# address of its object. Only "pass" compares; a failed or unknown check is unknown (plan_reason).
+def cks: [.checks[]? | {key: .address.to_display, value: {status,
+    instances: ([.instances[]? | {key: .address.to_display, value: .status}] | from_entries)}}] | from_entries;
+# A list that holds something, or a value that is no list; only null and [] are nothing.
+def some: . != null and . != [];
 def unchecked: type != "object" or .status != "pass" or (.address.to_display | type) != "string";
 def has_true: [.. | select(. == true)] != [];
 # The instances of a block type in a value, $m its nesting mode: a list or set block is a list, a
@@ -1096,12 +1100,15 @@ def cfg_of($P; $c): ($c.module_address // "" | nokey
 # deferred a change, has a change whose markers are not objects, a type the schema lacks, a resource
 # with an unknown whose configuration cannot be found, an unknown at the top of a resource the rule
 # does not take, or one inside a nested block. The first, in that order, is the reason.
-def reasons: ["errored", "deferred", "marker", "checks", "schema", "config", "configured", "block"];
+def reasons: ["errored", "deferred", "marker", "checks", "schema", "config", "configured", "block", "compare"];
 def plan_reason: if type != "object" or .errored == true or (.resource_changes | type) != "array" then "errored"
-  elif ((.deferred_changes // []) | length) > 0 then "deferred"
+  elif (.deferred_changes | some) then "deferred"
   elif any(.resource_changes[]; type != "object" or (.change | type) != "object"
            or (.change.after_unknown | marker | not) or (.change.after_sensitive | marker | not)) then "marker"
-  elif ((.checks // []) | type != "array" or any(.[]; unchecked or ((.instances // []) | type != "array" or any(.[]; unchecked)))) then "checks"
+  elif (.checks != null and (.checks | type != "array" or any(.[];
+           unchecked or (.instances != null and (.instances | type != "array" or any(.[]; unchecked)))))) then "checks"
+  # actions are not compared
+  elif (.action_invocations | some) or (.deferred_action_invocations | some) then "compare"
   else empty end;
 # The first of a list of reasons in the order of the set.
 def first_reason: [.[] | . as $r | reasons | index($r)] | min | reasons[.];
@@ -1118,7 +1125,11 @@ def change_reasons($A; $B): . as $c | block_of($c) as $blk | $c.change.after_unk
           | if . == [] then "configured" else first_reason end end
     end;
 $a[0] as $A | $b[0] as $B
-| if any(($A, $B); plan_reason)
+# one JSON document per show and schema: anything else is not the answer of one command
+| if ($a | length) != 1 or ($b | length) != 1 or ($s | length) > 1
+  then {result: "unknown", reason: "compare", differs: []}
+  elif ($s | length) == 0 then {result: "unknown", reason: "schema", differs: []}
+  elif any(($A, $B); plan_reason)
   then {result: "unknown", reason: ([($A, $B) | plan_reason] | first_reason), differs: []}
   elif any(($A, $B) | rc[]; change_reasons($A; $B))
   then {result: "unknown", reason: ([($A, $B) | rc[] | change_reasons($A; $B)] | first_reason), differs: []}
@@ -1183,14 +1194,15 @@ pd_versions() {
 # prints the plan-diff line and, for equal,
 # sets PDADDR to the head module plan's addresses and local module calls, the merge base
 # example's, as {"addresses": [...], "module_calls": {...}} (ADDR_JQ, names only). Two plans
-# whose provider or registry module versions differ, or cannot be read, are not compared.
+# whose provider versions, registry module versions or git module commits differ, or cannot be
+# read, are not compared.
 pd_compare() {
   PDADDR=
-  { [ "$(tail -n 1 "$4" 2> /dev/null)" = end ] && [ "$(tail -n 1 "$5" 2> /dev/null)" = end ] && cmp -s "$4" "$5"; } ||
-    { echo "plan-diff: unknown versions"; return; }
-  [ -s "$3" ] || { echo "plan-diff: unknown schema"; return; } # no schema, even when no change needs one
+  { e4="$(tail -n 1 "$4" 2> /dev/null)" && e5="$(tail -n 1 "$5" 2> /dev/null)" &&
+    [ "$e4" = end ] && [ "$e5" = end ] && cmp -s "$4" "$5"; } || { echo "plan-diff: unknown versions"; return; }
   r="$(jq -n -c --slurpfile a "$1" --slurpfile b "$2" --slurpfile s "$3" "$PDIFF_JQ" 2> /dev/null)" || r='{"result":"unknown","reason":"compare","differs":[]}'
-  case "$(printf '%s' "$r" | jq -r .result 2> /dev/null)" in
+  res="$(printf '%s' "$r" | jq -r .result 2> /dev/null)" || res=
+  case "$res" in
     equal) PDADDR="$(jq -c --arg h '' --arg e '' "$ADDR_JQ"' | {addresses, module_calls}' "$2" 2> /dev/null)" || PDADDR=
       if [ -n "$PDADDR" ]; then echo "plan-diff: equal"; else echo "plan-diff: not-run show"; fi ;;
     differs) printf '%s' "$r" | jq -r '"plan-diff: differs" + (.differs | map(" " + .) | join(""))' ;;
