@@ -867,7 +867,7 @@ run t_unattr "attribution end to end: a title finding the fix did not cause is l
 t_intro_attr() { # a new file-level MEDIUM on an unchanged main.tf beside the changed variables.tf is attributed, and the user is asked about it
   fx_default; fnd structure.x MEDIUM main.tf | jq -s '.[0].line = null' > "$TMP/fi.json"
   reviewed_run "$ROUND0" "$TMP/fi.json" || { cat "$TMP/compare.out"; return 1; }
-  sq_has "$TMP/compare.out" 'the fix may be the cause: structure.x main.tf MEDIUM' "  may be the fix's: it cites no line of its file" && sq_not "$TMP/compare.out" 'unattributed:' 'new or rated higher, and' && GATE && sq_has "$TMP/gate.last" 'confirm by id before a push: R1-F-100 structure.x main.tf MEDIUM' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+  grep -qx 'the fix may be the cause: structure.x main.tf MEDIUM' "$TMP/compare.out" && grep -qx "  may be the fix's: it cites no line of its file" "$TMP/compare.out" && ! grep -q '^unattributed:\|new or rated higher, and' "$TMP/compare.out" && GATE && grep -qx 'confirm by id before a push: R1-F-100 structure.x main.tf MEDIUM' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
 }
 run t_intro_attr "attribution end to end: a new file-level MEDIUM on an unchanged main.tf beside a changed variables.tf is asked about by its id"
 LATEU="$(for k in a b c d e f g; do jq -n -c --arg k "$k" '{id: "F-02\($k)", rule_id: "prose.\($k)", severity: "LOW", file: ".", line: 1, summary: "s", suggested_fix: "f"}'; done | jq -s -c .)"
@@ -2941,7 +2941,7 @@ rows() { # stop, ask or free, then rows "<rule or ->;<file>;<line>;<summary>;<re
   fr cleanup "$RUN" > /dev/null
 }
 t_stop() { # evidence: the gate and the push refuse, whatever ids are named
-  rows stop '-;extra.tf;7;Another line of the block the fix changed.;' '-;extra.tf;15;The block repeats `null_resource.a`.;' '-;extra.tf;15;The block repeats `resource "null_resource" "a"`.;' '-;versions.tf;2;In the changed terraform block.;' \
+  rows stop '-;extra.tf;7;Another line of the block the fix changed.;' '-;extra.tf;12;The last line of that block.;' '-;extra.tf;15;The block repeats `null_resource.a`.;' '-;extra.tf;15;The block repeats `resource "null_resource" "a"`.;' '-;versions.tf;2;In the changed terraform block.;' \
     '-;extra.tf;15;With `local.instances` at zero the resource is gone.;' '-;extra.tf;15;The `terraform` block asks for less.;' 'structure.grouping;extra.tf;15;Out of its group.;' 'structure.z;extra.tf;15;The block has no owner.;' 'structure.z;extra.tf;3;The block has no owner.;' \
     '-;cold.tf;2;A block that was in a comment.;' 'structure.argument-order;cold.tf;2;The same, by its text alone.;' '-;cold.tf;8;A block on one line the fix added.;'
 }
@@ -4008,7 +4008,7 @@ mutate "push silent on what stays open" 's/  \[ -z "\$asks" \] \|\| echo "not me
 mutate "checks silent on what stays open" 's/\(\[\$v\[0\]\.asks\[\]\?\] \| select\(length > 0\)/([] | select(length > 0)/' t_beside
 mutate "a LOW finding asked about" 's/asks: \[\.beside\[\]\? \| select\(fp\(""\) \| IN\(\$all\[\]\)\)/asks: [.beside[]?/' t_beside
 mutate "a finding on the author's lines refused" 's/\$late \+ \$bs\)/\$late)/' t_beside
-mutate "the last line of a block not taken for the block's" 's/for w in 0 1; do\n    rm -rf "\$d"/for w in 0; do\n    rm -rf "\$d"/' t_beside
+mutate "the last line of a block not taken for the block's" 's/for w in 0 1; do\n    rm -rf "\$d"/for w in 0; do\n    rm -rf "\$d"/' t_stop
 mutate "a report that leaves a changed file out taken" 's/\n  holds\(\$paths\) and /\n  /' t_whole
 mutate "a report of another base tree taken" 's/ and \.base\.tree_sha256 == \$a\.head_tree_sha256//' t_whole
 mutate "a report of another head tree taken" 's/ and \.head_tree_sha256 == \$b\.head_tree_sha256//' t_whole
@@ -4032,6 +4032,7 @@ mutate "one of two locals blocks taken for the changed one" 's/if \(\$new \| n\)
 mutate "text in a comment taken for the block" 's/\@j = marked\(\\\@j\); \@p = marked\(\\\@p\);//' t_two_locals
 mutate "an address of another directory taken for evidence" 's/select\(\.sure and \.d == \$d\)/select(.sure)/' t_beside_refuse
 mutate "a longer name taken for the address" 's/ \+ "\(\?!\[A-Za-z0-9_-\]\)"\)\) end\);/)) end);/' t_beside_refuse
+mutate "a word of one letter taken for a name" 's/select\(\(\.said \| length\) > 1 or \(\.said\[0\] \| length\) > 1\)/select(.said != [])/' t_ask
 mutate "the reason not shown" 's/\(\.may\.why \| strings \| "  may be the fix\\u0027s: \\\(shown\)"\), //' t_ask
 mutate "a validation taken for a change of the module's own code" 's/\(validation \| not\) as \$sure/true as \$sure/' t_tie
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_stop

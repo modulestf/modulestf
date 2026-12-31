@@ -534,9 +534,9 @@ def evidence($t; $own; $d; $all): any(.[] | select(.sure and .d == $d) | .a; . a
   then $own == $a and ([$all.files[] | select((.path | dir_of) == $d) | .blocks[] | select(.address == $a)] | length) == 1
   else ($t | contains($a | header)) or ($t | test("(?<![A-Za-z0-9_.-])" + ($a | gsub("(?<c>[^A-Za-z0-9_])"; "\\" + .c)) + "(?![A-Za-z0-9_-])")) end);
 # Input: that list. What only may tie the text $t to the fix, for the user to judge: the name of something it changed, with the
-# other words of its address the text holds; or null.
+# other words of its address the text holds; or null. A word of one letter alone is no name.
 def hint($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
-  | [.[] | . + {said: [.a | ascii_downcase | split(".") | select(.[-1] | IN($w[])) | reverse[] | select(IN($w[]))]} | select(.said != [])] | sort_by([-(.said | length), .d, .a]) | first
+  | [.[] | . + {said: [.a | ascii_downcase | split(".") | select(.[-1] | IN($w[])) | reverse[] | select(IN($w[]))]} | select((.said | length) > 1 or (.said[0] | length) > 1)] | sort_by([-(.said | length), .d, .a]) | first
   | if . == null then null else "its text says " + (.said | map("\"\(.)\"") | join(" and ")) + ", and the fix changed " + (if .a | contains(".") then (.d | in_dir) + .a else "a \(.a) block" end) end;
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
