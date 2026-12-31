@@ -439,7 +439,9 @@ check_schema() { # provider, version, directory, schema file name
     and (.format_version | type == "string" and test("^([0-9]+)\\.[0-9]+$") and (split(".")[0] == "1"))' \
     "$d/manifest.json" > /dev/null 2>&1 || { echo manifest; return; }
   gzip -dc -- "$d/$sf" 2> /dev/null | head -c $((CAP_SCHEMA + 1)) > "$d/schema.json"
-  [ "${PIPESTATUS[0]}" = 0 ] && [ "$(wc -c < "$d/schema.json")" -le "$CAP_SCHEMA" ] || { echo schema_too_large; return; }
+  local st=("${PIPESTATUS[@]}")
+  [ "${st[1]}" = 0 ] || { echo json_shape; return; } # a write head could not do: the file is not the schema
+  [ "${st[0]}" = 0 ] && [ "$(wc -c < "$d/schema.json")" -le "$CAP_SCHEMA" ] || { echo schema_too_large; return; }
   jq -e --arg k "registry.terraform.io/$prov" '(.format_version | type == "string" and test("^([0-9]+)\\.[0-9]+$") and (split(".")[0] == "1"))
     and (.provider_schemas | type == "object" and keys == [$k])' "$d/schema.json" > /dev/null 2>&1 || echo json_shape
 }

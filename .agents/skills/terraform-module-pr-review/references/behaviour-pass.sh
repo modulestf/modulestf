@@ -234,6 +234,33 @@ def diff_kind($t; $b; $nv): if $t.change_kind != "added" or ($t.address | type !
 # change adds, whatever its level. A plan diff gathers evidence only; the mark stays the closed list.
 def diff_dir($t; $b; $nv): diff_kind($t; $b; $nv) != null
   or ($t.change_kind == "added" and ($t.address | type == "string" and test("^var\\.[A-Za-z_][A-Za-z0-9_-]*$")));
+# A required_providers entry (behaviour-pass.md, Floor Triggers), text of the change and never run: its
+# comments to the end of a line cut, strings kept whole; null for one not read, with a block
+# comment, a heredoc or an escape.
+def entry_text: if type != "string" or . == "" or test("/\\*|<<|\\\\") then null
+  else gsub("(?<s>\"[^\"\\n]*\")|(#|//)[^\\n]*"; .s // "") end;
+# {v, rest}: the literal version constraint, and the entry without it with its white space folded.
+def entry_version: entry_text as $x
+  | if $x == null then null
+    elif $x | test("^\\s*\"[^\"\\n]*\"\\s*\\z") then {v: ($x | capture("\"(?<v>[^\"\\n]*)\"").v), rest: ""}
+    elif ([$x | scan("\\bversion\\b")] | length) != 1 then null
+    else [$x | capture("^(?<a>[\\s\\S]*[{,\\n]\\s*\"?version\"?\\s*[=:]\\s*\")(?<v>[^\"\\n]*)(?<b>\"[\\s\\S]*)\\z")][0]
+      | if . == null then null else {v, rest: (.a + .b | gsub("\\s+"; " "))} end end;
+# The clauses of a constraint, [{op, n}], the version as numbers; null when one is no plain clause.
+def clauses: [splits(",") | [capture("^\\s*(?<op>>=|<=|!=|~>|=|>|<|)\\s*(?<n>[0-9]{1,5}(\\.[0-9]{1,5}){0,2})\\s*\\z")][0]]
+  | if any(.[]; . == null) then null else map(.n |= (split(".") | map(tonumber))) end;
+# The change of the entry is one floor raised inside its major version, and nothing else: one ">=" or
+# "~> x.y" clause with a higher version of the same major, every other clause and the rest of the entry
+# the same. Not a new, changed or dropped upper bound, a lowered floor, a major version crossed, an
+# alias, or a side that is no literal.
+def floor_raised($base; $head): ($base | entry_version) as $x | ($head | entry_version) as $y
+  | if $x == null or $y == null or $x.rest != $y.rest then false else
+      ($x.v | clauses) as $c | ($y.v | clauses) as $d
+      | if $c == null or $d == null or ($c | length) != ($d | length) then false else
+          [range($c | length) | select($c[.] != $d[.])] as $i
+          | ($i | length) == 1 and ($c[$i[0]] as $o | $d[$i[0]] as $w | def pad: . + [0, 0, 0] | .[:3];
+              $o.op == $w.op and ($o.op == ">=" or ($o.op == "~>" and ($o.n | length) == 2 and ($w.n | length) == 2))
+              and $o.n[0] == $w.n[0] and ($w.n | pad) > ($o.n | pad)) end end;
 def valid_claims: type == "object" and (.claims | type == "array" and length <= 48
   and all(.[]; type == "object" and (.claim_id | cid)) and (map(.claim_id) | length == (unique | length)));
 '
@@ -244,9 +271,9 @@ run_facts() {
   local f="$1"; shift
   (cd "$out" && exec perl -e 'alarm shift; exec @ARGV or exit 127' "$deadline" "$facts" "$@") 2> /dev/null \
     | head -c $((CAP + 1)) > "$f"
-  local rc="${PIPESTATUS[0]}"
+  local st=("${PIPESTATUS[@]}"); local rc="${st[0]}"
   if [ "$rc" = 142 ]; then echo late   # SIGALRM: the deadline passed
-  elif [ "$(wc -c < "$f")" -gt "$CAP" ]; then echo big; elif [ "$rc" != 0 ]; then echo fail; else echo ok; fi
+  elif [ "$(wc -c < "$f")" -gt "$CAP" ]; then echo big; elif [ "$rc" != 0 ] || [ "${st[1]}" != 0 ]; then echo fail; else echo ok; fi # a write head could not do
 }
 
 # null_vars, for a binary without behaviour.declarations and behaviour.schema-required (decl_vars
@@ -630,10 +657,24 @@ evaluate() {
                and any($el[]; .p.addresses as $pa | calls(.p.module_calls; $d)[] as $x
                      | if $k == "argument" then any($pa[]; . == $x + $a) else any($pa[]; startswith($x)) end)
             then [$el[].e.dir | repo_dir] | unique | .[:20] else [] end end;
+    # What a version floor trigger constrains and how it moves (behaviour-pass.md, Floor Triggers):
+    # "terraform", the provider as "<namespace>/<name>", or "provider" for one whose source is not read
+    # from the entry, a provider with its floor_move. Nothing for any other shape.
+    def constraint($t): if $t.category != "provider-version-floor-change" or $t.address != "terraform" or ($t.attribute | type != "string") then {}
+      elif $t.attribute == "required_version" then {constraint: "terraform"}
+      elif ($t.attribute | test("^required_providers\\.[^.]+$") | not) then {}
+      else ($t.head_expr | entry_text) as $x
+        | (if $x == null then null
+           else [$x | scan("\\bsource\\b")] as $n
+             | if $n == [] then "hashicorp/" + ($t.attribute | ltrimstr("required_providers."))
+               elif ($n | length) > 1 then null
+               else [$x | scan("[{,\\n]\\s*\"?source\"?\\s*[=:]\\s*\"([^\"\\n]*)\"") | .[0] | ltrimstr("registry.terraform.io/")][0] end end) as $s
+        | {constraint: (if $s != null and ($s | test("^[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,63}\\z")) then $s else "provider" end),
+           floor_move: (if floor_raised($t.base_expr; $t.head_expr) then "raised" else "other" end)} end;
     {run: {status: "ran", reason: null,
        triggers: [$b.triggers[] as $t | first($e.triggers[] | select(.id == $t.id)) as $et
                   | {id: $t.id, file: $t.file, line: $t.line, category: $t.category, state: $et.state}
-                    + ($t | with_entries(select(.key == "also_categories")))
+                    + ($t | with_entries(select(.key == "also_categories"))) + constraint($t)
                     + ($et | with_entries(select(.key | IN("complete", "outstanding", "evidence_digest", "limit"))))
                     + (if unex($t; $et) then {unexercised: true} else {} end)
                     + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then {identical: $i} else {} end)],
