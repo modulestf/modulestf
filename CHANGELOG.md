@@ -1,3 +1,21 @@
+## [0.26.1](https://github.com/modulestf/modulestf/compare/v0.26.0...v0.26.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Render the review to post in accept, instead of judging it twice ([#403](https://github.com/modulestf/modulestf/issues/403)) ([395912f](https://github.com/modulestf/modulestf/commit/395912fd7032d29bb6649a369ff9847e83d3a0ae))
+
+
+
+# [0.26.0](https://github.com/modulestf/modulestf/compare/v0.25.1...v0.26.0) (2026-12-31)
+
+
+### Features
+
+* **pr-review:** Run terraform validate in the ladder's sandbox ([#391](https://github.com/modulestf/modulestf/issues/391)) ([6e1c2d1](https://github.com/modulestf/modulestf/commit/6e1c2d111d4264867fc7923bc92b8062cc6290b9)), closes [#398](https://github.com/modulestf/modulestf/issues/398)
+
+
+
 ## [0.25.1](https://github.com/modulestf/modulestf/compare/v0.25.0...v0.25.1) (2026-12-31)
 
 

@@ -31,6 +31,16 @@
 #       of unpacking it again. Writes nothing else and takes no lease.
 #       Exit 0 with the file written, 1 with "tree unusable: <reason>", 2 a usage error.
 #
+#   bash /abs/path/ladder-pass.sh validate <run-dir> --tree <dir> --example <dir> --data <dir> \
+#       --terraform <binary> --tmp <dir> --timeout <seconds> [--budget <seconds>] --proof <file> --out <file>
+#       For verify-pass.sh: terraform validate of one example in the provider profile, whose
+#       provider tree is the run's plugin cache, plus reads of the tree and the data directory.
+#       Proves that profile first. Writes both streams to --out and exits with terraform's status,
+#       124, 4 or 126 for its time, output or memory limit, 125 when --out cannot be written, and 3 when it cannot be proven or
+#       terraform does not start in it: --out then holds "sandbox unproven: <code>", the ladder
+#       record's fixed code, and a second line with the full reason, which can name a host path.
+#       Adds the line "proven" to --proof before validate starts, and starts none without it.
+#
 # <run-dir> is the absolute run directory "<root>/pr-review.XXXXXX". Everything this script
 # writes lives in <run-dir>/ladder (mode 0700), outside the clone. Every command takes
 # --owner-pid <pid>: the long-lived process that owns the review, named in the run's lease.
@@ -38,7 +48,7 @@
 CMD=${1:-}
 RUN=${2:-}
 die() { echo "ladder-pass.sh: $1" >&2; exit 2; }
-case "$CMD" in probe|acquire|run|tree|_fetch) ;; *) die "usage: ladder-pass.sh probe|acquire|run|tree <run-dir> ..." ;; esac
+case "$CMD" in probe|acquire|run|tree|validate|_fetch) ;; *) die "usage: ladder-pass.sh probe|acquire|run|tree|validate <run-dir> ..." ;; esac
 case "$RUN" in /?*) ;; *) die "the run directory must be absolute" ;; esac
 [ -d "$RUN" ] && [ ! -L "$RUN" ] || die "no run directory: $RUN"
 RUN="$(cd "$RUN" && pwd -P)"
@@ -52,12 +62,14 @@ TPL="$HERE/ladder-templates"
 . "$HERE/facts-resolve.sh" || die "facts-resolve.sh cannot be read"
 
 PINS=; CACHE=; SCHEMA_OUT=; SCHEMA=; BEH=; BASESHA=; HEADSHA=; OUT=; COVER=; OWNER=0
+TREE=; EXAMPLE=; DATA=; TFBIN=; TMPD=; VBUDGET=; PROOF=; LIMIT=
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$1 needs a value"
   case "$1" in
     --pins) PINS=$2 ;; --cache) CACHE=$2 ;; --schema-out) SCHEMA_OUT=$2 ;; --schema) SCHEMA=$2 ;;
     --behaviour) BEH=$2 ;; --base) BASESHA=$2 ;; --head) HEADSHA=$2 ;;
     --out) OUT=$2 ;; --coverage) COVER=$2 ;; --owner-pid) OWNER=$2 ;;
+    --tree) TREE=$2 ;; --example) EXAMPLE=$2 ;; --data) DATA=$2 ;; --terraform) TFBIN=$2 ;; --tmp) TMPD=$2 ;; --budget) VBUDGET=$2 ;; --proof) PROOF=$2 ;; --timeout) LIMIT=$2 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift 2
@@ -71,6 +83,9 @@ MIB=1048576
 SCRATCH_CAP_KB=262144                # the scratch tree may not grow past 256 MiB
 MEM_CAP_KB=2097152                   # 2 GiB resident for one command's process tree
 L="$RUN/ladder"
+# validate: a directory of its own per call, apart from the ladder's files and lease, so nothing a
+# provider left in its scratch reaches the next call
+[ "$CMD" != validate ] || L="$(mktemp -d "$RUN/verify/sandbox.XXXXXX")" || die "cannot create a directory in $RUN/verify"
 S="$L/scratch"
 pathok() { printf '%s\n' "$1" | grep -Eqx -- "$PATH_RE" && case "$1" in *..*) false ;; esac; }
 realp() { perl -MCwd=realpath -e 'my $r = realpath(shift); print $r if defined $r' "$1"; }
@@ -110,8 +125,11 @@ errline() { # file: first non-empty line of a sandbox error, control characters 
 RUN_PL='
 use strict; use warnings; no warnings "exec"; use POSIX qw(:sys_wait_h setpgid);
 my ($dir, $t, $cap, $mem, $out, $blocks, @cmd) = @ARGV;
+# Emptied before the command starts: the first poll must not count what an earlier command left there
+for my $f ($out, "$out.err") { open my $h, ">", $f or exit 70 }
 my $anchor = fork // exit 70;
-if (!$anchor) { setpgid(0, 0); sleep 1 while 1; POSIX::_exit(0) }
+# The anchor ends its group when the runner is gone, so a killed pass leaves no command behind.
+if (!$anchor) { my $pp = getppid; setpgid(0, 0); while (1) { sleep 1; kill "KILL", 0 if getppid != $pp } }
 setpgid($anchor, $anchor);
 my $pid = fork // do { kill "KILL", -$anchor; exit 70 };
 if (!$pid) {
@@ -153,15 +171,15 @@ sub tree_kb { # resident KiB of the process tree under $pid; records the descend
   }
   return $sum;
 }
-sub swept { # pids of this user whose executable lies under $ENV{LADDER_SWEEP}
-  my $dir = $ENV{LADDER_SWEEP} // ""; return () if $dir eq "";
-  my @p;
+sub swept { # pids of this user whose executable lies under a directory of $ENV{LADDER_SWEEP}, colon-separated
+  my @dirs = split /:/, $ENV{LADDER_SWEEP} // ""; return () unless @dirs;
+  my @p; my $in = sub { my $x = shift; grep { index($x, "$_/") == 0 } @dirs };
   if (-d "/proc/self") {
     opendir my $d, "/proc" or return ();
-    for (grep { /\A[0-9]+\z/ } readdir $d) { my $x = readlink "/proc/$_/exe"; push @p, $_ if defined $x && index($x, "$dir/") == 0 && (stat "/proc/$_")[4] == $< }
+    for (grep { /\A[0-9]+\z/ } readdir $d) { my $x = readlink "/proc/$_/exe"; push @p, $_ if defined $x && $in->($x) && (stat "/proc/$_")[4] == $< }
   } else {
     open my $ps, "-|", "ps", "-A", "-o", "pid=,uid=,stat=,comm=" or return ();
-    while (<$ps>) { my ($x, $u, $st, $c) = /\A\s*([0-9]+)\s+([0-9]+)\s+(\S+)\s+(.*?)\s*\z/ or next; push @p, $x if $u == $< && $st !~ /\AZ/ && index($c, "$dir/") == 0 }
+    while (<$ps>) { my ($x, $u, $st, $c) = /\A\s*([0-9]+)\s+([0-9]+)\s+(\S+)\s+(.*?)\s*\z/ or next; push @p, $x if $u == $< && $st !~ /\AZ/ && $in->($c) }
   }
   return @p;
 }
@@ -169,12 +187,13 @@ sub left_alive { # recorded descendants still running with the same start time, 
   my $t = table();
   return ((grep { $t->{$_} && !$t->{$_}[3] && $t->{$_}[2] eq $seen{$_} } keys %seen), swept());
 }
+my $over = sub { (-s $out // 0) + (-s "$out.err" // 0) >= $cap }; # both streams together, the cap itself too
 my ($end, $rc) = (time + $t, undef);
 while (1) {
   my $w = waitpid($pid, WNOHANG);
   if ($w == $pid) { $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8; last }
   if (time > $end) { $rc = 124; last }
-  if ((-s $out // 0) > $cap || (-s "$out.err" // 0) > $cap) { $rc = 125; last }
+  if ($over->()) { $rc = 125; last }
   if (tree_kb() > $mem) { $rc = 126; last }
   select undef, undef, undef, 0.1;
 }
@@ -184,6 +203,8 @@ waitpid($pid, 0) if $rc >= 124 && $rc <= 126;
 waitpid($anchor, 0);
 my @live = left_alive();
 for my $try (1 .. 10) { last unless @live; kill "KILL", @live; select undef, undef, undef, 0.1; @live = left_alive() }
+# A command that ended by itself between two polls went over the cap all the same
+$rc = 125 if $rc != 124 && $rc != 126 && $over->();
 for my $f ($out, "$out.err") { truncate $f, $cap if (-s $f // 0) > $cap }
 if (@live) { print STDERR "ladder-pass runner: left alive: @live\n"; exit 71 }
 exit $rc;
@@ -300,6 +321,15 @@ canary_ok() { # file, os, [provider]
 }
 
 # --- run directory, lease and sweep -----------------------------------------------------
+scratch() { # the files of one pass in $L: scratch, the sentinels and the CLI configuration
+  if [ -e "$S" ]; then chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"; fi
+  mkdir -m 700 -p "$S/home" "$S/tmp" "$S/plans" "$L/etc" "$L/out" "$L/plans" "$L/mirror" "$L/fixtures" || die "cannot create $L"
+  chmod 700 "$S" "$L/plans"
+  trap cleanup EXIT
+  printf 'ok\n' > "$S/sentinel"
+  rm -f -- "$L/sentinel.w"; printf '#!/bin/sh\nexit 0\n' > "$L/sentinel"; chmod 700 "$L/sentinel"
+  printf 'provider_installation {\n  filesystem_mirror {\n    path = "%s"\n  }\n}\n' "$L/mirror" > "$L/etc/cli.tfrc"
+}
 setup() {
   pathok "$L" || die "the run directory path has characters a sandbox profile cannot hold"
   if [ -e "$L" ] || [ -L "$L" ]; then
@@ -326,13 +356,7 @@ setup() {
   done
   # Renewed on every call: the owning review process, its start time, a day ahead.
   printf '%s %s %s %s\n' "$OWNER" "$ostart" "$((now + 86400))" "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" > "$L/lease"
-  if [ -e "$S" ]; then chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"; fi
-  mkdir -m 700 -p "$S/home" "$S/tmp" "$S/plans" "$L/etc" "$L/out" "$L/plans" "$L/mirror" "$L/fixtures" || die "cannot create $L"
-  chmod 700 "$S" "$L/plans"
-  trap cleanup EXIT
-  printf 'ok\n' > "$S/sentinel"
-  rm -f -- "$L/sentinel.w"; printf '#!/bin/sh\nexit 0\n' > "$L/sentinel"; chmod 700 "$L/sentinel"
-  printf 'provider_installation {\n  filesystem_mirror {\n    path = "%s"\n  }\n}\n' "$L/mirror" > "$L/etc/cli.tfrc"
+  scratch
 }
 
 # --- the sandbox ---------------------------------------------------------------------------
@@ -354,24 +378,28 @@ envset() { # tmpdir [gomemlimit] [cli config]: the whole environment a sandboxed
 # The provider profile's plugin socket directory: fresh per invocation, outside the run
 # directory because a unix socket path is short, resolved so the profile names the real path.
 PT=
+# validate adds: directories to read, directories to read and run, and variables to set.
+RO=(); ROX=(); XENV=()
 mkpt() {
   [ -n "$PT" ] && return 0
   PT="$(cd "$(mktemp -d /tmp/ladder.XXXXXX)" && pwd -P)" && pathok "$PT" || { PT=; return 1; }
   chmod 700 "$PT"
 }
-cleanup() { chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"; [ -n "$PT" ] && rm -rf -- "$PT"; return 0; }
+cleanup() { [ "$OS" != darwin ] || chflags -R nouchg "$S" 2> /dev/null; chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"; [ -n "$PT" ] && rm -rf -- "$PT"; return 0; }
 P="$L/providers"   # the verified provider tree, outside scratch, written by acquisition only
 # The two modes: KIND names the profile, ENVKV and BW the environment and bwrap arguments.
 # The provider mode adds read and exec of the provider tree and unix sockets in PT, and
 # sets the runner's sweep to the tree, so a provider process never outlives its command.
 mode_exec() { KIND="exec"; unset LADDER_SWEEP; envset "$S/tmp"; if [ "$SBX_KIND" = sandbox-exec ]; then profile exec; else bw_args; fi; }
 mode_provider() {
-  KIND=provider; export LADDER_SWEEP="$P"
-  if [ "$SBX_KIND" = sandbox-exec ]; then envset "$PT" 2GiB "$L/etc/provider.tfrc"; profile provider "$P" "$PT"
-  else envset /ladder-tmp 2GiB "$L/etc/provider.tfrc"; bw_args "$P"; fi
+  local d; KIND=provider; LADDER_SWEEP="$P"
+  for d in ${ROX[@]+"${ROX[@]}"} ${RO[@]+"${RO[@]}"}; do LADDER_SWEEP="$LADDER_SWEEP:$d"; done; export LADDER_SWEEP
+  if [ "$SBX_KIND" = sandbox-exec ]; then envset "$PT" 2GiB "$L/etc/provider.tfrc"; else envset /ladder-tmp 2GiB "$L/etc/provider.tfrc"; fi
+  ENVKV+=(${XENV[@]+"${XENV[@]}"})
+  if [ "$SBX_KIND" = sandbox-exec ]; then profile provider "$P" "$PT"; else bw_args "$P"; fi
 }
 profile() { # kind [provider dir] [plugin tmp]: writes $L/etc/<kind>.sb, later rules win
-  local f="$L/etc/$1.sb" bin
+  local f="$L/etc/$1.sb" bin d
   {
     printf '(version 1)\n(allow default)\n(deny network*)\n(deny mach-lookup)\n(deny ipc-posix*)\n(deny ipc-sysv*)\n'
     printf '(deny signal)\n(allow signal (target self))\n'
@@ -388,6 +416,12 @@ profile() { # kind [provider dir] [plugin tmp]: writes $L/etc/<kind>.sb, later r
       printf '(allow file-read* (subpath "%s"))\n(allow process-exec (subpath "%s"))\n' "$2" "$2"
       printf '(allow file-read* file-write* (subpath "%s"))\n(deny file-write* (subpath "%s"))\n' "$3" "$2"
       printf '(allow network* (local unix-socket (subpath "%s")) (remote unix-socket (subpath "%s")))\n' "$3" "$3"
+      for d in ${ROX[@]+"${ROX[@]}"}; do printf '(allow file-read* process-exec (subpath "%s"))\n(deny file-write* (subpath "%s"))\n' "$d" "$d"; done
+      for d in ${RO[@]+"${RO[@]}"}; do
+        printf '(allow file-read* (subpath "%s"))\n(deny file-write* (subpath "%s"))\n' "$d" "$d"
+        # terraform resolves each path it reads, an lstat of every directory above it: metadata only
+        while d="${d%/*}"; [ -n "$d" ]; do printf '(allow file-read-metadata (literal "%s"))\n' "$d"; done
+      done
     fi
   } > "$f"
 }
@@ -401,6 +435,7 @@ bw_args() { # [provider dir]: the bwrap arguments
   [ -n "$FACTS" ] && BW+=(--ro-bind "$FACTS" "$FACTS")
   BW+=(--bind "$S" "$S")
   [ -n "${1:-}" ] && BW+=(--ro-bind "$1" "$1")
+  for p in ${ROX[@]+"${ROX[@]}"} ${RO[@]+"${RO[@]}"}; do BW+=(--ro-bind "$p" "$p"); done
   # The tmpfs root holds the mount points bwrap made for the binds; read-only, so a write
   # outside scratch and /tmp fails instead of landing on it.
   BW+=(--remount-ro /)
@@ -420,7 +455,9 @@ prove() { # [provider]: sets SBX_OK, SBX_WHY, PROFILE_SHA and the mode; the cana
   [ "$SBX_KIND" != none ] || { SBX_WHY="no sandbox tool for $OS (sandbox-exec on macOS, bwrap on Linux)"; return 1; }
   [ -n "$TF" ] || { SBX_WHY="terraform is not installed"; return 1; }
   [ -x "$PERL" ] || { SBX_WHY="$PERL is missing"; return 1; }
-  for b in "$TF" "$PERL" ${FACTS:+"$FACTS"} "$S" "${HOME:-/nonexistent}"; do
+  # The home of the user id, not of HOME, which a caller may have pointed at an empty directory.
+  homet="$("$PERL" -e 'print +(getpwuid $<)[7] // ""')"; [ -n "$homet" ] || homet="${HOME:-/nonexistent}"
+  for b in "$TF" "$PERL" ${FACTS:+"$FACTS"} "$S" "$homet" ${ROX[@]+"${ROX[@]}"} ${RO[@]+"${RO[@]}"}; do
     pathok "$b" || { SBX_WHY="a path a profile would hold has other characters: $b"; return 1; }
   done
   if [ -n "${1:-}" ]; then
@@ -438,7 +475,6 @@ prove() { # [provider]: sets SBX_OK, SBX_WHY, PROFILE_SHA and the mode; the cana
   hostns="$(readlink /proc/self/ns/net 2> /dev/null || echo none)"
   # The home check: on macOS the home directory itself; on Linux a file in it, since the
   # run directory may lie under home and bwrap then makes empty mount point directories there.
-  homet="${HOME:-/nonexistent}"
   if [ "$OS" = linux ]; then
     for b in "$homet"/.* "$homet"/*; do [ -f "$b" ] && [ ! -L "$b" ] && pathok "$b" && { homet=$b; break; }; done
   fi
@@ -460,7 +496,7 @@ why_code() { # SBX_WHY: the fixed code the record carries; the text itself stays
     *'is missing') echo '"no-perl"' ;; 'a path a profile'*) echo '"path-characters"' ;;
     'leak or fault'*) echo '"canary-leak"' ;; 'canary did not'*) echo '"canary-incomplete"' ;; 'no denied'*) echo '"canary-class-missing"' ;;
     'scratch not'*) echo '"scratch-unreadable"' ;; 'no network namespace'*) echo '"no-network-namespace"' ;;
-    'plugin socket'*|'no plugin'*) echo '"plugin-socket"' ;; 'no provider tree'*) echo '"no-provider-tree"' ;; *) echo '"other"' ;;
+    'terraform does not'*) echo '"terraform-not-started"' ;; 'plugin socket'*|'no plugin'*) echo '"plugin-socket"' ;; 'no provider tree'*) echo '"no-provider-tree"' ;; *) echo '"other"' ;;
   esac
 }
 
@@ -532,6 +568,44 @@ if [ "$CMD" = tree ]; then
   printf 'provider_installation {\n  filesystem_mirror {\n    path    = "%s"\n    include = [%s]\n  }\n  direct {}\n}\n' \
     "$P" "$inc" > "$OUT.tmp" && mv -- "$OUT.tmp" "$OUT" || die "cannot write $OUT"
   exit 0
+fi
+
+# --- validate for the verify pass ---------------------------------------------------------------
+if [ "$CMD" = validate ]; then
+  case "$OUT" in /?*) ;; *) die "--out must be an absolute path" ;; esac
+  [ -f "$PROOF" ] && [ ! -L "$PROOF" ] || die "--proof must name a file"
+  case "$LIMIT" in ''|*[!0-9]*) die "--timeout must be a number of seconds" ;; esac
+  case "$VBUDGET" in *[!0-9]*) die "--budget must be a number of seconds" ;; esac
+  for d in "$TREE" "$EXAMPLE" "$DATA" "$TMPD" "$RUN/plugin-cache" "$RUN/verify"; do
+    case "$d" in /?*) [ -d "$d" ] ;; *) false ;; esac || die "not a directory: $d"
+  done
+  unproven() { SBX_WHY=$1; printf 'sandbox unproven: %s\n%s\n' "$(why_code | tr -d '"')" "$1" > "$OUT"; exit 3; }
+  scratch
+  # The socket directory is written by the provider, so one that served another call proves nothing
+  [ -z "$(ls -A "$TMPD")" ] || unproven "no plugin directory of its own: $TMPD is not empty"
+  tools; TF="$(realp "$TFBIN")"; FACTS=
+  P="$RUN/plugin-cache"; TREE="$(cd "$TREE" && pwd -P)"; EXAMPLE="$(cd "$EXAMPLE" && pwd -P)"; DATA="$(cd "$DATA" && pwd -P)"
+  RO=("$TREE" "$DATA")
+  # The plugin cache links a provider of the acquired tree instead of holding it.
+  [ ! -d "$RUN/ladder/providers" ] || [ -L "$RUN/ladder/providers" ] || ROX=("$RUN/ladder/providers")
+  XENV=(TF_CLI_CONFIG_FILE=/dev/null "TF_DATA_DIR=$DATA" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true)
+  PT="$(cd "$TMPD" && pwd -P)"; trap 'PT=; cleanup' EXIT # the caller's directory, and its to remove
+  [ -f "$P/.ladder-sentinel" ] || printf 'sentinel\n' > "$P/.ladder-sentinel" || unproven "no provider tree"
+  prove provider || unproven "$SBX_WHY"
+  sbx provider "$S" 60 "$MIB" "$L/out/version.txt" "$TF" version -json &&
+    jq -e '.terraform_version | type == "string"' "$L/out/version.txt" > /dev/null 2>&1 ||
+    unproven "terraform does not start in it: MTF_TERRAFORM or PATH must name the native terraform binary itself"
+  # The caller must know of the proof whatever becomes of validate, a kill of this script included
+  grep -qx proven "$PROOF" || printf 'proven\n' >> "$PROOF" || exit 70
+  # The proof took its part of the budget: validate gets what is left of it now, and none starts on nothing
+  if [ -n "$VBUDGET" ]; then
+    left=$((VBUDGET - SECONDS)); [ "$left" -ge 1 ] || { : > "$OUT"; exit 124; }
+    [ "$LIMIT" -le "$left" ] || LIMIT=$left
+  fi
+  MEM_KB=6291456 sbx provider "$EXAMPLE" "$LIMIT" "$MIB" "$L/out/validate.txt" "$TF" validate -no-color; rc=$?
+  cat "$L/out/validate.txt" "$L/out/validate.txt.err" > "$OUT" || { rm -f -- "$OUT"; exit 125; }
+  case "$rc" in 3 | 4) rc=1 ;; 125) rc=4 ;; esac # terraform's own 3 or 4, and the runner's output cap
+  exit "$rc"
 fi
 
 # --- probe -----------------------------------------------------------------------------------
