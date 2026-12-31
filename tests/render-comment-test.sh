@@ -1139,7 +1139,7 @@ mutate "the files outside the module root cut with the directories past 20" 's/\
 mutate "a file outside the module root grouped by its own first directory" 's/then \[2, null\]/then [1, (split("\/")[0])]/' t_skipped_prefix
 mutate "the classifier cap not counted" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ 0 end;/' t_capped_alone
 mutate "the classifier cap counted per change" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ .capped end;/' t_capped
-mutate "the classifier cap counted among the changes not verified" 's/unverifiable: n\(\$b\.triggers; "unverifiable"\),/unverifiable: (n(\$b.triggers; "unverifiable") + \$b.capped),/' t_capped
+mutate "the classifier cap counted among the changes not verified" 's/unverifiable: \(n\(\$b\.triggers; "unverifiable"\) - \(\$b \| example_floor_count\)\),/unverifiable: (n(\$b.triggers; "unverifiable") + \$b.capped),/' t_capped
 mutate "skipped files no cause outside the COMPACT table" 's/ or \$l\.skipped > 0 or / or /' t_skipped_clean
 mutate "unregistered rules not counted as gaps" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run/ + (\$in.run/' t_unreg
 mutate "the registry read from every table row" 's/\| if \$h == null then \[\] else/| if true then [\$l[] | capture("^\\\\| `(?<id>" + rule_pat + ")` \\\\|") | .id] else/' t_bad_fenced
@@ -3287,7 +3287,7 @@ mutate "any category cleared" 's/and \(\[\.category, \(\.also_categories \/\/ \[
 mutate "a literal argument change cleared" 's/def demo_categories: \["dynamic-block-change"/def demo_categories: ["literal-argument-change", "dynamic-block-change"/' t_ux_lit
 mutate "the merged categories not read" 's/\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - demo_categories/[.category] - demo_categories/' t_ux_also
 mutate "a triage run accepted" 's/\(\(\$run\.triage \| not\) and \$run\.plan_ran/(\$run.plan_ran/' t_ux_triage
-mutate "a compat finding at LOW ignored" 's/\(\.rule_id \| startswith\("compat\."\)\) and \(\.file \| file_dir\)/(.rule_id | startswith("compat.")) and .severity != "LOW" and (.file | file_dir)/' t_ux_compat_low
+mutate "a compat finding at LOW ignored" 's/\(\.rule_id \| startswith\("compat\."\)\) and (?=\(\.file \| file_dir\) == \(\$t\.file)/(.rule_id | startswith("compat.")) and .severity != "LOW" and /' t_ux_compat_low
 mutate "only a compat finding at the same file read" 's/and \(\.file \| file_dir\) == \(\$t\.file \| file_dir\)/and .file == \$t.file/' t_ux_compat_low
 mutate "cleared triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or same_ok) | not)), .claims/' t_ux
 mutate "cleared triggers listed as not verified" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or same_ok) | not))/' t_ux
@@ -4415,6 +4415,129 @@ mutate "the wording not named by the leak scan" 's/\n             \+ \[\$dec\[\]
 mutate "wording outside its grammar taken" 's/and \(\.choice == null or \(\.choice \| type == "string" and length <= 200/and (true or (.choice | type == "string" and length <= 200/' t_od_bad_choice
 mutate "an owner decision with an unknown key taken" 's/    and keys == \["address", "choice", "file", "rule_id"\]\n//' t_od_bad_shape
 mutate "the cap of 20 owner decisions dropped" 's/type == "array" and length > 0 and length <= 20 and all\(\.\[\]; type == "object"\n    and keys == \["address"/type == "array" and length > 0 and all(.[]; type == "object"\n    and keys == ["address"/' t_od_cap
+# --- Terraform floors in examples (verdict.md, Terraform floors in examples): a trigger
+# behaviour-pass.sh marked example_floor is judged by that example's own plan: approve with nits at
+# best, listed as information. Anything else keeps it an unknown at rule 4.
+XF='{id: "T-001", file: "examples/complete/versions.tf", line: 2, category: "provider-version-floor-change", state: "unverifiable", constraint: "terraform", example_floor: "examples/complete"}'
+RXF() { runf "xf-$1" '.plan_ran = true | .coverage.planned = ["examples/complete", "examples/other"] | .behaviour.triggers = ['"$XF"'] | '"${2:-.}"; }
+XFRAT='No finding is open, and an example raises or adds its Terraform version floor. The example planned on one Terraform release, which need not be the floor itself, so approve with nits is the best verdict (ladder rule 7).'
+XFROW='- Planned: `examples/complete/versions.tf:2`: `examples/complete` planned at the head with its new Terraform version floor, on one release that need not be the floor itself.'
+XFGAP='- Behaviour change at `examples/complete/versions.tf:2` (provider-version-floor-change): not verified.'
+cat > "$TMP/want-xf.md" <<WANT
+The change looks right.
+
+**Good to merge, with nits.**
+
+$XFRAT
+
+Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 1 judged by its example's plan, 0 refuted, 0 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified.
+
+### Terraform floors in examples
+
+$XFROW
+WANT
+t_xf() {
+  render "$NONE" "" "" "$(RXF f)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
+    && cmp -s "$O/comment.md" "$TMP/want-xf.md" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+}
+t_xf_keep() { # run update [findings] [host] -> rule 4, the trigger in section 5, nothing judged
+  render "${2:-$NONE}" "${3:-}" "" "$(RXF "k$oc" "$1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] && grep -qxF -- "$XFGAP" "$O/comment.md" && ! grep -qF -- '- Planned:' "$O/comment.md"
+}
+t_xf_mark() { t_xf_keep '.behaviour.triggers |= map(del(.example_floor))'; }
+t_xf_noplan() { t_xf_keep '.plan_ran = false'; }
+t_xf_own() { t_xf_keep '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/complete", reason: "budget"}]}'; }
+t_xf_failed() { t_xf_keep '.coverage.planned = ["examples/other"]' && t_xf_keep '.coverage |= del(.planned)'; } # covered, since it fails at the base alike, or never selected
+t_xf_two() { # two floors are counted as judged, beside one change that is not verified
+  render "$NONE" "" "" "$(RXF two '.behaviour.triggers += [(.behaviour.triggers[0] | .id = "T-002" | .file = "examples/other/versions.tf" | .example_floor = "examples/other"),
+    {id: "T-003", file: "main.tf", line: 1, category: "default-change", state: "unverifiable"}]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF "3 changes classified: 0 verified, 0 covered by a plan, 0 inert, 2 judged by their examples' plans, 0 refuted, 1 not verified;" "$O/comment.md"
+}
+t_xf_scope() { t_xf_keep ".depth = $(dep focused '.examples_selected = ["examples/other"] | .examples_out_of_scope = ["examples/complete"]')"; }
+t_xf_compat() { t_xf_keep . "$(f compat.version-constraint-raised LOW examples/complete/main.tf 3 "The example narrows a version constraint." "needs decision: (a) keep (b) revert." | list xfc)"; }
+t_xf_prefix() {
+  render "$NONE" "$(host xfp '.prefix = "modules/a"')" "" "$(RXF pfx)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF -- 'examples/complete/versions.tf:2` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF -- '- Planned:' "$O/comment.md"
+}
+t_xf_other() { # another example not planned is an unknown of its own, and this trigger stays judged
+  render "$NONE" "" "" "$(RXF oth '.coverage = {class: "partial", inert: false, planned: ["examples/complete"], unplanned: [{dir: "examples/other", reason: "budget"}]}')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF -- "$XFROW" "$O/comment.md" && ! grep -qxF -- "$XFGAP" "$O/comment.md"
+}
+t_xf_low() { # beside a LOW finding the LOW rationale stands and the trigger is still listed
+  render "$(f examples.disabled-call-missing LOW examples/complete/main.tf null "No example turns the module off." "Add a disabled call." | list xfl)" "" "" "$(RXF l)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && ! grep -qxF "$XFRAT" "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
+}
+t_xf_med() { render "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "" "" "$(RXF m)"; [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
+t_xf_floors() { # provider floors read in the same directory do not lift the cap, and count no provider floor
+  render "$NONE" "" "" "$(RXF fl '.floors = {head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: "examples/complete", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true}]}')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && cmp -s "$O/comment.md" "$TMP/want-xf.md"
+}
+t_xf_own_block() { # over our own cleared request for changes: COMMENT, the block stands
+  render "$NONE" "$HOWN" "" "$(RXF own "$EOKX")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"
+}
+t_xf_covered() { # beside covered skips, as a provider floor Check A judged
+  rc "$(F556C)" "$(R556K xf '.coverage.planned = ["examples/complete"] | .behaviour.triggers += ['"$XF"' | .id = "T-002"]')" "$H556N"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && grep -qF '### Examples not planned' "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
+}
+t_xf_acc() { acc7_caps "$(RXF acc)"; }
+t_xf; check "example floor: alone it is approve with nits, COMMENT, STANDARD, byte for byte, accepted by host-pass.sh" $?
+t_xf_mark; check "example floor: a trigger with no mark stays an unknown" $?
+t_xf_noplan; check "example floor: no plan pass leaves it an unknown" $?
+t_xf_own; check "example floor: its own example not planned leaves it an unknown" $?
+t_xf_failed; check "example floor: an example the coverage does not name as planned leaves it an unknown" $?
+t_xf_two; check "example floor: the evidence line counts judged floors apart from changes not verified" $?
+t_xf_scope; check "example floor: its own example out of scope leaves it an unknown" $?
+t_xf_compat; check "example floor: a compat finding in the example's directory leaves it an unknown" $?
+t_xf_prefix; check "example floor: a module root prefix leaves it an unknown" $?
+t_xf_other; check "example floor: another example not planned is its own unknown and the trigger stays judged" $?
+t_xf_low; check "example floor: beside a LOW finding the LOW rationale stands and the trigger is listed" $?
+t_xf_med; check "example floor: a MEDIUM finding still blocks" $?
+t_xf_floors; check "example floor: provider floors read in the same directory do not lift the cap" $?
+t_xf_own_block; check "example floor: over a cleared block of ours it proposes COMMENT and says the block stands" $?
+t_xf_covered; check "example floor: beside covered skips the skips stay covered" $?
+t_xf_acc; check "accept --run: a forged approve over an example floor is refused" $?
+xf_bad() { render "$NONE" "" "" "$(RXF "b$oc" ".behaviour.triggers[0] |= ($1)")"; [ "$ST" = 2 ] && empty_out; }
+t_xf_state() { xf_bad '.state = "covered"'; }
+t_xf_false() { xf_bad '.example_floor = false'; }
+t_xf_cat() { xf_bad '.category = "literal-argument-change"'; }
+t_xf_also() { xf_bad '.also_categories = ["literal-argument-change"]'; }
+t_xf_con() { xf_bad '.constraint = "hashicorp/aws"' && xf_bad 'del(.constraint)'; }
+t_xf_file() { xf_bad '.file = "modules/a/versions.tf" | .example_floor = "modules/a"'; }
+t_xf_path() { xf_bad '.example_floor = "examples/other"' && xf_bad '.example_floor = true'; }
+t_xf_both() { render "$NONE" "" "" "$(RXF both '.coverage += {class: "partial", unplanned: [{dir: "examples/complete", reason: "budget"}]}')"; [ "$ST" = 2 ] && empty_out; }
+t_xf_list() { render "$NONE" "" "" "$(RXF list '.coverage.planned += ["examples/other"]')"; [ "$ST" = 2 ] && empty_out; }
+t_xf_state; check "refused: an example floor on a trigger that is not unverifiable" $?
+t_xf_path; check "refused: an example floor that names another example or none" $?
+t_xf_both; check "refused: an example listed as planned and as not planned" $?
+t_xf_list; check "refused: an example listed as planned twice" $?
+t_xf_false; check "refused: an example floor that is false" $?
+t_xf_cat; check "refused: an example floor of another category" $?
+t_xf_also; check "refused: an example floor with a merged category" $?
+t_xf_con; check "refused: an example floor not on required_version" $?
+t_xf_file; check "refused: an example floor outside examples/" $?
+mutate "an unmarked example floor judged" 's/map\(\(\.example_floor \/\/ null\) as \$d/map((.file | file_dir) as \$d/' t_xf_mark
+mutate "an example floor judged with no plan pass" 's/ or \(\$run\.plan_ran \| not\) or \$h\.prefix != ""/ or \$h.prefix != ""/' t_xf_noplan
+mutate "an example floor judged with no plan of its example named" 's/ and \(\$planned \| index\(\$d\) != null\)//' t_xf_failed
+mutate "an example both planned and not planned accepted" 's/ and all\(\.\[\]; \. as \$d \| all\(\$u\[\]\?; \.dir != \$d\)\)\)\)/))/' t_xf_both
+mutate "an example planned twice accepted" 's/\n              and length == \(unique \| length\) and all\(\.\[\]; \. as \$d/\n              and all(.[]; . as \$d/' t_xf_list
+mutate "an example floor that names another example accepted" 's/\.example_floor == \(\.file \| split\("\/"\) \| \.\[:-1\] \| join\("\/"\)\) and/true and/' t_xf_path
+mutate "an example floor judged with its own example out of scope" 's/ and \(\$out \| index\(\$d\) == null\)//' t_xf_scope
+mutate "an example floor judged beside a compat finding" 's/\n             and \(any\(\$findings\[\]; \(\.rule_id \| startswith\("compat\."\)\) and \(\.file \| file_dir\) == \$d\) \| not\)\n/\n/' t_xf_compat
+mutate "an example floor judged under a module root prefix" 's/ or \(\$run\.plan_ran \| not\) or \$h\.prefix != ""/ or (\$run.plan_ran | not)/' t_xf_prefix
+mutate "rule 7 not reached by an example floor" 's/ or \.example_floors > 0 or / or /' t_xf
+mutate "an example floor on a provider accepted" 's/and \.constraint == "terraform" and \(\.file/and (.file/' t_xf_con
+mutate "the example floor rationale dropped" 's/\n    elif \$r == 7 and \(any\(\$f\[\]; \.severity == "LOW"\) \| not\) and \$in\.example_floors > 0 then tx\("rationale-7-example-floor"\)//' t_xf
+mutate "the example floor section dropped" 's/     \+ section\("Terraform floors in examples"/     + [] + section("dropped"/' t_xf
+mutate "judged example floors counted as not verified" 's/\(n\(\$b\.triggers; "unverifiable"\) - \(\$b \| example_floor_count\)\)/n(\$b.triggers; "unverifiable")/' t_xf_two
+mutate "judged example floors not counted" 's/judged: \(\$b \| example_floor_count \| if \. == 0/judged: (\$b | example_floor_count | if true/' t_xf
+mutate "What to do with no item rendered beside an example floor" 's/ or \(\$l\.example_floors > 0 and \$items == \[\]\)//' t_xf
+mutate "an example floor counted as a gap" 's/def floor_ok: \.floor == true or example_floor_ok;/def floor_ok: .floor == true;/' t_xf
+mutate "an example floor on a trigger that passed accepted" 's/(join\("\/"\)\)) and \.state == "unverifiable"\n/$1\n/' t_xf_state
+mutate "an example floor outside examples/ accepted" 's/ and \(\.file \| test\("\^examples\/\[A-Za-z0-9\._-\]\+\/\[\^\/\]\+\\\\\.tf\$"\)\)\n              and \(has\("also_categories"\)/\n              and (has("also_categories")/' t_xf_file
+mutate "an example floor with a merged category accepted" 's/and \(has\("also_categories"\) or has\("complete"\)/and (has("complete")/' t_xf_also
+mutate_hp "an example floor not a rule 7 cause" 's/\n  or has\("example_floor"\)\n/\n/' t_xf_acc
 
 # --- accept --run and the render read a trigger by one function, judge (render-comment.jq): on each
 # run file below accept takes the render's own verdict and, where the render does not approve, refuses
@@ -4470,6 +4593,12 @@ t_ag_decided() { # a finding the owner decided leaves the page and stays in find
   ag no "$FB" "" "$(RFL agd1 "$AGF | .owner_decisions = $D1")" && has_decided && ag yes "$low" "" "$(RFL agd2 "$AGF | .owner_decisions = $D1")" && has_decided &&
     ag no "$low" "" "$(RFL agd3 "$AGF | .behaviour.triggers += [$FTT] | .owner_decisions = $D1")"
 }
+t_ag_example() { # a Terraform floor in an example its own plan judges, and each case that leaves it an unknown
+  ag yes "$NONE" "" "$(RXF ag1)" && ag no "$NONE" "" "$(RXF ag2 '.behaviour.triggers |= map(del(.example_floor))')" && ag no "$NONE" "" "$(RXF ag3 '.plan_ran = false')" &&
+    ag no "$NONE" "" "$(RXF ag6 '.coverage.planned = ["examples/other"]')" &&
+    ag no "$NONE" "" "$(RXF ag4 '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/complete", reason: "budget"}]}')" &&
+    ag no "$(f compat.version-constraint-raised LOW examples/complete/main.tf 3 "The example narrows a version constraint." "needs decision: (a) keep (b) revert." | list agxf)" "" "$(RXF ag5)"
+}
 t_ag_complete() { ag no "$NONE" "" "$(runf ag17 '.behaviour.triggers = ['"$(T556)"']')"; } # differences no finding explains
 t_ag_reported() { ag yes "$(F556C)" "$H556N" "$(R556K ag18)"; } # differences a finding explains
 t_ag_marks() { # unexercised and identical marks the render does not take
@@ -4495,6 +4624,7 @@ t_ag_yes; check "accept agrees: a provider floor Check A judged is taken, by flo
 t_ag_prefix; check "accept agrees: under a module root prefix" $?
 t_ag_prefix_bad; check "refused: a run file prefix that is not host.json's" $?
 t_ag_decided; check "accept agrees: beside a finding the owner decided, over the finding, a floor that was judged and a required_version trigger" $?
+t_ag_example; check "accept agrees: over a Terraform floor in an example, judged by its plan or not" $?
 t_ag_complete; check "accept agrees: over a complete trigger whose differences no finding explains" $?
 t_ag_reported; check "accept agrees: differences a finding explains are taken" $?
 t_ag_marks; check "accept agrees: over unexercised and identical marks the render does not take" $?
