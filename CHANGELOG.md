@@ -1,3 +1,12 @@
+## [0.26.3](https://github.com/modulestf/modulestf/compare/v0.26.2...v0.26.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Clear a change outside Terraform only when it is nothing else, and read a source alias as no second source ([#406](https://github.com/modulestf/modulestf/issues/406)) ([3cf296f](https://github.com/modulestf/modulestf/commit/3cf296f0f31305086f4e88a6e6016828e8989267))
+
+
+
 ## [0.26.2](https://github.com/modulestf/modulestf/compare/v0.26.1...v0.26.2) (2026-12-31)
 
 
