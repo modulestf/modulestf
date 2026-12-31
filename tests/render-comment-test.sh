@@ -3927,7 +3927,7 @@ ordinary_case "a compatibility finding at the module root keeps submodule marks 
 mutate "the module root protects only root marks" 's/else \{\} end\] as \$scopes/elif \$path == "." then {file, dir:"."} else {} end] as \$scopes/' t_compat_root
 ordinary_case "only host files and their directory trees confine compatibility findings for all three marks" t_compat_paths
 ordinary_case "only bound versions files under the module root confine compatibility findings" t_compat_floors
-mutate "an unknown path confined to its apparent directory" 's/else \{\} end\] as \$scopes/else {file, dir:(.file | file_dir)} end] as \$scopes/' t_amb_prefix
+mutate "an unknown path confined to its apparent directory" 's/else \{\} end\] as \$scopes/else {file, dir:(.file | file_dir)} end] as \$scopes/' t_compat_paths
 mutate "known trigger files ignored" 's/\[\$files\[\] \| select\(canon_path\)\]/[]/' t_compat_paths
 mutate "a file finding counts in every directory" 's/then \.dir == \$d\n/then true\n/' t_compat_paths
 mutate "a directory without known files trusted" 's/elif any\(\$known\[\]; startswith\(\$path \+ "\/"\)\)/elif true/' t_compat_paths
