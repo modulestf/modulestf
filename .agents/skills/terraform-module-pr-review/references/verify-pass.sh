@@ -987,6 +987,7 @@ verify_side() { # tree root, module root, example directory: sets SIDEJ to one s
   if [ -z "$TFV" ]; then SIDEJ="$(side 127 "" not-run-environment "$NOTF")"; return; fi # nothing to run
   # The version recorded is the version that runs here, asked before anything else does
   CAP_QUIET_ERR=1 tf 30 "$1/$3" version -json
+  if [ $? -eq 125 ]; then SIDEJ="$(side 125 "" not-run-environment "")"; return; fi # no capture, so no other version
   if [ "$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)" != "$TFV" ]; then
     if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"
     else SIDEJ="$(side 127 "" not-run-environment "terraform printed another version in this example than the $TFV this run recorded (verify-pass.md, The terraform binary)")"; fi

@@ -1683,17 +1683,19 @@ vstaym "that leaves what the command started" 's/if \(\$was != \$g && setpgrp\(0
 v125() { # script, the step whose tf ends with 125 -> the record
   fn="$(perl -0ne 'print $1 if /\n(verify_side\(\) \{.*?\n\})\n/s' "$1")"
   W="$TMP" FN="$fn" STEP="$2" bash -c '
-    MIRROR=; TFCFG=/dev/null; TFV=1.9.8; : > "$W/out.txt"; rm -f "$W/out.txt.cap"
+    MIRROR=; TFCFG=/dev/null; TFV=1.9.8; : > "$W/out.txt"; rm -f "$W/out.txt.cap" "$W/v125.log"
     left() { echo 100; }
-    tf() { if [ "$3" = version ]; then echo "{\"terraform_version\":\"$TFV\"}" > "$W/out.txt"; return 0; fi; echo "$3" >> "$W/v125.log"; [ "$3" != "$STEP" ] || return 125; }
+    # each step is logged, so a case shows that its step was reached; version answers as the recorded one
+    tf() { echo "$3" >> "$W/v125.log"; [ "$3" != "$STEP" ] || return 125; [ "$3" != version ] || echo "{\"terraform_version\":\"$TFV\"}" > "$W/out.txt"; }
     validate() { BOXED=1; UNPROVEN=; tf 180 "$1/$2" validate; }
-    side() { echo "$3"; }; limited() { echo not-run-limit; }; classify() { CLASS=other; LINE=; }
+    side() { echo "$3${4:+ $4}"; }; limited() { echo not-run-limit; }; classify() { CLASS=other; LINE=; }
     eval "$FN"; verify_side /r m ex; echo "$SIDEJ"'
 }
-for s in init validate; do
-  rm -f "$TMP/v125.log"
+for s in version init validate; do
   check "capture: a failed capture of $s is not-run-environment" "$([ "$(v125 "$VP" "$s")" = not-run-environment ] && [ "$(tail -n 1 "$TMP/v125.log")" = "$s" ]; echo $?)"
 done
+perl -pe '$_ = "" if /^  if \[ \$\? -eq 125 \]/' "$VP" > "$TMP/vp-125.sh"
+check "capture: the mutation that reads a failed version capture as another version is caught" "$( ! cmp -s "$VP" "$TMP/vp-125.sh" && case "$(v125 "$TMP/vp-125.sh" version)" in "not-run-environment terraform printed another version"*) ;; *) false ;; esac; echo $?)"
 perl -pe '$_ = "" if /^  if \[ "\$INIT" -eq 125 \]/' "$VP" > "$TMP/vp-125.sh"
 check "capture: the mutation that grades a failed init capture is caught" "$( ! cmp -s "$VP" "$TMP/vp-125.sh" && [ "$(v125 "$TMP/vp-125.sh" init)" = init-failed ]; echo $?)"
 perl -pe '$_ = "" if /^  if \[ "\$VALID" -eq 125 \]/' "$VP" > "$TMP/vp-125.sh"

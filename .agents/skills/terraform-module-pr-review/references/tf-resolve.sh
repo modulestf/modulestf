@@ -6,7 +6,8 @@
 #
 #   bash /abs/path/tf-resolve.sh <empty-dir> [<clone>]
 #
-# Prints one line of three tab-separated fields and exits 0; exit 2 is a usage error.
+# Prints one line of three tab-separated fields and exits 0; exit 2 is a usage error or an answer that
+# cannot be written.
 #   ok       <version>  <path>     the binary, every link followed, byte for byte, and the version it prints
 #   absent   -          <message>  no terraform on PATH
 #   no       <code>     <message>  none is certain; the message names the file and can hold a local path
@@ -22,7 +23,7 @@ D=${1:-}; CLONE=${2:-}
 case "$D" in /?*) [ -d "$D" ] && [ -z "$(ls -A "$D")" ] ;; *) false ;; esac || { echo "tf-resolve.sh: not an empty directory: $D" >&2; exit 2; }
 CALLER=$PWD
 cd "$D" || exit 2
-say() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; exit 0; }
+say() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" || exit 2; exit 0; }
 no() { # code, message: plain text, while a path of an ok line keeps its bytes
   say no "$1" "$(printf '%s' "$2. Set MTF_TERRAFORM to the absolute path of the real terraform binary" | LC_ALL=C tr -c ' -~' '?')"
 }
@@ -32,9 +33,16 @@ exe() { [ -f "$1" ] && [ -x "$1" ]; }
 native() { # an ELF or Mach-O file, by its first four bytes
   case "$(od -An -N4 -tx1 "$1" 2> /dev/null | tr -d ' \n')" in 7f454c46 | cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | cafebabf) ;; *) return 1 ;; esac
 }
+# facts_run gives a program a process group of its own, which outlives a resolver that is killed. So a
+# process in that group watches the resolver, ends the group once it is gone, and goes with the manager.
+WATCH_PL='my $r = shift; my $m = $$;
+if (!(fork // 1)) { close $_ for *STDIN, *STDOUT, *STDERR; while (getppid == $m) { kill "KILL", 0 unless kill 0, $r; select undef, undef, undef, 0.2 } exit }
+exec @ARGV; exit 127'
 version_of() { # binary: the version it prints with PATH and a new empty HOME alone
-  local h v; h="$(mktemp -d "${TMPDIR:-/tmp}/tfr.XXXXXX")" || return 1
-  v="$(FACTS_RUN_NOERR=1 facts_run "$LIMIT" 65536 env -i PATH="$PATH" HOME="$h" CHECKPOINT_DISABLE=1 "$1" version -json | jq -r '.terraform_version | strings' 2> /dev/null)"
+  local h v o; h="$(mktemp -d "${TMPDIR:-/tmp}/tfr.XXXXXX")" || return 1
+  # one whole answer: a capture that failed can leave valid JSON with another value
+  o="$(FACTS_RUN_NOERR=1 facts_run "$LIMIT" 65536 perl -e "$WATCH_PL" $$ env -i PATH="$PATH" HOME="$h" CHECKPOINT_DISABLE=1 "$1" version -json)" &&
+    v="$(printf '%s\n' "$o" | jq -rs 'if length == 1 then .[0].terraform_version | strings else empty end' 2> /dev/null)" || v=
   case "$h" in */tfr.??????) rm -rf -- "$h" ;; esac
   printf '%s\n' "$v" | grep -Ex '[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*'
 }
@@ -125,14 +133,10 @@ exe "$C" || no no-manager "$F looks like a shim of $K, and $K itself is not foun
 own || no ambiguous "$F looks like a shim of $K, but is not one this check knows, whole and in $K's own installation"
 export TFENV_AUTO_INSTALL=false TENV_AUTO_INSTALL=false MISE_AUTO_INSTALL=false
 LATE=; Q=
-# facts_run gives a program a process group of its own, which outlives a resolver that is killed. So a
-# process in that group watches the resolver, ends the group once it is gone, and goes with the manager.
-WATCH_PL='my $r = shift; my $m = $$;
-if (!(fork // 1)) { close $_ for *STDIN, *STDOUT, *STDERR; while (getppid == $m) { kill "KILL", 0 unless kill 0, $r; select undef, undef, undef, 0.2 } exit }
-exec @ARGV; exit 127'
 query() { # arguments: the manager's answer in Q; a manager that gives none in time is not asked again
   [ -z "$LATE" ] || return 1
-  Q="$(FACTS_RUN_NOERR=1 facts_run "$LIMIT" 65536 perl -e "$WATCH_PL" $$ "$C" "$@")"; [ $? != 124 ] || { LATE=1; return 1; }
+  Q="$(FACTS_RUN_NOERR=1 facts_run "$LIMIT" 65536 perl -e "$WATCH_PL" $$ "$C" "$@")"
+  case $? in 124) LATE=1; return 1 ;; 12[5-9] | 1[3-9]? | 2??) return 1 ;; esac # above 124 the capture or the process failed
 }
 ask() { # the binary the manager names for this directory, native, or nothing; tfenv and tenv name a version only
   local b='' v=''
