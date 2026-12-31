@@ -2929,7 +2929,9 @@ rows() { # stop, ask or free, then rows "<rule or ->;<file>;<line>;<summary>;<re
   perl -0pi -e 's/>= 1\.5/>= 1.5.7/; s/\z/\nlocals {\n  instances = 0\n  name      = "x"\n}\n\nmodule "this" {\n  source = ".\/x"\n}\n\nprovider "aws" {\n  region = "x"\n}\n/' "$RUN/clone/versions.tf"
   fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
   printf '%s\n' "$L" > "$TMP/rows.json"; fr compare "$RUN" --round 1 --findings "$TMP/rows.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
-  GATE; rc=$?; PUSH > "$TMP/p.out" 2>&1; PUSH --confirm-findings "${ids#,}x" >> "$TMP/p.out" 2>&1; [ "$want" != stop ] || PUSH --confirm-findings "${ids#,}" >> "$TMP/p.out" 2>&1
+  GATE; rc=$?
+  [ "$want" = free ] || { PUSH > "$TMP/p.out" 2>&1; PUSH --confirm-findings "${ids#,}x" >> "$TMP/p.out" 2>&1; } # with nothing to confirm a push would land
+  [ "$want" != stop ] || PUSH --confirm-findings "${ids#,}" >> "$TMP/p.out" 2>&1
   [ ! -e "$RUN/pushed.json" ] && { if [ "$want" = stop ]; then [ "$rc" != 0 ]; else [ "$rc" = 0 ]; fi; } || { echo "gate or push, $want"; cat "$TMP/gate.last"; return 1; }
   n=0
   for r in "$@"; do
