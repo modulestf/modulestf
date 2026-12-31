@@ -3581,7 +3581,7 @@ t_owner_() { # after a push the user's answers that keep the pull request are a 
 t_owner() { pilot t_owner_; }
 run t_owner "owner decisions: after a push alone, the answers that keep the pull request are a private file the review's own reader takes for that head and user and no other; checks says what a later review takes, how to run it and what it may ask again, without the user's words"
 t_owner_more_() { # which answers go in: by what the round did, the rule, the block, the caps; a run with none, a push that did not land, a file that fails the check
-  local R f
+  local R f; OWNER_AT="what a round did with each answer"
   R="$(JL -n -r 'include "fix-run"; def d($i; $k; $rm): {kind: "decision", item: "F-\($i)", basis: 0, rounds: 0, choice: "c\($i)", remove: $rm, keep: $k, keep_inputs: false, text: "t", fingerprint: (["r.a", "main.tf", "x\($i)", "LOW"] | tojson)};
     def s($i; $w): {id: "F-\($i)", fingerprint: null, round: 1, done: true, counted: true, decision: $w, reason: null, question: null};
     {records: [d(1; []; []), d(2; ["a"]; []), d(3; []; []), d(4; []; []), d(5; []; ["b"]), d(6; []; []), (d(6; []; []) | .choice = "again"), (d(7; []; []) | .fingerprint = null), d(8; []; []), d(10; []; ["z"]), d(11; ["z"]; []), d(12; []; []), d(13; []; [])],
@@ -3589,27 +3589,32 @@ t_owner_more_() { # which answers go in: by what the round did, the rule, the bl
     | . as $l | in_force | owner_candidates | (if length + 1 == ($l.records | length) then empty else "lost" end), (.[] | "\(.item) \(.acted)")')"
   [ "$R" = "$(printf '%s\n' 'F-1 null' 'F-2 null' 'F-3 a round edited the code on this answer' 'F-4 the round closed the finding as already-addressed, not on this answer' 'F-5 the answer lets an address go' 'F-6 null' \
     'F-7 an answer on a comment, and the review reads findings' 'F-8 no round carried the answer out' 'F-10 a later answer took part of it back' 'F-11 null' 'F-12 the round closed the finding as duplicate, not on this answer' 'F-13 no round carried the answer out')" ] || { echo "$R"; return 1; }
+  OWNER_AT="the rule, the block and the caps"
   R="$(JL -n -r 'include "fix-run"; def a($i; $r; $b; $s; $w; $f): {item: "F-\($i)", rule_id: $r, file: "main.tf", address: $b, severity: $s, choice: "c", keep: [], remove: [], round: 1, acted: $w, named: ($b != "locals"), fits: $f};
     {rules: ["r.a"], answers: [a(1; "r.a"; "x"; "HIGH"; null; true), a(2; "r.b"; "x"; "HIGH"; null; true), a(3; "r.a"; "y"; "CRITICAL"; null; true), a(4; "r.a"; ""; "LOW"; null; true), a(7; "r.a"; "w"; "LOW"; "why"; true), a(8; "r.a"; "v"; "LOW"; null; false), a(9; "r.a"; "locals"; "LOW"; null; true)]}
     | (owner_split | (.take[] | .item), (.left[] | "\(.item) \(.why)")),
       ({rules: ["r.a"], answers: [range(23) | a(.; "r.a"; "b\(.)"; "LOW"; null; true)]} | owner_split | "\(.take | length) \(.left | length) \(.left | map(.why) | unique | join(","))"),
       ({rules: ["r.a"], answers: [range(3) | a(.; "r.a"; "b\(.)"; "LOW"; null; true) | .keep = ["k" * 25000]]} | owner_split | "\(.take | length) \(.left | length) \(.left | map(.why) | unique | join(","))")')"
   [ "$R" = "$(printf '%s\n' F-1 'F-2 the review takes no decision on this rule' 'F-3 a CRITICAL finding is always asked again' 'F-4 the finding names no block' 'F-7 why' "F-8 it does not fit the file's form" 'F-9 its block has no name of its own, and a file can hold two of them' '20 3 the file is full' '2 1 the file is full')" ] || { echo "$R"; return 1; }
+  OWNER_AT="words a later answer took back"
   # "Remove the alarm", then "keep it" on another finding: the words taken back are in no file.
   sq1_run && fr decide "$RUN" --item F-002 --choice "Remove the alarm, OLD words." --remove "$ALARM" > /dev/null 2>&1 && fr decide "$RUN" --item F-004 --choice "Keep the alarm and expose its ARN." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output &&
     sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
   sq_has "$TMP/p.out" 'the next review may ask again: 2' '  F-002 scope.boundary main.tf resource "aws_cloudwatch_metric_alarm" "dlq": a later answer took part of it back' '  F-004 coverage.attribute-not-output main.tf: the review takes no decision on this rule' &&
     sq_not "$TMP/p.out" 'owner decisions:' 'OLD' && [ ! -e "$OUT/owner-decisions.json" ] && sq_end || { cat "$TMP/p.out"; return 1; }
+  OWNER_AT="a finding of the rule that names no block"
   # The last review has another finding of the rule in the file: one that names no block takes no answer, so this one is written; one on
   # the same block, where round 0 held two of them, would take it, so it is not.
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
     jq -c '[.[0] | .id = "F-007" | .summary = "The module does two jobs." | .suggested_fix = "Split it."]' <<< "$SQ0" > "$TMP/f7.json" && sq_compare 1 "$TMP/f7.json" && GATE && sq_has "$TMP/gate.last" '  not taken over: your answer on F-002: Keep it.' && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
   grep -q '^owner decisions: 1 kept as you decided, in ' "$TMP/p.out" && ! grep -q 'may ask again' "$TMP/p.out" && sq_end || { cat "$TMP/p.out"; return 1; }
+  OWNER_AT="another finding on the same block"
   local one="$SQ0" SQ0="$(jq -c '. + [.[0] | .id = "F-003" | .summary = "The alarm is a second concern."]' <<< "$SQ0")"
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-003", "decision": "needs-decision"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
     jq -c '[.[0] | .id = "F-007" | .summary = "The module does two jobs."]' <<< "$SQ0" > "$TMP/f7.json" && sq_compare 1 "$TMP/f7.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
   sq_has "$TMP/p.out" 'the next review may ask again: 1' '  F-002 scope.boundary main.tf resource "aws_cloudwatch_metric_alarm" "dlq": the review would take it for another finding' && [ ! -e "$OUT/owner-decisions.json" ] && sq_end || { cat "$TMP/p.out"; return 1; }
   SQ0="$one"
+  OWNER_AT="another receipt of the push"
   # The finding itself back in the last review: the answer is matched to it and written, and the one it replaced is in no list. Then another receipt: nothing is written, the good file stays.
   for f in trust head; do
     sq1_run && fr decide "$RUN" --item F-002 --choice "Not sure, OLD." > /dev/null 2>&1 && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
@@ -3619,17 +3624,19 @@ t_owner_more_() { # which answers go in: by what the round did, the rule, the bl
     fr checks "$RUN" > "$TMP/k.out" 2>&1; cmp -s "$OUT/owner-decisions.json" "$TMP/good.json" || { echo "$f"; cat "$TMP/k.out"; return 1; }
     if [ "$f" = trust ]; then grep -q 'a trust file differs from its recorded digest' "$TMP/k.out" && [ ! -e "$RUN" ]; else sq_has "$TMP/k.out" 'owner decisions: not written, so the next review may ask again for what you decided' && sq_end; fi || { echo "$f"; cat "$TMP/k.out"; return 1; }
   done
+  OWNER_AT="no answer of the user"
   # No answer of the user: no file and no line. A push whose remote ref does not follow: none either, though the user decided.
   sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "C-801", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && PUSH > "$TMP/p.out" 2>&1 && fr checks "$RUN" > "$TMP/k.out" 2>&1; ! grep -q 'owner decisions\|may ask again' "$TMP/p.out" "$TMP/k.out" && [ ! -e "$OUT/owner-decisions.json" ] && sq_end || { cat "$TMP/k.out"; return 1; }
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE || return 1
-  f="$OUT/owner-decisions.json"; cp "$BIN/gh" "$TMP/gh.keep"; perl -pi -e 's/^(if \[\[ "\$ep" =~ .*\/git\/ref\/heads\/.*; then)$/$1 exit 1;/' "$BIN/gh"; cmp -s "$BIN/gh" "$TMP/gh.keep" && return 1
+  OWNER_AT="a push whose remote ref does not follow"; f="$OUT/owner-decisions.json"; cp "$BIN/gh" "$TMP/gh.keep"; perl -pi -e 's/^(if \[\[ "\$ep" =~ .*\/git\/ref\/heads\/.*; then)$/$1 exit 1;/' "$BIN/gh"; cmp -s "$BIN/gh" "$TMP/gh.keep" && return 1
   PUSH > "$TMP/p.out" 2>&1; fr checks "$RUN" > "$TMP/k.out" 2>&1; cp "$TMP/gh.keep" "$BIN/gh"
   sq_has "$TMP/p.out" 'remote ref: does not equal the pushed SHA; stop and report' && ! grep -q 'owner decisions' "$TMP/p.out" "$TMP/k.out" && [ ! -e "$f" ] || { cat "$TMP/p.out" "$TMP/k.out"; return 1; }
+  OWNER_AT="a file the reader refuses"
   # The ref read right, and a file that would fail the reader's check: not written, said so, and checks still answers.
-  chmod u+w "$RUN/pushed.json"; jq '.remote_ok = true' "$RUN/pushed.json" > "$TMP/pj" && cat "$TMP/pj" > "$RUN/pushed.json"; jq '.token.id = 0' "$RUN/state.json" > "$TMP/st" && cp "$RUN/state.json" "$TMP/st.keep" && chmod u+w "$RUN/state.json" && cat "$TMP/st" > "$RUN/state.json" && retrust
+  chmod u+w "$RUN/pushed.json"; jq '.remote_ok = true' "$RUN/pushed.json" > "$TMP/pj" && cat "$TMP/pj" > "$RUN/pushed.json"; jq '.token.id = 0' "$RUN/state.json" > "$TMP/no-user.json" && chmod u+w "$RUN/state.json" && cat "$TMP/no-user.json" > "$RUN/state.json" && retrust
   fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'owner decisions: not written, so the next review may ask again for what you decided' && grep -q '^checks: ' "$TMP/k.out" && [ -z "$(ls "$OUT" | grep '^owner-decisions')" ] && sq_end || { cat "$TMP/k.out"; ls "$OUT"; return 1; }
 }
-t_owner_more() { pilot t_owner_more_; }
+t_owner_more() { pilot t_owner_more_ || { echo "failed at: $OWNER_AT"; return 1; }; }
 run t_owner_more "owner decisions: every answer is in the file or in the list with its reason; words a later answer took back, and an answer the review would take for another finding, are not written; another receipt of the push writes nothing and keeps the good file; none with no answer, with no landed push or when the reader's check fails"
 # --- The final review, the public text and what a reviewer leaves behind ---------------------------
 FMED='[{"id": "F-001", "rule_id": "structure.q", "severity": "MEDIUM", "file": "variables.tf", "line": 6, "summary": "The size has no unit.", "suggested_fix": "Name it."}]'
