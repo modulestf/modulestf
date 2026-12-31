@@ -76,7 +76,9 @@ EOF
 tool gh << 'EOF'
 #!/bin/sh
 case "$1" in
-  auth) [ "$*" = "auth status --hostname github.com" ] || exit 9; exit "${GH_AUTH:-0}" ;;
+  auth) [ "$*" = "auth status --hostname github.com" ] || exit 9
+    [ -z "${GH_HANG-}" ] || { echo "$$" > "$STUB_LOG.child"; exec sleep 300 > /dev/null 2>&1; }
+    exit "${GH_AUTH:-0}" ;;
   api)
     if [ "${2-}" = --help ]; then
       echo "Usage: gh api <endpoint> [flags]"
@@ -127,8 +129,8 @@ touch "$2/probe-was-here"
 if [ "${PROBE:-ok}" = ok ]; then echo "canary: denied"; echo "sandbox proven ${SBX_NAME:-sandbox-exec}"; exit 0; fi
 [ "${PROBE-}" = empty ] && exit 1
 [ "${PROBE-}" = status ] && { echo "sandbox proven sandbox-exec"; exit 1; }
-if [ "${PROBE-}" = tidy ]; then # what the probe made outside its run directory goes with its own TERM trap
-  : > "$STUB_LOG.sock"; trap 'rm -f "$STUB_LOG.sock"; exit 143' TERM; echo $$ > "$STUB_LOG.child"; sleep 300 > /dev/null 2>&1; exit 1
+if [ "${PROBE-}" = tidy ]; then # what the probe made outside its run directory goes with its own TERM trap, which takes a moment
+  : > "$STUB_LOG.sock"; trap 'sleep 0.5; rm -f "$STUB_LOG.sock"; exit 143' TERM; echo $$ > "$STUB_LOG.child"; sleep 300 > /dev/null 2>&1; exit 1
 fi
 if [ "${PROBE-}" = hang ]; then # a child in the probe's process group, then a wait that holds no output
   sleep 300 > /dev/null 2>&1 &
@@ -364,6 +366,16 @@ c_probe_int() { # Ctrl-C: INT to the doctor's group ends the probe's group and t
   [ -z "$child" ] || kill $child 2> /dev/null
   return "$s"
 }
+c_limit_int() { # Ctrl-C during a check that runs in the foreground: its command goes too, at once and not at the limit of 30 seconds
+  local child s=1; rm -f "$TMP/log.child"
+  go bg=1 GH_HANG=1 ${INT_WITH-}
+  for _ in $(seq 100); do [ -s "$TMP/log.child" ] && break; sleep 0.1; done
+  child="$(cat "$TMP/log.child" 2> /dev/null)"
+  kill -INT -- "-$BGPID"; ended 10
+  [ "$RC" = 130 ] && [ -n "$child" ] && ! alive "$child" && s=0
+  [ -z "$child" ] || kill "$child" 2> /dev/null
+  return "$s"
+}
 GNU_TIMEOUT="" # GNU coreutils timeout under either name, where installed, for the case below
 for t in timeout gtimeout; do
   p="$(command -v "$t")" && "$p" --version 2>&1 < /dev/null | grep -q 'GNU coreutils' && { GNU_TIMEOUT="$p"; break; }
@@ -371,7 +383,7 @@ done
 [ -z "$GNU_TIMEOUT" ] || { mkdir -p "$TMP/t/timeout"; ln -s "$GNU_TIMEOUT" "$TMP/t/timeout/timeout"; }
 c_probe_int_timeout() { # the same with GNU timeout first on PATH, which limit must not take
   [ -n "$GNU_TIMEOUT" ] || { echo "note no GNU timeout installed, c_probe_int_timeout skipped"; return 0; }
-  INT_WITH=with=timeout c_probe_int
+  INT_WITH=with=timeout c_probe_int && INT_WITH=with=timeout c_limit_int
 }
 c_tmpdir() { go TMPDIR=/nonexistent/tmp; [ "$RC" = 2 ] && has "doctor: TMPDIR is not a writable directory" && ! grep -q '^probe' "$TMP/log"; }
 c_tmpdir_ro() { # refused at the start, before any check line
@@ -541,7 +553,7 @@ c_bash32() { # the script parses and runs its version checks under the shell mac
 
 CASES="c_ready c_bash_old c_git c_jq_missing c_jq_broken c_needs_jq c_needs_perl c_tf_empty c_jq_old c_jq_min c_perl c_curl c_nobrew c_apt c_apt_root c_noapt c_terraform c_terraform_linux
 c_gh_missing c_gh_nobrew c_gh_linux c_gh_no_slurp c_gh_no_slurp_linux c_gh_no_slurp_other c_gh_slurp_ok c_gh_noanswer c_gh_badtype c_gh_botlogin c_gh_multiline c_gh_logout c_gh_bot c_ci c_ci_actions c_ci_runid c_facts_absent c_inst_fix_space c_inst_fix_apos c_facts_pin_nofeat c_pin_empty c_facts_other c_facts_old c_facts_nofeat c_no_sbx_os c_sbx_missing c_bwrap_missing c_bwrap_unproven c_bwrap_perm c_loopback c_other_perm c_proc_masked c_no_userns c_setuid_hint c_probe_ctrl
-c_sbx_unproven c_probe_empty c_probe_status c_probe_tidy c_probe_term c_probe_int c_tmpdir c_tmpdir_ro c_probe_int_timeout c_probe_timeout c_timeout_unused c_probe_orphan c_probe_deaf c_probe_killed c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
+c_sbx_unproven c_probe_empty c_probe_status c_probe_tidy c_probe_term c_probe_int c_limit_int c_tmpdir c_tmpdir_ro c_probe_int_timeout c_probe_timeout c_timeout_unused c_probe_orphan c_probe_deaf c_probe_killed c_probe_dir c_docker c_docker_absent c_plan_ok c_plan_fail c_plan_silent c_aws_v1 c_no_plan c_install c_install_fail c_usage c_mcp c_bash32"
 for c in $CASES; do "$c"; r=$?; [ "$r" = 0 ] || { echo "--- $c"; cat "$TMP/out"; }; check "$c" "$r"; done
 
 r=0; n=0
@@ -658,7 +670,8 @@ mutate "a probe killed before it can clean up" 's/kill "TERM", -\$pid;/kill "KIL
 mutate "the probe's supervisor in the foreground" 's/(probe "\$2" > [^\n]*) &\n  wait "\$!"; rc=/$1; rc=/' c_probe_tidy
 mutate "a signal to the doctor not passed on to the supervisor" 's/kill -TERM "\$!"; //' c_probe_term
 mutate "the supervisor not waited for after the signal" 's/(kill -TERM "\$!";) wait "\$!";/$1/' c_probe_tidy
-mutate "no INT handler in limit" 's/^    \$SIG\{INT\} = sub[^\n]*\n//m' c_probe_int
+mutate "no INT handler in limit" 's/^    \$SIG\{INT\} = sub[^\n]*\n//m' c_limit_int
+mutate "no TERM handler in limit" 's/^    \$SIG\{TERM\} = sub[^\n]*\n//m' c_probe_term
 mutate "the probe given a run directory of another shape" 's/\/pr-review\.XXXXXX/\/doctor.XXXXXX/' c_probe_dir
 mutate "the probe directory kept" 's/rm -rf -- "\$d"; \}; d=""; \}/:; }; d=""; }/' c_probe_dir
 mutate "docker info not run" 's/limit 30 docker info > \/dev\/null 2>&1/true/' c_docker
@@ -673,8 +686,8 @@ mutate "the role ARN partition of prepare" 's/\^arn:aws\(-\[a-z\]\+\)\*:/^arn:aw
 mutate "an empty --profile or --role-arn taken without --plan" 's/\[ -z "\$given" \]/[ -z "\$profile\$role" ]/' c_usage
 mutate "an empty, . or .. install segment taken" 's/^  case "\$install\/" in[^\n]*\n//m' c_usage
 mutate "a multi-line gh api user answer taken" 's/^    case "\$id" in[^\n]*\n//m' c_gh_multiline
-mutate "a timeout on PATH taken" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_timeout_unused
-[ -z "$GNU_TIMEOUT" ] || mutate "GNU timeout taken, out of the foreground group" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_probe_int_timeout
+mutate "a timeout on PATH taken" 's/^limit\(\) \{ /limit() { if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi; /m' c_timeout_unused
+[ -z "$GNU_TIMEOUT" ] || mutate "GNU timeout taken, out of the foreground group" 's/^limit\(\) \{ /limit() { if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi; /m' c_probe_int_timeout
 mutate "the probe output read through a pipe" 's/^  "\$\{LIMIT\[@\]\}" 360 bash -c [^\n]*\n  wait "\$!"; rc=\$\?;/  out="\$(limit 360 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out";/m' c_probe_orphan
 mutate "the exit status ignores failures" 's/^echo "doctor: \$fails check\(s\) failed"; exit 1$/echo "doctor: \$fails check(s) failed"; exit 0/m' c_git
 mutate "a bash below the minimum taken" 's/else bad bash "\$\{v:-not installed\}/else note bash "\${v:-not installed}/' c_bash_old
