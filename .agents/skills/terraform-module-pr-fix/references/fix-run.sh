@@ -11,7 +11,7 @@
 #   fix-run.sh items <run> --plan <dir>  the same from a pr-review plan.json, after its pin check
 #   fix-run.sh apply <run> --item <id>   the user named an item to apply
 #   fix-run.sh decisions <run>           each decision that waits for the user, with its options
-#   fix-run.sh decide <run> --item <id> --choice <the user's words> [--remove <address>]... [--keep <address>]... [--keep-inputs]   records the user's choice
+#   fix-run.sh decide <run> --item <id> --choice <the user's words> [--remove <address>]... [--keep <address>]... [--keep-inputs] [--replaces <id>]...   records the user's choice
 #   fix-run.sh drafts <run>              after the loop: the task for one reply draft per comment item, on the final tree
 #   fix-run.sh round <run>               starts the next round: its items, edit rule and task
 #   fix-run.sh wrappers <run> --round <n>   the staging check and the wrapper versions.tf files
@@ -519,6 +519,7 @@ findings_at() { # round: its findings, repository-relative; from round 1 on, the
 decisions() { # the log of the answers (fix-run.jq): decide and compare add to it, nothing changes it
   if [ -f "$RUN/decisions.json" ]; then cat "$RUN/decisions.json"; else echo '[]'; fi
 }
+carried_ids() { decisions | jq -c '[.[] | select(.kind == "carry") | .item]'; } # the findings of the run that took an answer over
 said() { # every round's dispositions as rows (in_force in fix-run.jq), a refused round's among them, as JSON
   local k dn ct
   : > "$RUN/said.tmp"
@@ -608,7 +609,7 @@ cmd_decisions() {
   rm -f "$RUN/od.tmp"
 }
 cmd_decide() {
-  local id="" ch="" ki=false rm=() kp=() x last n
+  local id="" ch="" ki=false rm=() kp=() rp=() x last n
   while [ $# -gt 0 ]; do
     case "$1" in
       --item) id="${2-}"; shift 2 || die "--item needs a value" ;;
@@ -616,6 +617,7 @@ cmd_decide() {
       --remove) rm+=("${2-}"); shift 2 || die "--remove needs a value" ;;
       --keep) kp+=("${2-}"); shift 2 || die "--keep needs a value" ;;
       --keep-inputs) ki=true; shift ;;
+      --replaces) rp+=("${2-}"); shift 2 || die "--replaces needs a value" ;;
       *) die "unexpected argument" ;;
     esac
   done
@@ -632,7 +634,7 @@ cmd_decide() {
   round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
   # The user may name the id an earlier round showed. What the tree already holds is not taken back in this run (write-path.md, Decisions).
   in_force gone || fail "${FACTS_NO:-the decisions cannot be read}"
-  J -c --slurpfile f "$RUN/in-force.json" --slurpfile g "$RUN/ledger/gone" --arg id "$id" 'include "fix-run"; take($f[0]; $id; $ARGS.positional; $g[0])' "$RUN/di.tmp" \
+  J -c --slurpfile f "$RUN/in-force.json" --slurpfile g "$RUN/ledger/gone" --arg id "$id" --argjson also "$(printf '%s\n' ${rp[@]+"${rp[@]}"} | jq -R . | jq -s -c 'map(select(. != ""))')" 'include "fix-run"; take($f[0]; $id; $ARGS.positional; $g[0]; $also)' "$RUN/di.tmp" \
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/new.tmp" || fail "the decision cannot be read"
   ! jq -e '.refuse' "$RUN/new.tmp" > /dev/null || fail "$(jq -r '.refuse' "$RUN/new.tmp")"
   jq -r --arg l "$last" 'select(.was) | "note: \(.was) is \(.id) since round \($l)"' "$RUN/new.tmp"; id="$(jq -r '.id' "$RUN/new.tmp")"
@@ -648,6 +650,7 @@ cmd_decide() {
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
   trust_record
   echo "decided: $id: $ch"
+  J -r --arg r "$RUN" 'include "fix-run"; .id as $i | .others[] | "also stands on this block: your answer on \(.item | shown): \(.choice | shown); both bind the round. When the user says that the new one takes its place: decide \($r) --item \($i | shown) --choice <the user\u0027s words> --replaces \(.item | shown)"' "$RUN/new.tmp"
   permissions
   [ "$ki" = true ] || ! jq -e --arg id "$id" 'any(.[]; .id == $id and .person)' "$RUN/di.tmp" > /dev/null ||
     echo "note: $id changes the inputs of a module with a generated wrapper, so no round carries it out: a person does, with the terraform_wrapper_module_for_each hook"
@@ -665,7 +668,7 @@ cmd_round() {
   # Rounds are judged in order: the next one starts from the review of this one, and so do the answers it takes over.
   for k in 1 2 3; do
     [ -d "$RUN/rounds/$k" ] && round_done "$k" && [ ! -f "$RUN/rounds/$k/review.json" ] || continue
-    fail "round $k has its work in the tree and no review has judged it, so round $n cannot start; next: verify $RUN --round $k, the reviewer, then compare $RUN --round $k --findings <file>"
+    fail "round $k has its work in the tree and no review has judged it, so round $n cannot start; next: verify $RUN --round $k, the reviewer, then compare $RUN --round $k --findings <file>. When compare refuses, correct what it names, a new review of the round included, and run it again; a round that cannot be compared ends this run: cleanup $RUN and start a new one"
   done
   last="$(last_reviewed)"
   # A decision the user made after the last review reopens a stopped loop, within the round limit.
@@ -1800,11 +1803,12 @@ gate_check() {
   # fix had left alone, and each unattributed one of MEDIUM or higher, whatever its attribution.
   J -c --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" 'include "fix-run"; (([$pin[0][], .late[]?] | map(fp(""))) + $lb) as $p
     | [.attributable[] | select(fp("") | IN($p[])) | .id]' "$RUN/rounds/$last/review.json" > "$r/held.json" || echo "the open findings cannot be listed"
-  J -r --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" --argjson pv "$(proven "$last")" 'include "fix-run"; .attributable as $all
+  J -r --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$last")" --argjson pv "$(proven "$last")" --argjson ca "$(carried_ids)" 'include "fix-run"; .attributable as $all
     | (([$pin[0][], .late[]?] | map(fp(""))) + $lb) as $p
-    | [.attributable[] | select(fp("") | IN($p[]))] as $held | [.unattributed[] | select(.severity | open_sev)] as $un
+    # A finding that took an answer over is shown whole in the block of that answer, so not here too.
+    | def own_words: select(.id | IN($ca[]) | not) | finding_text; [.attributable[] | select(fp("") | IN($p[]))] as $held | [.unattributed[] | select(.severity | open_sev)] as $un
     | ([$held[] | select(.severity | open_sev)] + $un | select(length > 0) | "not mergeable: \(length) blocking " + (if length == 1 then "finding" else "findings" end) + " that the fix is not known to have caused still open; the push does not fix " + (if length == 1 then "it" else "them" end)),
-      ($held | held_lines($pv; $all; finding_text)), ($un[] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)", finding_text)' "$RUN/rounds/$last/review.json" > "$r/late.txt" || echo "the open findings cannot be listed"
+      ($held | held_lines($pv; $all; own_words)), ($un[] | "unattributed: \(.rule_id) \(.file | shown) \(.severity)", own_words)' "$RUN/rounds/$last/review.json" > "$r/late.txt" || echo "the open findings cannot be listed"
   # The push precondition: at least one item resolved, no MEDIUM or higher introduced.
   local disp='[]' k
   disp="$(counted_table dispositions.json)" || disp='[]'
@@ -1825,6 +1829,7 @@ decided_lines() {
       (if .state == "replaced" then "  replaced by a later decision"
        elif .state == "held" then "  carried out" + (if .row == null then "" else "; round \(.row.round): \(.row.decision)" end)
        elif .state == "open" then "  not carried out" + (if .row.reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
+       elif .row.decision == "apply" then "  round \(.row.round) edited the code on this answer; whether the finding is still open is said above"
        else "  round \(.row.round): \(.row.decision)" end),
       (.remove[] | "  may remove, as decided: \(shown)"), (.lost[] | (if .was == "keep" then "  no longer keeps" else "  no longer lets go" end) + ", by a later decision: \(.address | shown)")' "$RUN/in-force.json"
 }
@@ -1927,7 +1932,7 @@ cmd_gate() {
     # Uncapped: the user decides the push with every finding it leaves open, and every decision, in view.
     cat "$RUN/gate/late.txt"
     # What the last review still says and no line above names: a LOW, and what somebody has to look up.
-    J -r --slurpfile h "$RUN/gate/held.json" 'include "fix-run"; (.attributable[] | select(.severity == "LOW" and (.id | IN($h[0][]) | not)) | "still open: \(.id) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " LOW", finding_text),
+    J -r --slurpfile h "$RUN/gate/held.json" --argjson ca "$(carried_ids)" 'include "fix-run"; (.attributable[] | select(.severity == "LOW" and (.id | IN($h[0][]) | not)) | "still open: \(.id) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " LOW", (select(.id | IN($ca[]) | not) | finding_text)),
       ((.attributable + .unattributed)[] | select(.rule_id | IN("review.check-not-run", "review.verification-incomplete")) | "to look up: \(.id) \(.file | shown): \(.summary[0:160] | shown)")' "$RUN/rounds/$last/review.json"
     callers "$(G write-tree)"
     decided_lines
@@ -1937,7 +1942,7 @@ cmd_gate() {
     J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile i "$RUN/gate/items.json" 'include "fix-run"; carried_over($i[0]; $no; $r)' "$RUN/in-force.json"
     open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
       + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end),
-      (select(.source == "finding") | (.text | split("\n")[] | "  | " + shown), (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
+      (select(.source == "finding") | (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
     refused_removals | sed 's/^/removal refused at commit, not made: /'
     wrapper_dirs HEAD | awk '{ l = l (NR > 1 ? ", " : "") $0 } END { if (NR) print "not validated: " l ", which no step of this run validates" }'
   fi
