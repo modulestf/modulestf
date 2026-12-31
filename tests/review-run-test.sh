@@ -184,14 +184,18 @@ case "$1" in
   version) echo '{"terraform_version":"1.9.8","platform":"darwin_arm64"}' ;;
   init) exit 0 ;;
   validate)
-    # EV_MARK: wait up to EV_TRIES tenths of a second for the ladder stub's marker, and record seeing it
-    if [ -n "${EV_MARK:-}" ]; then
-      i=0; while [ ! -e "$EV_MARK" ] && [ "$i" -lt "${EV_TRIES:-100}" ]; do sleep 0.1; i=$((i + 1)); done
+    # ev-mark.path beside this stub, since terraform gets no variable of the caller's: wait up to 5
+    # tenths of a second for the ladder stub's marker, and record seeing it
+    EV_MARK="$(cat "${0%/*}/ev-mark.path" 2> /dev/null)"
+    if [ -n "$EV_MARK" ]; then
+      touch "$EV_MARK.waited"; i=0; while [ ! -e "$EV_MARK" ] && [ "$i" -lt 5 ]; do sleep 0.1; i=$((i + 1)); done
       [ ! -e "$EV_MARK" ] || touch "$EV_MARK.seen"
     fi
     [ ! -f validate.fail ] || { echo "Error: stub failure"; exit 1; } ;;
 esac
 EOF
+unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
+bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$TMP/bin/terraform" "$TMP/bin/terraform" || exit 1
 # mtf-facts: `depth` prints the depth DEPTH_STUB names for the real depth.sh, `affected` a document
 # depth.sh accepts (verify-pass.sh finds it invalid and selects every example), anything else fails.
 cat > "$TMP/bin/mtf-facts" <<'EOF'
@@ -1390,10 +1394,10 @@ check "handover at focused accepts a skipped schema" "$([ $? = 0 ] && [ "$(cat "
 run_rr cleanup "$RUN" > /dev/null
 
 DEPTH_STUB=deep prep
-rm -f "$TMP/ev-mark" "$TMP/ev-mark.seen"
-EV_MARK="$TMP/ev-mark" EV_TRIES=5 run_rr evidence "$RUN" > "$TMP/e.out"
+rm -f "$TMP"/ev-mark*; echo "$TMP/ev-mark" > "$TMP/bin/ev-mark.path"
+EV_MARK="$TMP/ev-mark" run_rr evidence "$RUN" > "$TMP/e.out"
 check "evidence at deep: verify runs first, alone, and ends before the plan chain reaches ladder" \
-  "$([ $? = 0 ] && [ -e "$TMP/ev-mark" ] && [ ! -e "$TMP/ev-mark.seen" ] && [ -f "$RUN/verify.json" ] && [ -f "$RUN/behaviour/record.txt" ] &&
+  "$([ $? = 0 ] && [ -e "$TMP/ev-mark" ] && [ -e "$TMP/ev-mark.waited" ] && [ ! -e "$TMP/ev-mark.seen" ] && [ -f "$RUN/verify.json" ] && [ -f "$RUN/behaviour/record.txt" ] &&
      grep -qE '^evidence: depth deep, done \([0-9]+s\)$' "$TMP/e.out"; echo $?)"
 check "evidence at deep: the outputs print in step order, at most 30 lines" \
   "$([ "$(sed -n -E 's/^(schema|verify|plan|skip-coverage|ladder): .*/\1/p' "$TMP/e.out" | uniq | tr '\n' ' ')" = 'schema verify plan skip-coverage ladder ' ] &&
@@ -1403,12 +1407,12 @@ check "evidence at deep: handover accepts the run" "$([ $? = 0 ]; echo $?)"
 run_rr cleanup "$RUN" > /dev/null
 
 DEPTH_STUB=deep prep
-rm -f "$TMP/ev-mark" "$TMP/ev-mark.seen"; echo laptop > "$RUN/state/mode"
-EV_MARK="$TMP/ev-mark" EV_TRIES=5 run_rr evidence "$RUN" > "$TMP/e.out"
+rm -f "$TMP"/ev-mark*; echo laptop > "$RUN/state/mode"
+EV_MARK="$TMP/ev-mark" run_rr evidence "$RUN" > "$TMP/e.out"
 check "evidence at deep in laptop mode: verify heads the plan chain and ends before ladder starts" \
-  "$([ $? = 0 ] && [ -e "$TMP/ev-mark" ] && [ ! -e "$TMP/ev-mark.seen" ] && [ -f "$RUN/behaviour/record.txt" ]; echo $?)"
+  "$([ $? = 0 ] && [ -e "$TMP/ev-mark" ] && [ -e "$TMP/ev-mark.waited" ] && [ ! -e "$TMP/ev-mark.seen" ] && [ -f "$RUN/behaviour/record.txt" ]; echo $?)"
 run_rr cleanup "$RUN" > /dev/null
-rm -f "$TMP/ev-mark" "$TMP/ev-mark.seen"
+rm -f "$TMP"/ev-mark* "$TMP/bin/ev-mark.path"
 
 # --- 3c. tests: the test pass, only with a non-hcl-dependency trigger; what runs comes from the merge base --------
 cat > "$SK/plan-runner/run-tests.sh" <<'STUB'
@@ -3037,6 +3041,7 @@ mkrepo widget; ghfiles open false APPROVED
 # Updated for Rule 5 saying that nothing confines the default pass and that the skill does not check
 # for a harness sandbox, with several of its sentences shortened to keep SKILL.md under 16384 bytes. The
 # warning at the top of SKILL.md is a block quote, so no sentence here.
+# Updated for Rule 5 naming the environment variables passed in place of the ones removed.
 sentences() {
   cat "$@" | awk '/^```/{f=!f; next} f{next} /^#/{next} /^\|/{next} /^>/{next} {print}' |
     perl -pe 's/\]\([^)]*\)/]/g; s/^\s*-\s+//; s/\*\*//g; s/\. (?=[A-Z`\[*(])/.\n/g' |
@@ -3045,7 +3050,7 @@ sentences() {
 sentences "$SKILL/SKILL.md" "$SKILL/references/workflow.md" "$SKILL/references/inputs.md" > "$TMP/sentences"
 [ -z "${REVIEW_RUN_SENTENCES:-}" ] || cp "$TMP/sentences" "$REVIEW_RUN_SENTENCES"
 got="$(git hash-object "$TMP/sentences" | cut -c1-12)"
-want=e5f0aaf298f1
+want=bfaa6185811b
 check "SKILL.md is at most 16384 bytes, the run guide review-run.md at most 10240" \
   "$([ "$(wc -c < "$SKILL/SKILL.md")" -le 16384 ] && [ "$(wc -c < "$SKILL/references/review-run.md")" -le 10240 ]; echo $?)"
 check "the workflow move keeps the sentence multiset ($got)" "$([ "$got" = "$want" ]; echo $?)"
