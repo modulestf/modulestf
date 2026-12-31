@@ -4326,7 +4326,7 @@ t_places_tiers() { # COMPACT with a routed finding, then a decided one
   n=0; rc "$({ f structure.wrong-file LOW x.tf 1 "x $HT" "F $HT"; f structure.argument-order LOW main.tf 43 "p $HT" "Fix." "$PRE"; } | list ht7)" \
     "$(R556 ht7 '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"
   [ "$(tier)" = COMPACT ] && held 3 || return 1
-  render "$TMP/ht7.json" "$H556" "" "$TMP/run-ht7.json" "$(assess ht8 "$HT\n")"; [ "$(tier)" = COMPACT ] && held 4 || return 1
+  render "$TMP/ht7.json" "$H556" "" "$TMP/run-r556-ht7.json" "$(assess ht8 "$HT\n")"; [ "$(tier)" = COMPACT ] && held 4 || return 1
   render "$(f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\` $HT" "F $HT" | list ht9)" "" "" "$(od ht9 "$D1")"; has_decided && held 1
 }
 t_places_tiers; check "model text: escaped in COMPACT, in a routed finding and in a decided one" $?
