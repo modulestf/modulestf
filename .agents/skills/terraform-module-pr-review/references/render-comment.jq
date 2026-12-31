@@ -260,8 +260,7 @@ def cnr_count: ([.[] | select(.kind != "prose-truncated")] | length) + (if any(.
 # finding is eligible when its rule may explain, it sits at the trigger's file and line, every id
 # it explains is of this one trigger, and its digest is the trigger's. Out-of-set ids and
 # ineligible findings are ignored; partial or stale coverage leaves the trigger unverifiable.
-def explains_at($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line;
-def eligible($t): explains_at($t)
+def eligible($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line
   and (.explains // []) != [] and ([.explains[] | split("|")[0]] | unique) == [$t.id]
   and .evidence_digest == $t.evidence_digest;
 
@@ -427,9 +426,7 @@ def earlier_cleared($e): $e != null and $e.record == "ok" and $e.items != [] and
 
 def valid_run:
   type == "object"
-  # The module root prefix, as host.json has it; render-comment.sh refuses another one.
-  and ((has("prefix") | not) or .prefix == "" or (.prefix | type == "string" and canon_path and . != "."))
-  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "plan_mode", "prefix", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
+  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "plan_mode", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
   and ((has("earlier") | not) or (.earlier | valid_earlier))
   # The reviewer's profile line, as the run checked it against its handover.
   and ((has("profile") | not) or (.profile | type == "object" and keys == ["label", "tree"]
@@ -1561,11 +1558,10 @@ def nonhcl_lines($nh):
 
 # The unknowns the run file alone shows to be no, on the scoped run file and the findings. The render
 # and host-pass.sh accept read this one def, and it clears a trigger by judge, as the render does. $h
-# holds head_sha, merge_base and prefix. Two readings need what accept does not have, and are taken at
-# their best, so the def is never stricter than the render: the check runs that gate a change outside
-# Terraform, and what a finding explains, which findings.json does not carry (could_report).
-def could_report($findings): . as $t | .complete == true and (.outstanding // []) != [] and has("evidence_digest")
-  and any($findings[]; explains_at($t) and (has("explains") | not));
+# is host.json. Two readings need what accept does not have. The check runs that gate a change outside
+# Terraform are taken at their best, since run_rule7_cause still keeps such a change off approve. What
+# a finding explains is not in findings.json, so a trigger the render reads as reported is an unknown
+# to accept, which then refuses an approval it cannot check.
 def run_no_unknown($findings; $h):
   . as $run | judge($findings; $run; $h; {runs: 1, jobless: []}) as $b | ($run.coverage.covered_skips // []) as $cs
   | $run.triage or skipped_gap > 0 or plan_not_run_gap > 0 or $run.verify_gaps != []
@@ -1573,8 +1569,7 @@ def run_no_unknown($findings; $h):
   or ($b != null and ($b.status != "ran" or $b.capped > 0
        or any($b.claims[]; .state == "unverifiable")
        or ($b | behaviour_refuted) > 0
-       or any($b.triggers[]; .state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)
-            and (could_report($findings) | not))))
+       or any($b.triggers[]; .state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not))))
   # an example not planned, where the render needs plan coverage, that the module profile does not
   # clear (nonhcl_of), with no witness entry or a witness list whose shape the render refuses
   or (($run.coverage.inert | not) and ($b | triggers_inert | not)
@@ -1584,14 +1579,10 @@ def run_no_unknown($findings; $h):
            or any($open[]; . as $x | any($cs[]; .dir == $x.dir and entry_reason == $x.reason) | not))));
 
 # host-pass.sh accept: the run file as it came, the findings of findings.json, whose files are
-# repository-relative, and the head of result.json. The run file says the rest: the merge base its
-# depth is bound to, else the one its evidence names, and the module root prefix. A run file under a
-# prefix that does not say so clears no floor here.
+# repository-relative, and host.json, as the render read it.
 def module_path($p): if $p == "" then . elif . == $p then "." elif startswith($p + "/") then .[($p | length) + 1:] else . end;
-def accept_no_unknown($findings; $head):
-  scoped_run
-  | {head_sha: $head, merge_base: (.depth.binding.merge_base? // .floors.base_sha? // .nonhcl.base_sha? // .coverage.skip_base_sha?), prefix: (.prefix // "")} as $h
-  | run_no_unknown($findings | map(.file |= module_path($h.prefix)); $h);
+def accept_no_unknown($findings; $h):
+  scoped_run | run_no_unknown($findings | map(.file |= module_path($h.prefix)); $h);
 
 def binary_yes($in; $l; $b; $cov; $nh):
   $in.run as $run | $in.host as $h | $run.coverage as $c

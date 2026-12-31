@@ -1776,7 +1776,7 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
   # keeps them under one argument's limit (128 KiB on Linux), so they reach jq on a descriptor,
   # each held to exactly one JSON value as --argjson held it.
   jq -n --argjson triage "$triage" --argjson counts "$1" --slurpfile beh <(printf '%s' "$beh") --slurpfile ver <(printf '%s' "$ver") \
-    --slurpfile cov <(printf '%s' "$cov") --slurpfile skip <(printf '%s' "$skip") --argjson depth "$dj" --argjson tests "$tj" --arg mode "$mode" --arg prefix "$PREFIX" --argjson prof "$prof" \
+    --slurpfile cov <(printf '%s' "$cov") --slurpfile skip <(printf '%s' "$skip") --argjson depth "$dj" --argjson tests "$tj" --arg mode "$mode" --argjson prof "$prof" \
     --argjson floors "$fl" --argjson nonhcl "$nh" --slurpfile skipped <(printf '%s' "$sk") \
     --slurpfile earlier <(printf '%s' "$ear") \
     --argjson planned "$( [ -f "$RUN/state/plan" ] && echo true || echo false)" \
@@ -1799,7 +1799,6 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
          skipped: (map(select(.reason == \"skipped-version-bump\")) | length),
          validated: (map(select(.reason == \"verified\" and .head.validate == 0)) | length)})} else {} end)
     + (if \$mode != \"\" then {plan_mode: \$mode} else {} end)
-    + (if \$prefix != \"\" then {prefix: \$prefix} else {} end)
     + (if \$depth != null then {depth: \$depth} else {} end)
     + (if \$tests != null then {tests: \$tests} else {} end)
     + (if \$floors != null then {floors: \$floors} else {} end)

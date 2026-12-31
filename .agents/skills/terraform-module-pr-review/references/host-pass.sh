@@ -1028,11 +1028,12 @@ cmd_record() {
 }
 
 cmd_accept() {
-  local prior="" findings="" result="" rules="" run=""
+  local prior="" findings="" result="" rules="" run="" host=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --prior) prior="${2-}"; shift 2 || die "--prior needs a value" ;;
-      --run) run="${2-}"; shift 2 || die "--run needs a value"; [ -n "$run" ] || die "--run needs a value" ;;
+      --run) run="${2-}"; shift 2 || die "--run needs a value" ;;
+      --host) host="${2-}"; shift 2 || die "--host needs a value" ;;
       --findings) findings="${2-}"; shift 2 || die "--findings needs a value" ;;
       --result) result="${2-}"; shift 2 || die "--result needs a value" ;;
       --rules) rules="${2-}"; shift 2 || die "--rules needs a value" ;;
@@ -1040,6 +1041,7 @@ cmd_accept() {
     esac
   done
   [ -f "$rules" ] && [ ! -L "$rules" ] || die "--rules must be the rule facts file"
+  [ -n "$run" ] && [ -n "$host" ] || die "accept needs --run, the run file, and --host, the host.json, of the render"
   reject() { echo "findings rejected: $1"; exit 1; }
   [ -f "$findings" ] && [ ! -L "$findings" ] || reject "no findings file"
   [ "$(wc -c < "$findings")" -le "$CAP" ] || reject "over the size cap"
@@ -1050,21 +1052,25 @@ cmd_accept() {
   ( check_prior "$prior" "$head" ) > /dev/null || reject "the prior directory did not pass its check"
   local verdict reg nr=false r7=false
   verdict="$(jq -r '.verdict' "$result")"
-  # The render's run file, when given: a plan or ladder step recorded as not run (host-pass.md).
-  if [ -n "$run" ]; then
-    [ -f "$run" ] && [ ! -L "$run" ] && [ "$(wc -c < "$run")" -le "$CAP" ] || reject "the run file is not a regular file within its cap"
-    nr="$(IJ 'include "incremental"; if type == "object" then step_not_run else error("no object") end' "$run" 2> /dev/null)" &&
-      case "$nr" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
-    # The render's own grammar, so no key it would refuse, such as a mark of its own, is read here.
-    jq -e -L "$HERE" 'include "render-comment"; valid_run' "$run" > /dev/null 2>&1 || reject "the run file does not fit its grammar"
-    # A rule 7 cause of the run file: the render never approves beside one (verdict.md, The Ladder).
-    r7="$(jq -L "$HERE" 'include "render-comment"; run_rule7_cause' "$run" 2> /dev/null)" &&
-      case "$r7" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
-    # A rule 4 unknown in no yes class (verdict.md, Binary Resolution), read by the render's own def.
-    if [ "$nr" = false ]; then
-      nr="$(jq -L "$HERE" --slurpfile f "$findings" --arg head "$head" 'include "render-comment"; accept_no_unknown($f[0]; $head)' "$run" 2> /dev/null)" &&
-        case "$nr" in true | false) ;; *) false ;; esac || reject "the run file could not be read for rule 4"
-    fi
+  # The host record, as the render checks it, and the run file it rendered from (host-pass.md).
+  [ -f "$host" ] && [ ! -L "$host" ] && [ "$(wc -c < "$host")" -le "$CAP" ] &&
+    IJ -e --slurp --arg head "$head" 'include "host-records"; length == 1 and (.[0] | valid_host($head))' "$host" > /dev/null 2>&1 ||
+    reject "the host record is not valid for this head"
+  [ -f "$run" ] && [ ! -L "$run" ] && [ "$(wc -c < "$run")" -le "$CAP" ] || reject "the run file is not a regular file within its cap"
+  # A plan or ladder step recorded as not run.
+  nr="$(IJ 'include "incremental"; if type == "object" then step_not_run else error("no object") end' "$run" 2> /dev/null)" &&
+    case "$nr" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
+  # The render's own grammar, so no key it would refuse, such as a mark of its own, is read here.
+  IJ -e 'include "render-comment"; valid_run' "$run" > /dev/null 2>&1 || reject "the run file does not fit its grammar"
+  IJ -e --slurpfile h "$host" 'include "render-comment"; (has("depth") | not) or (.depth | depth_bound($h[0]))' "$run" > /dev/null 2>&1 ||
+    reject "the run file's depth is not bound to the host record"
+  # A rule 7 cause of the run file: the render never approves beside one (verdict.md, The Ladder).
+  r7="$(IJ 'include "render-comment"; run_rule7_cause' "$run" 2> /dev/null)" &&
+    case "$r7" in true | false) ;; *) false ;; esac || reject "the run file could not be read for rule 7"
+  # A rule 4 unknown in no yes class (verdict.md, Binary Resolution), read by the render's own def.
+  if [ "$nr" = false ]; then
+    nr="$(IJ --slurpfile f "$findings" --slurpfile h "$host" 'include "render-comment"; accept_no_unknown($f[0]; $h[0])' "$run" 2> /dev/null)" &&
+      case "$nr" in true | false) ;; *) false ;; esac || reject "the run file could not be read for rule 4"
   fi
   # The registry as render-comment.sh reads it, from the same rule-facts.md (verdict.md).
   reg="$(jq -c -R -s -L "$HERE" 'include "render-comment"; registry_ids | select(length > 0)' "$rules" 2> /dev/null)" &&

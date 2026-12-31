@@ -39,6 +39,15 @@ check "fixture: the Carry values of the rules used" \
   "$([ "$(carry_of structure.missing-description)" = file ] && [ "$(carry_of structure.grouping)" = never ] &&
      [ -z "$(carry_of structure.third-party-promotion)" ]; echo $?)"
 
+# The host record and the run file of a render with nothing open.
+jq -n --arg h "$HEAD" --arg b "$BASE" '{format: 1, repo: "example/terraform-aws-thing", number: 7, head_sha: $h, base_sha: $b, merge_base: $b, prefix: "",
+  state: {state: "open", merged: false, draft: false, base_is_default: true, self_authored: false, locked: false, lock_reason: null},
+  signals: {threads: "pass", review_decision: "none", mergeability: "pass"}, own_review: null, could_not_run: [], unresolved_threads: [],
+  conversation: {path: "graphql", omitted: null, considered: 0, bot_considered: 0, counts: {}, notes: []},
+  related: {status: "not-applicable", open_unlinked: [], sidebar_not_read: false}}' > "$TMP/host.json"
+jq -n '{format: 1, triage: false, plan_ran: false, verify_gaps: [], coverage: {class: "complete", inert: false, unplanned: []},
+  behaviour: {status: "ran", reason: null, triggers: [], claims: [], capped: 0}, counts: null}' > "$TMP/run.json"
+
 INSCOPE='{"file": "main.tf", "line": 2, "rule_id": "structure.missing-description", "severity": "LOW", "summary": "T.", "suggested_fix": "G."}'
 NEVER='{"file": "other.tf", "line": 3, "rule_id": "structure.grouping", "severity": "LOW", "summary": "U.", "suggested_fix": "H."}'
 OUTSCOPE='{"file": "other.tf", "line": 4, "rule_id": "structure.missing-description", "severity": "LOW", "summary": "V.", "suggested_fix": "I."}'
@@ -47,7 +56,7 @@ NOROW='{"file": "other.tf", "line": 5, "rule_id": "structure.third-party-promoti
 inc() { # verdict, findings as JSON objects without id -> the accept line; INC_RULES names another rules file
   printf '%s\n' "${@:2}" | jq -s 'to_entries | map(.value + {id: ("F-00\(.key + 1)")})' > "$TMP/f.json"
   jq -n --arg h "$HEAD" --arg v "$1" '{head_sha: $h, verdict: $v}' > "$TMP/r.json"
-  bash "$HPA" accept --prior "$PRIOR" --findings "$TMP/f.json" --result "$TMP/r.json" --rules "${INC_RULES:-$RF}"
+  bash "$HPA" accept --prior "$PRIOR" --findings "$TMP/f.json" --result "$TMP/r.json" --rules "${INC_RULES:-$RF}" --host "$TMP/host.json" --run "$TMP/run.json"
 }
 OK="findings accepted: incremental"
 
