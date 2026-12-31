@@ -133,7 +133,7 @@ ginit() { # dir [--bare]: a new repository with no template and no inherited con
 
 # The files later commands trust, bound by their digests (write-path.md, Trust files). The
 # record lives in the output directory, outside the run; every command but cleanup checks it.
-TRUST_FILES="state.json commit-identity.json out.txt run.json merge-base.json config-keys.txt clone/.git/config items.json round0-findings.json added.json apply.txt decisions.json prose.txt host-write.txt generate/commit.txt generate/report.txt"
+TRUST_FILES="state.json commit-identity.json out.txt run.json merge-base.json config-keys.txt clone/.git/config items.json round0-findings.json added.json apply.txt decisions.json prose.txt host-write.txt pushed.json generate/commit.txt generate/report.txt"
 trust_lines() {
   local f k irr list="$TRUST_FILES"
   # A compared round adds the files the loop and the gate decide from; its review.json marks it.
@@ -546,7 +546,7 @@ in_force() { # [gone]: what the log of the answers says now, the one output ever
 every_review() { # [up to round]: every finding of every review that counts, one array each, those nobody can edit for here included
   local k
   for k in 0 $(counted_rounds "${1-}"); do
-    if [ "$k" = 0 ]; then findings_at 0; else jq '.attributable + .unattributed' "$RUN/rounds/$k/review.json"; fi | J -c 'include "fix-run"; map(finding)'
+    if [ "$k" = 0 ]; then findings_at 0; else jq '.attributable + .unattributed' "$RUN/rounds/$k/review.json"; fi
   done | jq -s -c .
 }
 carry() { # round just reviewed: adds a carry record for each finding of its review that takes an answer over
@@ -554,7 +554,7 @@ carry() { # round just reviewed: adds a carry record for each finding of its rev
   in_force || return 1
   # Every finding speaks for what a block held; only one to edit for takes an answer over.
   every_review "$1" > "$RUN/ledger/reviews" && findings_at "$1" | J 'include "fix-run"; map(finding)' > "$RUN/ledger/now" || return 1
-  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --slurpfile n "$RUN/ledger/now" --argjson k "$1" 'include "fix-run"; . + ($n[0] | carries($f[0]; $r[0]; $k))' > "$RUN/dc.tmp" &&
+  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --slurpfile n "$RUN/ledger/now" --argjson k "$1" 'include "fix-run"; . + ($n[0] | carries($f[0]; $r[0] | map(map(finding)); $k))' > "$RUN/dc.tmp" &&
     mv -- "$RUN/dc.tmp" "$RUN/decisions.json"
 }
 closed_items() { # [round being compared]: the ids a counted round closed, as JSON
@@ -1067,11 +1067,28 @@ facts_tree() { # name, tree-ish: the tree as files under $RUN/facts/<name>, each
 # <base>-<head>.c and .b. FACTS_NO says why there is none.
 facts_pair() {
   local d="$RUN/facts" o="$RUN/facts/$1-$2" c
-  for c in "changes c" "behaviour b"; do
-    (cd / && FACTS_RUN_NOERR=1 facts_run 60 16777216 env -i PATH="$PATH" HOME="$RUN/home" "$FACTS_BIN" "${c% *}" "$d/$2" --base "$d/$1" --json --timeout 60s) > "$o.${c#* }" &&
-      J -e -s "include \"fix-run\"; length == 1 and (.[0] | ${c% *}_ok)" "$o.${c#* }" > /dev/null 2>&1 ||
-      { FACTS_NO="declarations unreadable: mtf-facts ${c% *} gave no usable report"; return 1; }
+  for c in "changes c" "behaviour b"; do facts_report "${c% *}" "$d/$1" "$d/$2" "$o.${c#* }" || return 1; done
+}
+facts_report() { # command, base tree, head tree, output: one report of the engine, whole and in its shape
+  (cd / && FACTS_RUN_NOERR=1 facts_run 60 16777216 env -i PATH="$PATH" HOME="$RUN/home" "$FACTS_BIN" "$1" "$3" --base "$2" --json --timeout 60s) > "$4" &&
+    J -e -s "include \"fix-run\"; length == 1 and (.[0] | $1_ok)" "$4" > /dev/null 2>&1 ||
+    { FACTS_NO="declarations unreadable: mtf-facts $1 gave no usable report"; return 1; }
+}
+# The address of the top-level block that holds a line, as the engine reads it, or nothing: a comment line put in after
+# the line, or before it, edits exactly that block. The engine's report has no positions, so this asks it for one.
+line_block() { # path, its text as a file, line
+  local d="$RUN/facts/probe" w a; [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+  for w in 0 1; do
+    rm -rf "$d"; mkdir -p "$d/a" "$d/b" && cp "$2" "$d/a/${1##*/}" &&
+      perl -e 'my ($l, $before) = @ARGV; binmode STDIN; binmode STDOUT; my @a = <STDIN>; exit 1 if $l > @a; $a[-1] .= "\n" if $a[-1] !~ /\n\z/;
+        splice @a, $before ? $l - 1 : $l, 0, "# line\n"; print @a or exit 1; close(STDOUT) or exit 1' "$3" "$w" < "$2" > "$d/b/${1##*/}" &&
+      facts_report changes "$d/a" "$d/b" "$d/c" && a="$(J -r 'include "fix-run"; one_edited' "$d/c")" || return 1
+    [ -z "$a" ] || { printf '%s\n' "$a"; return 0; }
   done
+  return 1
+}
+all_blocks() { # tree name: the engine's report of that tree against an empty one, which lists every block, once a run of fix_facts
+  [ -f "$RUN/facts/$1.all" ] || { mkdir -p "$RUN/facts/none" && facts_report changes "$RUN/facts/none" "$RUN/facts/$1" "$RUN/facts/$1.tmp" && mv -- "$RUN/facts/$1.tmp" "$RUN/facts/$1.all"; }
 }
 facts_open() { # tree: the merge base, the pinned head and the tree, for facts_pair
   rm -rf "$RUN/facts"; mkdir "$RUN/facts"
@@ -1577,12 +1594,12 @@ proven() { # round: the tuples known to be the pull request's: round 0's, and th
 }
 
 # The evidence span check (write-path.md, Surfaced Late): kind (item or file), the judged blob, the
-# pinned blob, the line, and a file for the span's bytes when they are wanted. Prints "same" when the span holding the line, as raw bytes with CR kept,
+# pinned blob and the line. Prints "same" when the span holding the line, as raw bytes with CR kept,
 # occurs at the pinned head at least as often as in the judged tree; anything it cannot read differs.
 span_same() {
   perl -e '
     use strict; use warnings;
-    my ($kind, $jf, $pf, $l, $tf) = @ARGV;
+    my ($kind, $jf, $pf, $l) = @ARGV;
     sub lines { open(my $h, "<:raw", $_[0]) or exit 2; local $/; my $c = <$h>; $c = "" unless defined $c; return split /(?<=\n)/, $c }
     my @j = lines($jf); my @p = lines($pf);
     exit 3 unless $l =~ /^[1-9][0-9]*$/ && $l <= @j;
@@ -1655,7 +1672,6 @@ span_same() {
     my ($s, $e) = (0, $#j);
     ($s, $e) = item(\@j, $l - 1) if $kind eq "item";
     my $span = join "", @j[$s .. $e]; my $w = $e - $s + 1;
-    if (defined $tf) { open(my $o, ">:raw", $tf) or exit 2; print {$o} $span or exit 2; close($o) or exit 2 }
     sub count { my ($a) = @_; my $c = 0; for my $x (0 .. @$a - $w) { $c++ if join("", @$a[$x .. $x + $w - 1]) eq $span } return $c }
     my $cp = count(\@p);
     print(($cp > 0 && $cp >= count(\@j)) ? "same\n" : "differs\n");
@@ -1663,11 +1679,15 @@ span_same() {
 }
 
 # Whether a finding is on the author's lines of a file the fix changed (write-path.md, On the Author's Lines of a Changed
-# File): its repository-relative path, line, index, the findings file, the judged blob and the pinned blob.
+# File): its repository-relative path, line, index, the findings file, the judged blob and the pinned blob. Anything that
+# cannot be read says no.
 beside_fix() {
-  [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && [ "$(span_same item "$5" "$6" "$2" "$RD/span-t")" = same ] &&
-    jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" >> "$RD/span-t" || return 1
-  names_in "$1" "$RD/span-t"; [ $? = 1 ] # 1 is a plain no; a check that could not run leaves the finding on the fix's lines
+  local a
+  [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && a="$(line_block "$1" "$5" "$2")" && all_blocks new && all_blocks head &&
+    J -e --arg p "$1" --arg a "$a" --slurpfile n "$RUN/facts/new.all" --slurpfile h "$RUN/facts/head.all" 'include "fix-run"; left_alone($p; $a; $n[0]; $h[0])' "$RUN/facts/head-new.c" > /dev/null &&
+    jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" > "$RD/words" &&
+    J -e --rawfile t "$RD/words" 'include "fix-run"; names_one($t) | not' "$RUN/facts/head-new.c" > /dev/null || return 1
+  names_in "$1" "$RD/words"; [ $? = 1 ] # 1 is a plain no; a check that could not run leaves the finding on the fix's lines
 }
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
 NEW_LABEL="new or rated higher, and the fix may be the cause"
@@ -1707,7 +1727,7 @@ cmd_compare() {
     [ "$r" != same ] || same="$(jq -c --argjson i "$i" '. + [$i]' <<< "$same")"
   done < <(J -r 'include "fix-run"; to_entries[] | .key as $i | .value | select(.file != "." and (.file | path_grammar))
     | [$i, .file, (if (.line | type) == "number" and .line == (.line | floor) then .line else "-" end), span_kind] | @tsv' "$f")
-  rm -f "$RD/span-j" "$RD/span-p" "$RD/span-t"
+  rm -f "$RD/span-j" "$RD/span-p" "$RD/words"
   J -n --slurpfile f "$f" --slurpfile pin "$RUN/round0-findings.json" --rawfile c "$RD/changed" --arg p "$PREFIX" --argjson same "$same" --argjson refs "$refs" --argjson beside "$beside" 'include "fix-run";
     {findings: $f[0], pinned: $pin[0], changed: ($c | module_paths($p)), prefix: $p, same: $same, refs: $refs, beside: $beside} | attribution' > "$RD/attribution.json" ||
     fail "the attribution could not be built"
@@ -2100,8 +2120,9 @@ cmd_push() {
   remote="$(gh api "repos/$(jq -r '.dest.repo' "$RUN/path.json")/git/ref/heads/$ref" --jq '.object.sha' 2> /dev/null)"
   jq -n --arg sha "$sha" --arg ref "$ref" --argjson ok "$([ "$remote" = "$sha" ] && echo true || echo false)" \
     '{sha: $sha, ref: $ref, remote_ok: $ok}' > "$RUN/pushed.json"
+  trust_record
   echo "pushed: $sha to $url $ref"
-  if [ "$remote" = "$sha" ]; then echo "remote ref: $sha"; owner_decisions "$sha" | sed -n 1p
+  if [ "$remote" = "$sha" ]; then echo "remote ref: $sha"; owner_decisions "$sha"
   else echo "remote ref: does not equal the pushed SHA; stop and report"; fi
   [ -z "$asks" ] || echo "not mergeable: pushed with ${asks//,/, } open, as the user confirmed"
   echo "checks: pending right after a push, the run is not finished yet; next: checks $RUN"
@@ -2112,17 +2133,25 @@ cmd_push() {
 # $OUT/owner-decisions.json, which outlives the run, and says what a later review takes and what it may ask again. It
 # never fails a push that has landed.
 owner_decisions() { # pushed SHA
-  local f="${OUT:?}/owner-decisions.json" t="" n no="owner decisions: not written, so the next review may ask again for what you decided"
+  local f="${OUT:?}/owner-decisions.json" t="" no="owner decisions: not written, so the next review may ask again for what you decided"
   [ -f "$RUN/decisions.json" ] || return 0
-  rm -f -- "$f"
-  in_force gone && every_review > "$RUN/ledger/reviews" && J --slurpfile r "$RUN/ledger/reviews" 'include "fix-run"; owner_candidates($r[0])' "$RUN/in-force.json" > "$RUN/owner-c.json" &&
-    # The rules and the checks are the reader's own, called here and not in fix-run.jq: jq 1.8 cannot compile a library
-    # that calls them.
-    J 'include "stage-contract"; include "render-comment"; {rules: (decidable | keys), answers: map(.fits = ((del(.item, .two) | owner_decision_ok)
+  [ "$1" = "$(G rev-parse HEAD)" ] || { echo "$no"; return 0; }
+  # The rules, the form and the match are the reader's own, called here and not in fix-run.jq: jq 1.8 cannot compile a
+  # library that calls them. An answer the match fails for is taken out, and the rest is asked again.
+  in_force gone && every_review > "$RUN/ledger/reviews" && J 'include "fix-run"; owner_candidates' "$RUN/in-force.json" > "$RUN/owner-c.json" &&
+    J 'include "stage-contract"; include "render-comment"; {rules: (decidable | keys), answers: map(.fits = ((del(.item, .ids, .acted) | owner_decision_ok)
       and ([{rule_id, file, address, choice: null}] | valid_owner_decisions)))}' "$RUN/owner-c.json" > "$RUN/owner-r.json" &&
-    J 'include "fix-run"; owner_split' "$RUN/owner-r.json" > "$RUN/owner.json" || { echo "$no"; return 0; }
-  n="$(jq '.take | length' "$RUN/owner.json")"
-  if [ "$n" != 0 ]; then
+    J 'include "fix-run"; owner_split' "$RUN/owner-r.json" > "$RUN/owner-s.json" &&
+    J --slurpfile r "$RUN/ledger/reviews" 'include "render-comment";
+      def misses: . as $set | [$set[] | . as $d | [$r[0][] as $v | [decided($v; [$set[] | {rule_id, file, address, choice: .item}])[] | select(.choice == $d.item) | .id] as $hit
+          | [$v[].id | select(IN($d.ids[]))] as $own | select(($hit | sort) != ($own | sort)) | $hit - $own] | select(length > 0)
+        | $d + {why: (if any(.[]; length > 0) then "the review would take it for another finding" else "the review would not find it by its block" end)}];
+      def agreed: . as $o | ($o.take | misses) as $m | if $m == [] then $o else {take: [$o.take[] | select(.item | IN($m[].item) | not)], left: ($o.left + $m)} | agreed end;
+      agreed' "$RUN/owner-s.json" > "$RUN/owner.json" &&
+    # Every answer of the user is in the file or in the list.
+    jq -e --slurpfile f "$RUN/in-force.json" '(.take + .left | length) == ($f[0].decisions | length)' "$RUN/owner.json" > /dev/null || { echo "$no"; return 0; }
+  if jq -e '.take == []' "$RUN/owner.json" > /dev/null; then rm -f -- "$f"
+  else
     # mktemp makes the file for this user alone; it takes its name only when the review's own check passes.
     t="$(mktemp "$OUT/owner-decisions.XXXXXX")" &&
       J --slurpfile s "$RUN/state.json" --argjson p "$(J 'include "fix-run"; state_pin' "$RUN/state.json")" --arg h "$1" \
@@ -2131,13 +2160,12 @@ owner_decisions() { # pushed SHA
       mv -f -- "$t" "$f" || { [ -z "$t" ] || rm -f -- "$t"; echo "$no"; return 0; }
   fi
   J -r --arg f "$f" --arg h "$1" --arg t "$(jq -r '"\(.repo)#\(.number)"' "$RUN/state.json")" 'include "fix-run";
-    def where: "\(.item | shown) \(.rule_id) \(.file | shown)" + (if .address == "" then "" else " \(.address | shown)" end);
-    def most($k): .[0:$k][], (select(length > $k) | "  and \(length - $k) more");
-    ([.take[] | "  \(where)"] | select(length > 0) | "owner decisions: \(length) kept as you decided, in \($f)", most(8),
+    def where: "\(.item | shown)" + (if .rule_id == "" then "" else " \(.rule_id) \(.file | shown)" end) + (if .address == "" then "" else " \(.address | shown)" end);
+    ([.take[] | "  \(where)"] | select(length > 0) | "owner decisions: \(length) kept as you decided, in \($f)", .[],
       "a later review of \($t) at \($h) that is given this file states these findings and does not ask for them again; it never approves because of them",
       "to run it: ask for a review of \($t) with the owner decisions \($f) (review-run.sh prepare --repo \($t | split("#")[0]) --pr \($t | split("#")[1]) --owner-decisions \($f))",
       "your own words in the file stay out of the comment unless you ask that review to show them"),
-    ([.left[] | "  \(where): \(.why)"] | select(length > 0) | "the next review may ask again: \(length)", most(8))' "$RUN/owner.json"
+    ([.left[] | "  \(where): \(.why)"] | select(length > 0) | "the next review may ask again: \(length)", .[])' "$RUN/owner.json"
 }
 cmd_checks() {
   [ -f "$RUN/pushed.json" ] || fail "nothing was pushed"

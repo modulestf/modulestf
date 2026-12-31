@@ -360,25 +360,29 @@ def take($f; $id; $addresses; $gone; $also): . as $now | (current($f; $id) | fir
       others: [$near[] | select(.finding | IN($a[]) | not) | . as $o | {item, choice: words, settled: ($now | settled($f; $o))}]} + (if $i.id == $id then {} else {was: $id} end) end;
 # Input: {basis, rounds, choice, remove, keep, keep_inputs}, the user's answer; $t what take gave. The records, one for each finding.
 def decision($t): . as $c | [$t.entries[] | {kind: "decision"} + . + $c];
-# Input: the output of in_force. The answers on a finding that keep the pull request as it is, for owner-decisions.jq: the
-# decision stands, and a counted round rejected the finding on it or closed it while the user keeps an address; and those
-# no round carried out, with round null.
-# Two findings of the rule on its block in one review, $reviews as in carries: nobody can say which one a later review means.
-def owner_candidates($reviews): ($reviews | twice(.fingerprint | block_of // empty)) as $two |
-  [.decisions[] | select(.fingerprint != null) | (.last.fingerprint | fromjson) as $p | (.state == "done") as $did
-   | select(.state == "open" or ($did and .remove == [] and ((.row.decision | IN("reject", "out-of-scope")) or .keep != [])))
-   | {item: .last.id, rule_id: $p[0], file: $p[1], address: $p[2], severity: $p[3], choice, keep, remove, round: (if $did then .row.round else null end), two: (.fingerprint | block_of | IN($two[]))}];
+# Input: the output of in_force. Every answer of the user, for owner-decisions.json (write-path.md, Owner Decisions File):
+# each under its finding's own rule, file and block, ids every id the finding had, round the counted round that acted on
+# it, and acted why its state keeps it out of the file, or null: a round left the pull request as it is on that answer.
+def owner_candidates: .links as $k | . as $f
+  | [.decisions[] | ((.last.fingerprint // "[\"\",\"\",\"\",\"\"]") | fromjson) as $p | .finding as $g
+     | {item: .last.id, ids: ([.finding] + [$k | keys[] | select(root($k) == $g)] | unique), rule_id: $p[0], file: $p[1], address: $p[2], severity: $p[3], choice, keep, remove,
+        round: (if .state == "done" then .row.round else null end),
+        acted: (if .fingerprint == null then "an answer on a comment, and the review reads findings"
+          elif .replaced then "you answered this finding again later" elif .lost != [] then "a later answer took part of it back"
+          elif .state == "open" then "no round carried the answer out" elif .remove != [] then "the answer lets an address go"
+          elif .row.decision == "apply" and .state == "done" and .keep != [] then null
+          elif .state == "held" or .row.decision == "apply" then "a round edited the code on this answer"
+          elif .row.decision | IN("reject", "out-of-scope") then null
+          else "the round closed the finding as \(.row.decision), not on this answer" end)}];
 # Input {rules, answers}: the rules the review may match, and owner_candidates, each with fits, whether the review's own
 # checks take it. Output {take, left}: the answers for the file, within its caps of 20 and of 65536 bytes, of which the pin
-# and the keys take a part; and the others, each with why the review cannot take it.
-def owner_split: .rules as $rules | .answers as $all
-  | reduce ($all[] | . as $d | .why = (
-      if .round == null then "no round carried the answer out"
+# and the keys take a part, still to be held to the review's match; and the others, each with why the review cannot take it.
+def owner_split: .rules as $rules
+  | reduce (.answers[] | . as $d | .why = (
+      if .acted then .acted
       elif .rule_id | IN($rules[]) | not then "the review takes no decision on this rule"
       elif .severity == "CRITICAL" then "a CRITICAL finding is always asked again"
       elif .address == "" then "the finding names no block"
-      elif [$all[] | select(.rule_id == $d.rule_id and .file == $d.file and .address == $d.address)] | length > 1 then "two answers stand on this block"
-      elif .two then "a review had two findings of the rule on this block"
       elif .fits | not then "it does not fit the file's form"
       else null end)) as $d ({take: [], left: [], n: 0};
       ($d | tojson | utf8bytelength) as $b
@@ -386,8 +390,8 @@ def owner_split: .rules as $rules | .answers as $all
         elif (.take | length) >= 20 or .n + $b > 60000 then .left += [$d | .why = "the file is full"]
         else .take += [$d] | .n += $b end)
   | {take, left};
-# Input: owner_split's output; $pin the pin of the pushed head, $user the token user's id. The stage file.
-def owner_file($pin; $user): {kind: "owner-decisions", schema: 1, pin: $pin, user_id: $user, decisions: [.take[] | del(.item, .fits, .why, .two)]};
+# Input: the answers the review's match agreed with; $pin the pin of the pushed head, $user the token user's id. The stage file.
+def owner_file($pin; $user): {kind: "owner-decisions", schema: 1, pin: $pin, user_id: $user, decisions: [.take[] | del(.item, .ids, .acted, .fits, .why)]};
 # An item in one line, its text whole.
 def place: "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end);
 def at: "\(place): \(.text | split("\n") | join(" ") | shown)";
@@ -487,6 +491,19 @@ def changed_names($b):
 # Whether the text $t of the file $path names one of them.
 def names_in($path; $t): ($path | dir_of) as $d
   | any(.[]; (.scope == "any" or (.scope == "callers" and .dir != $d) or (.scope == "docs" and ($path | endswith(".tf") | not))) and (.re as $re | $t | test($re)));
+# Input: a changes report of one file against itself with a comment line put in. The address of the one edited block, or "".
+def one_edited: if (.files | length) == 1 and .files[0].parsed and (.files[0].blocks | length) == 1 and .files[0].blocks[0].status == "edited" then .files[0].blocks[0].address else "" end;
+# Input: the changes report from the pinned head to the judged tree; $new and $pin the reports that list every block of the
+# two trees. Whether the block $a of the file $p is there once in each and untouched, and every file concerned was read.
+def left_alone($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
+  def once: ([here | .parsed] | all) and ([here | .blocks[] | select(.address == $a)] | length) == 1;
+  ([here | .parsed] | length > 0 and all) and ($new | once) and ($pin | once) and ([here | .blocks[] | select(.address == $a)] == []);
+# Input: that report. Whether the text $t holds the type and the name of a declaration the fix changed, dropped or added,
+# as whole words in any order.
+def names_one($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
+  | any(.files[].blocks[].address; ascii_downcase | split(".") | (if .[0] == "data" then .[1:] else . end)
+      | ({var: ["var", "variable", "input"], locals: ["local", "locals"]}[.[0]] // [.[0]]) as $type
+      | any($type[]; IN($w[])) and (length == 1 or (.[-1] | IN($w[]))));
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
 # Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.
