@@ -3,7 +3,7 @@
 > **Part of:** [terraform-module-pr-review](../SKILL.md)
 > **Purpose:** The default verification pass of Step 5.5 as one script: its inputs, the example selection, the environment, the limits, the records, the merge base re-run, the JSON it writes, how a run uses results a host produced instead of running it, and the plan coverage of the selection.
 
-The default pass is `terraform init -backend=false` then `terraform validate`, with the credential variables of [Environment](#environment) removed, in each selected example directory ([Rule 5](../SKILL.md#rule-5-verification-is-trust-aware), [Example selection](#example-selection)). It ships as one script file, [verify-pass.sh](verify-pass.sh), and this file is its rules. Nothing below is assembled by hand: the script is the single source of every command. A local run and a host that runs verification in a separate job with no credentials run the same file, so a host's results mean exactly what a local run's mean.
+The default pass is `terraform init -backend=false` then `terraform validate`, with only the variables of [Environment](#environment) passed, in each selected example directory ([Rule 5](../SKILL.md#rule-5-verification-is-trust-aware), [Example selection](#example-selection)). It ships as one script file, [verify-pass.sh](verify-pass.sh), and this file is its rules. Nothing below is assembled by hand: the script is the single source of every command. A local run and a host that runs verification in a separate job with no credentials run the same file, so a host's results mean exactly what a local run's mean.
 
 The script runs the same under bash and zsh. It is invoked by an absolute path to the file in the skill as installed, or, on a host, in the host's own checkout of this repository pinned by commit. A host may build that path from a variable it set itself to that checkout. The point of the rule is that the script never comes from the head: never from the workspace, never from a copy the head could have written, and never from a path any file in the pull request could choose.
 
@@ -12,7 +12,7 @@ The script runs the same under bash and zsh. It is invoked by an absolute path t
 ```
 <bash|zsh> /abs/path/verify-pass.sh run <run-dir> --files <files.json> --base <sha> \
     --out <out.json> [--prefix <module-root>] [--budget <seconds>] [--dir <example-dir>]...
-    [--fix-paths <file>]
+    [--fix-paths <file>] [--resolved <file>]
 <bash|zsh> /abs/path/verify-pass.sh select <run-dir> --files <files.json> [--prefix <module-root>]
 <bash|zsh> /abs/path/verify-pass.sh check <run-dir> --files <files.json> --base <sha> \
     --head <sha> --results <results.json> [--prefix <module-root>]
@@ -83,16 +83,39 @@ The skip is for a bump the pull request's author made. A caller that changed the
 
 ## Environment
 
-Every terraform command runs through the script's `tf` function, which removes the credentials named here and no others. It reduces what a provider or a module fetch finds; it does not make every credential unreachable:
+Every terraform command runs through the script's `tf` function, which clears the environment and passes an allow list. It reduces what a provider or a module fetch finds; it does not make every credential unreachable:
 
-- Removed from the environment: `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_SECURITY_TOKEN`, `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms, every `TF_TOKEN_*` variable, `SSH_AUTH_SOCK`, `SSH_ASKPASS`, `GIT_ASKPASS`, `GIT_SSH` and `GIT_SSH_COMMAND`, `TF_CLI_ARGS`, `TF_CLI_ARGS_init`, `TF_CLI_ARGS_validate`, `TF_DATA_DIR` and `TF_WORKSPACE`. Each example's `init` and `validate`, and its merge base re-run, then get a `TF_DATA_DIR` of their own under `$RUN/verify/data`, so no `.terraform/` is written in the clone or the merge base worktree.
-- Not removed: every other variable. A secret under another name, such as `AWS_BEARER_TOKEN_BEDROCK` or a `TF_VAR_` variable, stays visible to the providers. A removed variable is not hidden either: other processes of the same user, the shell that started the review among them, can still hold it where a provider can read it. Start the review from a shell that holds no secret.
+- Passed from the caller, when set: `PATH`; and, for every command but `validate`, the proxy and CA settings, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` in both letter cases, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NIX_SSL_CERT_FILE`, `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`. A proxy URL can hold a password: `init` gets it, the providers `validate` starts do not get it in their environment.
+- Set by the script: the settings below. Each example's `init` and `validate`, and its merge base re-run, get a `TF_DATA_DIR` of their own under `$RUN/verify/data`, so no `.terraform/` is written in the clone or the merge base worktree.
+- Every other variable is dropped, a cloud, forge or CI credential, `TF_VAR_*`, `TF_TOKEN_*`, `TF_LOG` and `SSH_AUTH_SOCK` among them. A dropped variable is not hidden: other processes of the same user, the shell that started the review among them, can still hold it where a provider can read it. Start the review from a shell that holds no secret.
+- `PATH` is passed without its relative and empty entries, since those name the head's files in a directory of the clone, where `init` runs git.
+- terraform is started by the path of the one binary the run resolved first ([The terraform binary](#the-terraform-binary)), never by its name.
 - `HOME` is an empty directory of the script's own, so terraform's own lookups find no `~/.terraformrc`, `~/.terraform.d`, `~/.netrc`, `~/.gitconfig` or `~/.aws`. This does not confine a provider, which can still read them ([Limits](#limits)). `NETRC`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are `/dev/null`, and so is `TF_CLI_CONFIG_FILE`, but for an `init` that takes [the acquired provider tree](#the-acquired-provider-tree).
 - `TMPDIR` is a short directory of the run, `/tmp/vp.XXXXXX`, made private and removed by its exact path when the script ends or is interrupted. Terraform starts each provider on a unix socket at `$TMPDIR/plugin<digits>`, and a socket path has at most 103 bytes on macOS and 107 on Linux, so a long caller `TMPDIR` would fail every provider schema load. When the directory cannot be made, the script stops with an error before any terraform command.
 - Git, which `init` runs to fetch a module, reads no system or global configuration (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), runs no hook (`core.hooksPath=/dev/null`), has no credential helper (`credential.helper` empty) and never prompts.
 - Instance metadata is off, input is off, and no checkpoint call is made.
 
 Every `init`, the merge base re-runs included, carries `TF_PLUGIN_CACHE_DIR="$RUN/plugin-cache"` and `TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true`. The cache is a directory this run creates empty beside the clone, so the provider is downloaded once per run rather than once per example directory. The second variable is what lets an example with no committed lock file use the cache at all; the lock file it writes is removed after `validate` when `git ls-files` answers and does not list it, so a git error keeps the file, so a committed lock file stays and no untracked one is left for the later reads of the clone. Never point the cache at a shared directory or one under the home directory: the head chooses which provider binaries land in it, and a shared cache hands them to a later run or to the owner's own terraform. It sits beside the clone rather than inside it, so no file in the head can seed it. The `init` calls run one at a time, because the cache is not safe for concurrent writers.
+
+### The terraform binary
+
+A version recorded from one binary and a result from another is a false result, and the `terraform` on `PATH` is often no terraform but a version manager's shim, which picks a version by directory. So [tf-resolve.sh](tf-resolve.sh) names one binary per run, before any code of the head runs, with the caller's environment, from what the file is. It never starts a file it does not know. The path it gives is the file's, byte for byte; one that holds a tab or a line break is refused. The first row that applies:
+
+| The caller has | Result |
+|---|---|
+| `MTF_TERRAFORM`, the user's own setting | The native executable it names by an absolute path, when it prints a terraform version. A script and a manager's shim are refused, and nothing else is tried |
+| A `terraform` that a relative or empty `PATH` entry supplies in the caller's directory | None: `relative-path`. Such an entry that supplies no terraform is ignored |
+| The shim of `asdf` or `mise` | What that manager's `which terraform` names |
+| The shim of `tfenv` or the proxy of `tenv`, which have no such command | The version `tfenv version-name` or `tenv tf detect` names, in that manager's directory of versions, when the binary there prints that version |
+| A native executable, ELF or Mach-O | That file, every link followed |
+| Anything else, such as a wrapper script | None: `unknown-file` |
+
+- A file that looks like a shim counts only when it is the one the manager itself installs, whole and in the manager's own installation; every other one is `ambiguous`, and nothing is started. `mise` links the shim to itself. `tenv`'s proxy and `tenv` beside it name their Go command in their build information. `asdf`'s script holds nothing but asdf's lines and lies in `shims/` of its data directory. `tfenv`'s script is `bin/terraform` of its installation, or stands behind Homebrew's script there, with the content one of its releases since v2.0.0 ships; a later release with another shim is refused until the resolver knows it. Only the manager that owns the file on `PATH` is asked, in an empty directory with automatic installs off, so its answer is the user's default. Its answer must be a native executable. It has 10 seconds, after which its whole process group is ended and it is not asked again; the group also ends when the pass is stopped or its budget cuts the resolution. With a native `terraform`, the usual case, no manager is started.
+- With no default, it is asked once more for the version the clone's root pins, in `.terraform-version`, else in the `terraform` line of `.tool-versions`. The pin is read as text and must be a plain `X.Y.Z`; a path, a range or a second word is no pin. A version that is not installed gives none. `tenv` with no default names its newest installed version itself, so the pin is not asked about there.
+- A native launcher that picks its program by the name it was started as is no terraform by its own path and ends as `no-version`. The snap package is one: `/snap/bin/terraform` links to `/usr/bin/snap`. The cure is `MTF_TERRAFORM` with the real binary, for the snap `/snap/terraform/current/terraform`.
+- With no certain binary, terraform is not started. Each example is `not-run-environment` with the line `no certain terraform binary: <code>`, and standard error names the file found and the setting, which `review-run.sh verify` and `fix-run.sh verify` print. The codes are `relative-path`, `unknown-file`, `ambiguous`, `no-manager`, `no-default`, `manager-timeout`, `no-version` and `setting-unusable`.
+- Before anything else runs in an example, at the head and at the base, the binary prints its version there. Another version than the one recorded ends that side as `not-run-environment`.
+- The fix rounds of `terraform-module-pr-fix` run the same resolver before they clear the environment, and hand its answer over with `--resolved <file>`.
 
 ### The acquired provider tree
 
@@ -116,7 +139,7 @@ Each verified example directory ends at the head in one of six records:
 
 - **`code-result`.** `init` succeeded and `validate` completed: its exit status and first decisive error line describe the configuration. Only a failed code result is re-run at the merge base.
 - **`init-failed`.** `init` exited non-zero on the configuration itself, such as a module source or a provider constraint that does not resolve, so `validate` did not run.
-- **`not-run-environment`.** `init` or `validate` did not complete for a reason outside the configuration: the provider plugin failed to start or to finish its handshake, the operating system or a sandbox denied an operation, or a network request to a registry or a source host failed. It is not re-run at the merge base, where it would fail the same way and read as a failure that predates the change.
+- **`not-run-environment`.** `init` or `validate` did not complete for a reason outside the configuration: the provider plugin failed to start or to finish its handshake, the operating system or a sandbox denied an operation, or a network request to a registry or a source host failed, or no terraform binary was certain, or it printed another version in the example than the one recorded ([The terraform binary](#the-terraform-binary)). It is not re-run at the merge base, where it would fail the same way and read as a failure that predates the change.
 - **`terraform-absent`.** `terraform` is not on the path, so nothing ran.
 - **`not-run-limit`.** `init` or `validate` was killed at its time limit or at the output cap, so it did not finish. Its exit status is recorded as 124 and its line is null.
 - **`not-run-budget`.** The pass's budget ran out before the example finished: the budget cut the command short, or no command started. An example the budget never reached has every field null but the record.
@@ -126,13 +149,13 @@ Both are gaps: the example could as well fail as pass. They render as `not run: 
 The test for `not-run-environment` is a closed list of markers, matched case-insensitively: `failed to instantiate provider`, `Unrecognized remote plugin message`, `plugin exited before we could connect`, `operation not permitted`, `dial tcp`, `no such host`, `TLS handshake timeout`. Terraform quotes the head's own source lines in its errors, so a marker counts only under all of these:
 
 - It appears in a diagnostic's `Error:` summary line or its detail text, never in a quoted source line: the `on <file> line <n>` location line and the numbered snippet lines under it.
-- The diagnostic carries no `on <file> line <n>` location. A located diagnostic is always a code result, or `init-failed` when `init` printed it.
+- No `Error:` diagnostic in the output carries an `on <file> line <n>` location. A located diagnostic is always a code result, or `init-failed` when `init` printed it, whatever network or plugin error stands beside it.
 - No marker appears in the tree's own files: `grep -rqiF --exclude-dir=.git --exclude-dir=.terraform` with each marker as an `-e` pattern, over the module root, which holds the example directory, or over the whole tree for an example at the repository root outside it, finds nothing. `.terraform/` is excluded because `init` fills it with downloaded modules and provider binaries, which are not the head's text. A match there makes the failure a code result, or `init-failed` when `init` printed it.
 - It is not a network marker, `dial tcp`, `no such host` or `TLS handshake timeout`, in a diagnostic that names a host from a module or provider `source` on a line the change adds to a `.tf` file. That is `init-failed`, because the head chose the host.
 
 Output with no marker that counts is a code result or `init-failed`. Measured with Terraform 1.16: a provider binary that exits before the handshake fails `validate` with `Error: Failed to load plugin schemas`, the markers in the detail text and no location, while an unsupported argument whose line carries a marker in a comment is reported `on main.tf line 2` with that line quoted.
 
-The decisive line of a failed command is its first `Error:` line, or its last non-empty line when it printed none, trimmed, with every byte outside printable ASCII replaced by `?`, and cut to 300 characters. It is text the head's configuration chose.
+The decisive line of a failed command is the `Error:` line of its first located diagnostic, else its first `Error:` line, or its last non-empty line when it printed none, trimmed, with every byte outside printable ASCII replaced by `?`, and cut to 300 characters. It is text the head's configuration chose.
 
 ## Merge base re-run
 

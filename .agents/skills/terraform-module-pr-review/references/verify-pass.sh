@@ -49,7 +49,7 @@ DIR="$RUN/clone"
 CROOT="$(cd "$DIR" && pwd -P)"
 shift 2
 
-FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800
+FILES=; BASESHA=; OUT=; PREFIX=; HEADSHA=; RESULTS=; ONLY=; OUTSIDE=; FIXPATHS=; BUDGET=1800; RESOLVED=
 PLANREC=; ADDRS=; HOSTED=; NOPLAN=
 NL='
 '
@@ -68,6 +68,7 @@ while [ $# -gt 0 ]; do
     --results) RESULTS=${2:-} ;;
     --dir) ONLY="$ONLY${2:-}$NL" ;;
     --outside) OUTSIDE=${2:-} ;;
+    --resolved) [ "$CMD" = run ] && [ -f "${2:-}" ] || die "--resolved is for run and must name a readable file"; RESOLVED=$2 ;;
     --fix-paths) [ "$CMD" = run ] && [ -f "${2:-}" ] || die "--fix-paths is for run and must name a readable file"; FIXPATHS=$2 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -430,9 +431,10 @@ for my $l (split /\n/, $text) {
   push @{$cur->{lines}}, $l if $cur;
 }
 my $env = 0;
-unless ($infiles) {
+# A diagnostic that names a file and line is the configuration'"'"'s own, whatever stands beside it.
+my @located = grep { $_->{kind} eq "Error" && grep { /\A\s*on .+ line [0-9]+/ } @{$_->{lines}} } @diag;
+unless ($infiles || @located) {
   for my $g (grep { $_->{kind} eq "Error" } @diag) {
-    next if grep { /\A\s*on .+ line [0-9]+/ } @{$g->{lines}};
     my $t = lc join "\n", @{$g->{lines}};
     for my $m (@markers) {
       next unless index($t, $m) >= 0;
@@ -441,7 +443,7 @@ unless ($infiles) {
     }
   }
 }
-my ($line) = grep { /\A\s*Error:/ } split /\n/, $text;
+my ($line) = @located ? $located[0]{lines}[0] : grep { /\A\s*Error:/ } split /\n/, $text;
 ($line) = reverse grep { /\S/ } split /\n/, $text unless defined $line;
 $line //= "";
 $line =~ s/\A\s+|\s+\z//g;
@@ -825,6 +827,9 @@ def pnorm: if . == "equal" then {result: ., reason: null}
   exit 0
 fi
 
+# Commands below run in the clone, where a relative or empty entry of PATH would name the head's files.
+CALLERPATH=$PATH
+PATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | grep '^/' | paste -sd: -)"; export PATH
 HEAD="$(git -C "$DIR" rev-parse HEAD 2> /dev/null)"
 sha_ok "$HEAD" || die "the clone has no head commit"
 dirs_list "$W/list.tsv"
@@ -851,18 +856,18 @@ TFCFG=/dev/null
 # provider schema load: terraform gets a short directory of this run instead.
 VPT="$(mktemp -d /tmp/vp.XXXXXX)" || { VPT=; die "cannot create a short TMPDIR under /tmp for terraform"; }
 chmod 700 "$VPT" || die "cannot make $VPT private"
-env | sed -n 's/^\(TF_TOKEN_[A-Za-z0-9_]*\)=.*/\1/p' > "$W/tokens.txt"
-# terraform with no credential and no inherited terraform settings
-TFENV=(env)
-while IFS= read -r v; do TFENV+=(-u "$v"); done < "$W/tokens.txt"
-TFENV+=(-u AWS_PROFILE -u AWS_DEFAULT_PROFILE -u AWS_ACCESS_KEY_ID
-  -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_SECURITY_TOKEN -u AWS_ROLE_ARN
-  -u AWS_WEB_IDENTITY_TOKEN_FILE -u AWS_CONTAINER_CREDENTIALS_FULL_URI
-  -u AWS_CONTAINER_CREDENTIALS_RELATIVE_URI -u AWS_CONTAINER_AUTHORIZATION_TOKEN
-  -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN
-  -u SSH_AUTH_SOCK -u SSH_ASKPASS -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND
-  -u TF_CLI_ARGS -u TF_CLI_ARGS_init -u TF_CLI_ARGS_validate -u TF_DATA_DIR -u TF_WORKSPACE
-  -u CAP_QUIET_ERR
+# terraform gets the variables set here and, of the caller's own, those named here alone
+# (verify-pass.md, Environment): PATH, and for each command but validate, which needs no network,
+# the proxy and CA settings. KEEP_PL clears the rest by name, so no value, such as a proxy
+# password, stands in a command line.
+KEEP_PL='
+my %k = map { $_ => $ENV{$_} } grep { defined $ENV{$_} } split / /, shift;
+%ENV = %k; exec @ARGV; exit 127;
+'
+KEEP=PATH
+KEEPNET="$KEEP HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy"
+KEEPNET="$KEEPNET SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE GIT_SSL_CAINFO GIT_SSL_CAPATH"
+TFENV=(env
   HOME="$W/home" TMPDIR="$VPT" NETRC=/dev/null TF_CLI_CONFIG_FILE=/dev/null
   AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
   TF_PLUGIN_CACHE_DIR="$RUN/plugin-cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=true
@@ -881,7 +886,8 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
   bl=$(left); LIMBUDGET=0
   if [ "$bl" -lt "$tl" ]; then tl=$bl; LIMBUDGET=1; fi
   [ "$tl" -ge 1 ] || tl=1 # alarm 0 would mean no limit at all
-  run_capped "$tl" "$W/out.txt" "$td" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" terraform "$@"
+  tk=$KEEPNET; [ "$1" != validate ] || tk=$KEEP
+  run_capped "$tl" "$W/out.txt" "$td" perl -e "$KEEP_PL" "$tk" "${TFENV[@]}" TF_DATA_DIR="$TFD" TF_CLI_CONFIG_FILE="$TFCFG" "$TFBIN" "$@"
 }
 side() { # init validate record line: one JSON object
   jq -cn --argjson init "${1:-null}" --argjson validate "${2:-null}" --arg record "$3" --arg line "$4" \
@@ -913,6 +919,16 @@ verify() { # tree root, module root, example directory: sets SIDEJ, then drops a
 }
 verify_side() { # tree root, module root, example directory: sets SIDEJ to one side object
   INIT=; VALID=; LINE=
+  if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"; return; fi
+  if [ -z "$TFV" ]; then SIDEJ="$(side 127 "" not-run-environment "$NOTF")"; return; fi # nothing to run
+  # The version recorded is the version that runs here, asked before anything else does
+  CAP_QUIET_ERR=1 tf 30 "$1/$3" version -json
+  if [ $? -eq 125 ]; then SIDEJ="$(side 125 "" not-run-environment "")"; return; fi # no capture, so no other version
+  if [ "$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)" != "$TFV" ]; then
+    if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"
+    else SIDEJ="$(side 127 "" not-run-environment "terraform printed another version in this example than the $TFV this run recorded (verify-pass.md, The terraform binary)")"; fi
+    return
+  fi
   if [ "$(left)" -le 0 ]; then SIDEJ="$(side "" "" not-run-budget "")"; return; fi
   # The acquired tree only for an example with no lock file: terraform cannot check a lock
   # file's zip hashes against an unpacked tree, while a download checks them.
@@ -978,16 +994,21 @@ base_ready() { # the merge base worktree for a re-run, added once; a fetch or ad
     { rm -rf -- "$BTREE"; BASEFAIL=1; return 1; }
 }
 
-TFV=
-if command -v terraform > /dev/null 2>&1; then
-  mkdir "$W/empty"
-  CAP_QUIET_ERR=1 tf 30 "$W/empty" version -json
-  TFV="$(jq -r '.terraform_version // empty' "$W/out.txt" 2> /dev/null)"
-  printf '%s\n' "$TFV" | grep -Eqx '[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.+-]*' || TFV=
-  HAVE_TF=1
-else
-  HAVE_TF=0
-fi
+# The terraform binary, resolved once by tf-resolve.sh before any code of the head runs, or by a
+# caller that ran it before it cleared the environment (--resolved). Every command starts that file.
+TFV=; TFBIN=; NOTF=; HAVE_TF=1
+mkdir "$W/empty"
+if [ -n "$RESOLVED" ]; then cp -- "$RESOLVED" "$W/found.txt"
+else bl=$(left); [ "$bl" -lt 120 ] || bl=120; CAP_QUIET_ERR=1 run_capped "$bl" "$W/found.txt" "$PWD" env PATH="$CALLERPATH" bash "$HERE/tf-resolve.sh" "$W/empty" "$DIR"; fi
+IFS="$(printf '\t')" read -r st a b < "$W/found.txt" || st=
+case "$st" in
+  ok) TFV=$a; TFBIN=$b ;;
+  absent) HAVE_TF=0 ;;
+  *) # the record, which can become public, gets the code; the message, which names a local file, the log
+    [ "$st" = no ] || { a=no-answer; b="tf-resolve.sh gave no answer"; }
+    NOTF="no certain terraform binary: $a; MTF_TERRAFORM names one by its absolute path (verify-pass.md, The terraform binary)"
+    echo "verify-pass.sh: $b" >&2 ;;
+esac
 
 TAB="$(printf '\t')"
 : > "$W/dirs.jsonl"
