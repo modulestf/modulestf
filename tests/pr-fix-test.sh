@@ -2975,7 +2975,9 @@ t_block_kinds() { # every kind of block as the engine itself names it: the text 
   [ "$got" = "$(printf '%s\n' 'resource ynn' 'data ynn' 'ephemeral ynn' 'action ynn' 'list ynn' 'provider ynn' 'module ynn' 'variable ynn' 'output ynn' 'check ynn' 'locals ynn' 'terraform ynn' 'moved ynn' 'import ynn' 'removed ynn' 'novel yyy' 'module yyy' 'resource yyy' 'resource yyy' 'data yyy' 'variable yyy' 'output yyy' 'output yyy' \
     '.e a_resource.n action.a_action.n check.n_check data.a_data.n data.only ephemeral.a_ephemeral.n import list.a_list.n module.n_module module.one.two moved novel.x.y output output. output.n_output provider.n_provider removed resource.only var.n_variable variable')" ] || { echo "$got"; return 1; }
 }
-t_prose() { # how people write a name: a row for each kind with a name of its own, and a local by the behaviour report
+t_once() { ! grep -oE '^t_[A-Za-z0-9_]+\(\)' "${BASH_SOURCE[0]}" | LC_ALL=C sort | uniq -d | grep .; } # the later of two would run for both, and for the mutations of both
+run t_once "the suite: no two cases share a name"
+t_said() { # how people write a name: a row for each kind with a name of its own, and a local by the behaviour report
   local d="$TMP/prose" got; rm -rf "$d"; mkdir -p "$d/a" "$d/b"
   { for got in resource data ephemeral action list; do printf '%s "a_%s" "x" {\n  v = 1\n}\n' "$got" "$got"; done; for got in provider module variable output check; do printf '%s "x" {\n  v = 1\n}\n' "$got"; done; printf 'locals {\n  x = 1\n  other = 1\n}\n'; } > "$d/a/main.tf"
   sed '/other/!s/= 1/= 0/' "$d/a/main.tf" > "$d/b/main.tf"; for got in changes behaviour; do "$BIN/mtf-facts" "$got" "$d/b" --base "$d/a" --json --timeout 60s > "$d/$got.json" || return 1; done
@@ -2985,7 +2987,7 @@ t_prose() { # how people write a name: a row for each kind with a name of its ow
   [ "$got" = "$(for d in resource data ephemeral action list provider module variable output check local; do echo "$d yyyyynnn"; done)" ] || { echo "$got"; return 1; }
   [ "$(JL -r --slurpfile b "$d/behaviour.json" 'include "fix-run"; [names_one("the locals `x`", "the local `other`", "the input `x`"; ""; $b[0])] | map(if . then "y" else "n" end) | join("")' "$d/changes.json")" = yny ]
 }
-run t_prose "a name in prose: the variable x, output x, module x, the local x and each other kind, in either order, with or without backticks and in the plural, name what the fix changed; the name or the kind alone, or a longer name, do not"
+run t_said "a name in prose: the variable x, output x, module x, the local x and each other kind, in either order, with or without backticks and in the plural, name what the fix changed; the name or the kind alone, or a longer name, do not"
 run t_block_kinds "the kinds of block, each as the engine names it: a text that holds the type and the name, or the kind and the name, names it, a part of them does not, and a kind the table does not hold, or other labels, a missing or an empty name among them, is named by any text and counts as removed"
 t_named() { # an answer goes from one finding to another, and to the review, only by a block of which a file can hold one
   local d="$TMP/named" k x got=""; rm -rf "$d"
@@ -4237,8 +4239,8 @@ mutate "a kind the table does not hold named by nothing" 's/if \$n == null or \$
 mutate "a block with other labels than its kind has named by its kind" 's/ or \(\$l \| length\) != \$n or any/ or any/' t_block_kinds
 mutate "a kind left out of the table" 's/ephemeral: 2, //' t_block_kinds
 mutate "a block of a kind the table does not hold not counted as removed" 's/select\(\.kind \| IN\("locals", "terraform"\) \| not\)/select(.kind | IN("locals", "terraform") or (IN(block_kinds | keys[]) | not) | not)/' t_block_kinds
-mutate "a local named in prose not seen" 's/, \(\$b\.triggers\[\] \| select\(\(\.address \/\/ ""\) \| startswith\("local\."\)\) \| \{kind: "local", address\}\)//' t_prose
-mutate "a plural not seen" 's/ \| \., \. \+ "s"; IN\(\$w/; IN(\$w/' t_prose
+mutate "a local named in prose not seen" 's/, \(\$b\.triggers\[\] \| select\(\(\.address \/\/ ""\) \| startswith\("local\."\)\) \| \{kind: "local", address\}\)//' t_said
+mutate "a plural not seen" 's/ \| \., \. \+ "s"; IN\(\$w/; IN(\$w/' t_said
 mutate "text in a comment taken for the block" 's/\@j = marked\(\\\@j\); \@p = marked\(\\\@p\);//; s/  a="\$\(line_block "\$1" "\$3" "\$\{2#same \}"\)" \|\| return 0\n/  return 0\n/' t_beside_refuse
 mutate "a name with a dot added" 's/; then echo "declarations unreadable: a block the fix adds has a name with a dot"; return 0; fi/; then :; fi/' t_engine
 mutate "the bare word terraform taken for the block's name" 's/elif \$n == 0 then \$own == \$k/elif \$n == 0 then \$k | IN(\$w[])/' t_beside_refuse
