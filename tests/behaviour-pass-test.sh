@@ -2247,5 +2247,18 @@ wmutate "base tree: the base report not checked" 's/ok\) if jq -e --slurpfile d 
 wmutate "stats: passed without the feature" 's/\[ -z "\$stats" \] \|\| ! facts_has flag:behaviour:stats-file \|\| st=/[ -z "\$stats" ] || st=/' t_stats_nofeat
 wmutate "stats: eval passed without the feature" 's/! facts_has flag:claims-eval:stats-file \|\| set --/set --/' t_eval_nofeat
 
+# The capture of mtf-facts ends in head: a write head could not do is a failed run, never output.
+mkdir -p "$TMP/headfail"
+printf '#!/bin/sh\n[ "$1 $2" != "-c 1048577" ] || { /usr/bin/head "$@"; exit 1; }\nexec /usr/bin/head "$@"\n' > "$TMP/headfail/head"; chmod +x "$TMP/headfail/head"
+setup
+PATH="$TMP/headfail:$PATH" classify; evalp
+notrun "a capture head could not write" "mtf-facts failed"
+mkdir -p "$TMP/mut-head"; cp "$REF"/* "$TMP/mut-head/" 2> /dev/null
+sed 's/ || \[ "\${st\[1\]}" != 0 \]//' "$BP" > "$TMP/mut-head/behaviour-pass.sh"
+setup
+PATH="$TMP/headfail:$PATH" BP="$TMP/mut-head/behaviour-pass.sh" classify
+check "a capture head could not write: the mutation that ignores head parses and is caught" \
+  "$( ! cmp -s "$BP" "$TMP/mut-head/behaviour-pass.sh" && bash -n "$TMP/mut-head/behaviour-pass.sh" && grep '^behaviour: ran,' "$O/classify.txt" > /dev/null; echo $?)"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "behaviour pass: all checks hold"; else echo "behaviour pass: $fails failed"; exit 1; fi

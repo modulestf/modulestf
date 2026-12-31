@@ -754,12 +754,50 @@ get_creds() {
   esac
 }
 
+# The lock file read whole, in the form terraform writes it, or refused: the providers it names
+# decide who gets credentials. Comment lines, blank lines and provider blocks of version,
+# constraints and hashes, one item a line. A heredoc, a block comment, a template, an escape, a
+# one-line block, a second block of one provider, a link, anything but a regular file or one over
+# 1 MiB is a hit on line 0.
+LOCK_PL='
+my ($f, $re, $gm) = @ARGV;
+die "kind\n" if -l $f || !-f _;
+open(my $h, "<", $f) or die "open\n"; binmode $h;
+my ($t, $n) = ("");
+do { $n = read($h, $t, 65536, length $t); die "read\n" unless defined $n; die "size\n" if length($t) > 1048576 } while $n;
+close($h) or die "close\n";
+my $s = qr{"[^"\\\$%]*"};
+my ($in, %seen, %attr, @p) = (0);
+for my $l (split /\n/, $t) {
+  $l =~ s/\r\z//;
+  die "byte\n" if $l =~ /[\x00\r]/;
+  next if $l =~ m{\A[ \t]*(?:(?:#|//).*)?\z};
+  die "byte\n" if $l =~ /[^\t\x20-\x7e]/;
+  if ($in == 0) {
+    $l =~ m{\A[ \t]*provider[ \t]+"([A-Za-z0-9._/-]+)"[ \t]*\{[ \t]*\z} && !$seen{$1}++ or die "block\n";
+    push @p, $1; %attr = (); $in = 1;
+  } elsif ($in == 1) {
+    if ($l =~ /\A[ \t]*\}[ \t]*\z/) { $in = 0 }
+    elsif ($l =~ /\A[ \t]*(version|constraints)[ \t]*=[ \t]*$s[ \t]*\z/ && !$attr{$1}++) {}
+    elsif ($l =~ /\A[ \t]*hashes[ \t]*=[ \t]*\[[ \t]*\z/ && !$attr{hashes}++) { $in = 2 }
+    else { die "line\n" }
+  } elsif ($l =~ /\A[ \t]*\][ \t]*\z/) { $in = 1 }
+  else { $l =~ /\A[ \t]*$s[ \t]*,?[ \t]*\z/ or die "line\n" }
+}
+die "open block\n" if $in;
+my $ok = qr{\A(?:$re)\z};
+for (grep { !/$ok/ } @p) {
+  print($gm eq "runner" && $_ eq "registry.terraform.io/kreuzwerker/docker" ? "Xdocker $f:0\n" : "G1 $f:$_\n") or die "write\n";
+}
+close(STDOUT) or die "write\n";
+'
+# In a hit "G1 <lock file>:<provider>" names a provider outside the list. Line 0, "G1 <lock
+# file>:0", is no provider: the file is not in the form terraform writes (or a link, over 1 MiB or
+# unreadable), or there is none after init. The cure keeps the versions: terraform providers lock
+# for the platforms needed, then a look at the diff; runner mode refuses the same file.
 lock_hits() { # lock file: providers outside the mode's allowlist
-  grep -Eo '^provider "[^"]*"' "$1" 2>/dev/null | sed 's/^provider "//; s/"$//' | grep -Evx "$PROV_RE" |
-    while IFS= read -r p; do
-      if [ "$GMODE" = runner ] && [ "$p" = registry.terraform.io/kreuzwerker/docker ]; then echo "Xdocker $1:0"
-      else echo "G1 $1:$p"; fi
-    done
+  [ -e "$1" ] || [ -L "$1" ] || return 0 # a missing file is the hit of post_init
+  perl -e "$LOCK_PL" "$1" "$PROV_RE" "$GMODE" 2> /dev/null || echo "G1 $1:0"
 }
 committed_locks() { # example directory: providers in lock files the head committed
   for d in $(scope "$1" | grep '^/' | sed 's|/[^/]*$||' | sort -u); do
@@ -824,31 +862,33 @@ post_init() { # example key, absolute example directory
   done
 }
 CAP_PL='
-setpgrp(0, 0); my $out = shift; my $cap = $ENV{CAP_BYTES} || 1048576;
+my $was = getpgrp(); setpgrp(0, 0); my $out = shift; my $cap = $ENV{CAP_BYTES} || 1048576;
 open(my $o, ">", $out) or exit 125;
 my $pid = open(my $in, "-|"); exit 125 unless defined $pid;
 if (!$pid) {
   if ($ENV{CAP_QUIET_ERR}) { open(STDERR, ">", "/dev/null") } else { open(STDERR, ">&", \*STDOUT) }
   open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127;
 }
-# A read, write or close that fails leaves no capture: the file is emptied and the status is 125.
-my ($n, $buf, $bad) = (0, "", 0);
+# A read, write or close that fails ends the command at once and leaves no capture: the file is
+# emptied and the status is 125. This reader leaves the group first, so the kill spares it.
+my $fail = sub { truncate($out, 0); my $g = getpgrp();
+  if ($was != $g && setpgrp(0, $was)) { kill "KILL", -$g } else { kill "KILL", $pid } exit 125 };
+my ($n, $buf) = (0, "");
 sub put { my ($len) = @_; my $at = 0; while ($at < $len) { my $w = syswrite($o, $buf, $len - $at, $at);
-  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $bad = 1; return } } }
+  if ($w) { $at += $w } elsif (defined $w || !$!{EINTR}) { $fail->() } } }
 while (1) {
   my $r = sysread($in, $buf, 65536);
-  if (!defined $r) { next if $!{EINTR}; $bad = 1; last }
+  if (!defined $r) { next if $!{EINTR}; $fail->() }
   last unless $r;
   if ($n + $r >= $cap) {
-    put($cap - $n); close $o;
+    put($cap - $n); close($o) or $fail->();
     open(my $m, ">", "$out.cap"); close $m;
     kill "KILL", -getpgrp();
   }
   put($r); $n += $r;
 }
-close($o) or $bad = 1;
+close($o) or $fail->();
 close $in;
-if ($bad) { truncate($out, 0); exit 125 }
 exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 run_capped() { # seconds, output file, then the command
@@ -1172,7 +1212,9 @@ pd_schema() {
 # shellcheck disable=SC2016 # a jq program
 PDVER_JQ='
 def ver: type == "string" and test("^[0-9][0-9A-Za-z.+-]*$");
-(.provider_selections | if type == "object" and length > 0 and all(.[]; ver) then to_entries else error("selections") end) as $p
+# one answer of one command: no document or a second one is none
+(if length == 1 then .[0] else error("documents") end)
+| (.provider_selections | if type == "object" and length > 0 and all(.[]; ver) then to_entries else error("selections") end) as $p
 | ($m | split("\n")) as $l
 | (if $l[-2:] == ["end", ""] then $l[:-2] else error("record") end
    | map(split(" ")
@@ -1187,7 +1229,7 @@ pd_versions() {
   AK=; SK=; ST=; set_env "$1"
   CAP_BYTES=1048576 CAP_QUIET_ERR=1 run_capped "$(left 60)" "$PLAN/out/$1-tfversion.json" "${TFENV[@]}" \
     terraform version -json || return 0
-  { jq -r --rawfile m "$PLAN/state/$1.modules" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" > "$pdv.tmp" 2> /dev/null &&
+  { jq -rs --rawfile m "$PLAN/state/$1.modules" "$PDVER_JQ" "$PLAN/out/$1-tfversion.json" > "$pdv.tmp" 2> /dev/null &&
     mv -f "$pdv.tmp" "$pdv"; } || rm -f "$pdv.tmp"
   return 0
 }
