@@ -5,7 +5,7 @@
 #
 #   behaviour-pass.sh classify --facts <mtf-facts> --dir <module root>
 #       (--diff <files.json> [--prefix <module root prefix>] [--base <dir>] | --base <dir>) [--schema <schema.json>]
-#       [--stats <file>] --out <dir>
+#       [--repository-root] [--stats <file>] --out <dir>
 #   behaviour-pass.sh eval --facts <mtf-facts> --out <dir> --head <sha> --base-sha <sha>
 #       [--claims <claims.json>] [--ladder <ladder.json>] [--wrappers <wrappers.txt>] [--prefix <module root prefix>]
 #       [--plan-diff <coverage.json>] [--stats <file>]
@@ -24,6 +24,11 @@
 # "base", "diff", or "diff (base <reason>)". --stats names the file mtf-facts writes its stats record
 # to (its --stats-file), passed only when the binary lists the flag for the command; it changes nothing
 # else, and a fallback run writes its record beside it with ".diff" before ".json".
+#
+# --repository-root says that --dir and --base are both checkouts of the whole repository, at the
+# pinned head and at the merge base. The run on the base tree then gets mtf-facts' own
+# --repository-root when the binary lists it and behaviour.example-version-floor; the run on the files
+# list never does. It is a usage error without --base or with --prefix.
 #
 # diff-dirs prints, one per line and repository-relative, the directory of each trigger in
 # <out>/behaviour.json whose category is on the plan diff's closed list (behaviour-pass.md, The
@@ -54,13 +59,14 @@ HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 . "$HERE/facts-resolve.sh" || die "facts-resolve.sh cannot be read"
 
 cmd="${1-}"; shift 2> /dev/null
-facts="" dir="" diff="" prefix="" base="" schema="" out="" head="" bsha="" claims="" ladder="" wrappers="" clone="" pdiff="" stats=""
+facts="" dir="" diff="" prefix="" base="" schema="" out="" head="" bsha="" claims="" ladder="" wrappers="" clone="" pdiff="" stats="" rroot=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --facts) facts="${2-}" ;; --dir) dir="${2-}" ;; --diff) diff="${2-}" ;; --prefix) prefix="${2-}" ;; --base) base="${2-}" ;; --schema) schema="${2-}" ;;
     --out) out="${2-}" ;; --head) head="${2-}" ;; --base-sha) bsha="${2-}" ;;
     --claims) claims="${2-}" ;; --ladder) ladder="${2-}" ;; --wrappers) wrappers="${2-}" ;; --clone) clone="${2-}" ;;
     --plan-diff) pdiff="${2-}" ;; --stats) stats="${2-}" ;;
+    --repository-root) rroot=true; shift; continue ;;
     *) die "unexpected argument" ;;
   esac
   [ $# -ge 2 ] || die "$1 needs a value"; shift 2
@@ -111,6 +117,12 @@ def valid_behaviour($split):
         # The caller code mark, when present, is a boolean: eval reads it as `== true`, so any other
         # value would leave the trigger inert under a module root prefix.
         and ((has("caller_code") | not) or (.caller_code | type == "boolean"))
+        # The example floor mark, in the one shape the engine gives it.
+        and ((has("example_version_floor") | not) or (.example_version_floor == true
+              and .category == "provider-version-floor-change" and .levels == ["compat"]
+              and (has("also_categories") or has("follows") | not)
+              and .address == "terraform" and .attribute == "required_version"
+              and (.file | test("^examples/[A-Za-z0-9._-]+/[^/]+\\.tf$"))))
         # The required case set, when present: at most 32 cases, each with its own id once.
         and ((has("cases") | not) or (.cases | type == "array" and length <= 32
               and all(.[]; type == "object" and (.id | type == "string" and test("^[A-Za-z0-9_.:-]{1,64}$"))
@@ -376,7 +388,8 @@ decl_vars() {
 # classify_run <split> <files list or /dev/null> <base or diff> <args...>: one behaviour run. On "ok" behaviour.json
 # holds its checked output; else it prints the reason and nothing is kept.
 classify_run() { # split, files list or /dev/null, input (base or diff), args...
-  local split="$1" cover="$2" input="$3" why; shift 3
+  local split="$1" cover="$2" input="$3" why a whole=false; shift 3
+  for a in "$@"; do [ "$a" != --repository-root ] || whole=true; done
   case "$(run_facts "$out/behaviour.raw" behaviour "$dir" "$@" --json)" in
     big) why="output refused" ;;
     late) why="mtf-facts timed out" ;;
@@ -385,7 +398,9 @@ classify_run() { # split, files list or /dev/null, input (base or diff), args...
     # trigger is refused, whatever the report says of the rest: the tool cannot see what the file held,
     # and a binary that reads it as an empty file would call the removal inert. The merge base tree
     # holds the file, so a run on it needs no such guard.
-    ok) if jq -e --slurpfile d "$cover" --argjson split "$split" --arg in "$input" "$JQ_DEFS"' valid_behaviour($split)
+    ok) if jq -e --slurpfile d "$cover" --argjson split "$split" --argjson whole "$whole" --arg in "$input" "$JQ_DEFS"' valid_behaviour($split)
+           # The example floor mark needs both whole trees: a run not told it has them gives none.
+           and ($whole or all(.triggers[]; has("example_version_floor") | not))
            and ($d == [] or covers($d[0]))
            and ($in != "diff" or $d == [] or ([$d[0][] | select(.status == "removed" and ((.patch // "") | type != "string" or . == "")
                  and (.filename | test("\\.(tf|tofu|hcl)(\\.json)?$"))) | .filename] as $rm
@@ -402,6 +417,7 @@ classify() {
   abs "$dir" --dir; [ -d "$dir" ] || die "--dir is not a directory"
   prefix="${prefix%/}" # a trailing slash names the same module root
   case "${prefix}" in /* | *..* | . | *//* | */) die "--prefix must be repository-relative" ;; esac
+  [ "$rroot" = false ] || { [ -n "$base" ] && [ -z "$prefix" ]; } || die "--repository-root needs --base and no --prefix"
   [ ! -e "$out/behaviour.json" ] && [ ! -e "$out/status" ] || die "--out already holds a classification"
   local cover=/dev/null
   if [ -n "$diff" ]; then
@@ -428,11 +444,13 @@ classify() {
     facts_features
     facts_has behaviour.off-ladder-cap && split=true
     facts_has behaviour.declarations && facts_has behaviour.schema-required && decl=true
-    local st=() why="" bwhy=""
+    local st=() rr=() why="" bwhy=""
+    [ "$rroot" = false ] || ! facts_has behaviour.example-version-floor || ! facts_has flag:behaviour:repository-root ||
+      rr=(--repository-root)
     [ -z "$stats" ] || ! facts_has flag:behaviour:stats-file || st=(--stats-file "$stats")
     # The merge base tree first when there is one; with a files list too, that list is the fallback.
     if [ -n "$base" ]; then
-      why="$(classify_run "$split" "$cover" base --base "$base" "$@" ${st[@]+"${st[@]}"})"; bwhy="$why"
+      why="$(classify_run "$split" "$cover" base --base "$base" ${rr[@]+"${rr[@]}"} "$@" ${st[@]+"${st[@]}"})"; bwhy="$why"
       if [ "$why" = ok ]; then echo base > "$out/input"
       elif [ -z "$diff" ]; then echo "$why" > "$out/status"; echo base > "$out/input"; fi
     fi
@@ -657,6 +675,12 @@ evaluate() {
                and any($el[]; .p.addresses as $pa | calls(.p.module_calls; $d)[] as $x
                      | if $k == "argument" then any($pa[]; . == $x + $a) else any($pa[]; startswith($x)) end)
             then [$el[].e.dir | repo_dir] | unique | .[:20] else [] end end;
+    # A Terraform floor in an example (behaviour-pass.md, Example Floors): the engine marked the trigger
+    # from both whole trees, and the coverage says this very example planned at the head.
+    def example_floor($t; $et): ($t.file | tdir) as $d
+      | $t.example_version_floor == true and $pre == "" and $et.state == "unverifiable"
+      and ($et | has("complete") or has("outstanding") or has("evidence_digest") or has("limit") | not)
+      and ([$l.coverage.examples[]? | select(.dir == $d) | .head] | length == 1 and all(.[]; IN("planned", "planned-no-changes")));
     # What a version floor trigger constrains and how it moves (behaviour-pass.md, Floor Triggers):
     # "terraform", the provider as "<namespace>/<name>", or "provider" for one whose source is not read
     # from the entry, a provider with its floor_move. Nothing for any other shape.
@@ -677,7 +701,8 @@ evaluate() {
                     + ($t | with_entries(select(.key == "also_categories"))) + constraint($t)
                     + ($et | with_entries(select(.key | IN("complete", "outstanding", "evidence_digest", "limit"))))
                     + (if unex($t; $et) then {unexercised: true} else {} end)
-                    + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then {identical: $i} else {} end)],
+                    + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then {identical: $i} else {} end)
+                    + (if example_floor($t; $et) then {example_floor: ($t.file | tdir)} else {} end)],
        claims: [$c.claims[] | {claim_id, state: (kstate(.claim_id) | if . == "discarded" then "unverifiable" else . end)}],
        capped: $b.capped},
      record: (["behaviour: ran, \($b.triggers | length) triggers, \($b.capped) over the cap\(if $b.inert then ", inert" else "" end)"]
@@ -688,6 +713,7 @@ evaluate() {
             + (if $et.limit != null then ", limit \($et.limit)" else "" end)
             + (if unex($t; $et) then ", unexercised" else "" end)
             + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then ", identical" else "" end)
+            + (if example_floor($t; $et) then ", example floor planned" else "" end)
             + (if ($et.outstanding // []) != [] and $et.evidence_digest != null
                then ", outstanding \($et.outstanding | length), digest \($et.evidence_digest)" else "" end)]
        # Each changed .tf file the classifier read and found no behaviour change in: with no line the
