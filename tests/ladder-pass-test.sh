@@ -732,7 +732,8 @@ unl() { # script, os, length: "whole", "cut" or the line it prints
     grep '^sub un {' "$1"; echo 'my $a = un("w", $p); exit unless defined $a; my ($b) = unpack_sockaddr_un($a); $b =~ s/\0.*//s; print $b eq $p ? "whole\n" : "cut\n"'; } > "$TMP/un.pl"
   perl "$TMP/un.pl" "$2" "$3" 2> /dev/null
 }
-unok() { [ "$(unl "$1" darwin 103)" = whole ] && [ "$(unl "$1" darwin 104)" = "toolong w 104" ] && [ "$(unl "$1" linux 107)" = whole ] && [ "$(unl "$1" linux 108)" = "toolong w 108" ]; }
+unok() { [ "$(unl "$1" darwin 103)" = whole ] && [ "$(unl "$1" darwin 104)" = "toolong w 104" ] && [ "$(unl "$1" linux 108)" = "toolong w 108" ] &&
+  case "$OS $(unl "$1" linux 107)" in "linux whole" | "darwin whole" | "darwin cut") ;; *) false ;; esac; } # macOS cannot hold 107 itself
 unok "$LP"; check "the canary measures each socket path, 103 bytes on macOS and 107 on Linux" $?
 sed 's/ if length(\$p) <= (\$os eq "darwin" ? 103 : 107)//' "$LP" > "$TMP/un-mut.sh"
 check "the mutation that lets perl cut a path is caught" "$(! cmp -s "$LP" "$TMP/un-mut.sh" && ! unok "$TMP/un-mut.sh"; echo $?)"
