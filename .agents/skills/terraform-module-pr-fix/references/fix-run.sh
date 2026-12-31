@@ -80,6 +80,8 @@ open_run() {
   trap on_int INT TERM
   trap delete_xtree EXIT
   [ "$CMD" = cleanup ] || trust_check
+  [ "$CMD" = cleanup ] || [ ! -f "$RUN/decisions.json" ] || jq -e 'all(.[]; .kind)' "$RUN/decisions.json" > /dev/null ||
+    fail "this run was started by an earlier version of the skill, and its answers cannot be read: start a new run"
   case "$CMD" in decide | round | drafts | verify | apply | commit | compare | generate) no_host_write ;; esac
 }
 
@@ -514,32 +516,39 @@ findings_at() { # round: its findings, repository-relative; from round 1 on, the
 
 # --- The user's decisions (write-path.md, Decisions) ---------------------------------------------
 
-decisions() { if [ -f "$RUN/decisions.json" ]; then cat "$RUN/decisions.json"; else echo '[]'; fi; }
+decisions() { # the log of the answers (fix-run.jq): decide and compare add to it, nothing changes it
+  if [ -f "$RUN/decisions.json" ]; then cat "$RUN/decisions.json"; else echo '[]'; fi
+}
 said() { # every round's dispositions as rows (in_force in fix-run.jq), a refused round's among them, as JSON
-  local k basis=0 dn ct
+  local k dn ct
   : > "$RUN/said.tmp"
   for k in 1 2 3; do
     dn=false; ! round_done "$k" || dn=true; ct=false; ! round_counts "$k" || ct=true
     if [ -f "$RUN/rounds/$k/dispositions.json" ] && [ -f "$RUN/rounds/$k/items.json" ]; then
-      jq -c --argjson k "$k" --argjson b "$basis" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" '
-        [.[] | objects | . as $r | $it[0][] | select(.id == $r.item) | {round: $k, done: $dn, counted: $ct, basis: $b, id, decision: $r.decision, reason: ($r.reason // null),
+      jq -c --argjson k "$k" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" '
+        [.[] | objects | . as $r | $it[0][] | select(.id == $r.item) | {round: $k, done: $dn, counted: $ct, id, fingerprint, decision: $r.decision, reason: ($r.reason // null),
           question: ($r.question // null)}]' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
     fi
-    [ "$ct" = false ] || basis=$k
   done
   jq -s -c 'add // []' "$RUN/said.tmp"
 }
-in_force() { # [gone]: which decision is in force for which finding, the one output every command reads (in_force in fix-run.jq); with gone, what the tree lost too, and 1 with FACTS_NO when that cannot be read
+in_force() { # [gone]: what the log of the answers says now, the one output every command reads (in_force in fix-run.jq); with gone, what the tree lost too, and 1 with FACTS_NO when that cannot be read
   local k rc=0 f="$RUN/ledger"; rm -rf "${f:?}"; mkdir "$f"
   echo '[]' > "$f/gone"
   if [ "${1-}" = gone ] && ! gone_now > "$f/gone"; then echo '[]' > "$f/gone"; rc=1; fi
-  said > "$f/said"; decisions > "$f/decisions"
-  # A generated-only run has no item set, so no review and no finding.
-  for k in 0 $(counted_rounds); do { if [ -f "$RUN/items.json" ]; then findings_at "$k"; else echo '[]'; fi; } | J -c --argjson k "$k" 'include "fix-run"; {round: $k, findings: map({id, fingerprint: (fp("") | tojson), text: (.summary + "\nFix: " + .suggested_fix)})}'; done | jq -s -c . > "$f/reviews" || return 1
+  said > "$f/said"; decisions > "$f/records"
   for k in 1 2 3; do [ ! -f "$RUN/rounds/$k/removals.txt" ] || jq -R -c --argjson k "$k" '{round: $k, address: .}' "$RUN/rounds/$k/removals.txt"; done | jq -s -c . > "$f/refused"
-  J -n -c --slurpfile r "$f/reviews" --slurpfile s "$f/said" --slurpfile n "$f/refused" --slurpfile d "$f/decisions" --slurpfile g "$f/gone" 'include "fix-run";
-    {reviews: $r[0], said: $s[0], refused: $n[0], decisions: $d[0], gone: $g[0]} | in_force' > "$RUN/in-force.json" || return 1
+  J -n -c --argjson v "$({ echo 0; counted_rounds; } | jq -s -c .)" --slurpfile s "$f/said" --slurpfile n "$f/refused" --slurpfile d "$f/records" --slurpfile g "$f/gone" 'include "fix-run";
+    {records: $d[0], reviewed: $v, said: $s[0], refused: $n[0], gone: $g[0]} | in_force' > "$RUN/in-force.json" || return 1
   return "$rc"
+}
+carry() { # round just reviewed: adds a carry record for each finding of its review that takes an answer over
+  local k
+  [ -f "$RUN/decisions.json" ] || return 0
+  in_force || return 1
+  for k in 0 $(counted_rounds "$1"); do findings_at "$k" | J -c 'include "fix-run"; map(finding)'; done | jq -s -c . > "$RUN/ledger/reviews" || return 1
+  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --argjson k "$1" 'include "fix-run"; . + ($r[0] as $r | $r[-1] | carries($f[0]; $r; $k))' > "$RUN/dc.tmp" &&
+    mv -- "$RUN/dc.tmp" "$RUN/decisions.json"
 }
 closed_items() { # [round being compared]: the ids a counted round closed, as JSON
   counted_table dispositions.json "${1-}" | J -c 'include "fix-run"; [.[] | select(.decision | closing) | .item]'
@@ -549,8 +558,7 @@ round_items() { # reviewed round: the items of the round after it: its findings,
   if [ -f "$RUN/decisions.json" ]; then in_force gone || in_force || return 1; else in_force || return 1; fi
   J -n --slurpfile f "$RUN/ri-f.tmp" --slurpfile fr "$RUN/ri-e.tmp" --slurpfile s "$RUN/state.json" --argjson closed "$(closed_items)" \
     --slurpfile force "$RUN/in-force.json" --slurpfile added "$RUN/added.json" 'include "fix-run";
-    [($f[0][] | {id, source: "finding", origin: ($s[0] | own_role),
-        file, line, text: (.summary + "\nFix: " + .suggested_fix), apply: true, fingerprint: (fp("") | tojson)}),
+    [($f[0][] | finding + {source: "finding", origin: ($s[0] | own_role), apply: true}),
      ($fr[0][] | select(.source != "finding" and (.id | IN($closed[]) | not))
        | {id, source, origin: .role, file, line, text, apply: .eligible, written_for, fingerprint: null})] | with_removes($added[0] // []; $force[0]) | with_decisions($force[0]) | with_state'
   local rc=$?; rm -f "$RUN/ri-f.tmp" "$RUN/ri-e.tmp"; return "$rc"
@@ -567,9 +575,9 @@ open_only() { jq -c '[.[] | select(.open or (.source != "finding" and (.apply or
 rounds_started() { local k n=0; for k in 1 2 3; do [ ! -d "$RUN/rounds/$k" ] || n=$k; done; echo "$n"; }
 decisions_hint() { # reviewed round: what a round found open, and each answer that goes on to the same block, with the new words when they are others
   round_items "$1" | J -r --arg r "$RUN" --arg no "$(may_decide)" 'include "fix-run";
-    (.[] | select(.decided.earlier and .decided.before == null and .open == null) | "same words again, as you answered \(.decided.earlier): \(at(null))"), reworded,
+    (.[] | select(.decided.earlier and .decided.before == null and .open == null) | "same words again, as you answered \(.decided.earlier): \(at)"), reworded,
     ([.[] | select(.open and (.carried | not))] | select(length > 0)
-      | if $no == "" then "open decisions: \(length), the user\u0027s to make: decisions \($r)" else "open for a new run: \(length), since \($no)", "  \(.[] | at(null))" end)'
+      | if $no == "" then "open decisions: \(length), the user\u0027s to make: decisions \($r)" else "open for a new run: \(length), since \($no)", "  \(.[] | at)" end)'
 }
 # One line per item, its text and the maintainer's question, every control character shown as "?".
 ITEM_JQ='$kind + "\(.id | shown) \(.origin)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end),
@@ -635,9 +643,8 @@ cmd_decide() {
     for x in ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"}; do jq -e --arg x "$x" 'index($x) != null' "$RUN/added.tmp" > /dev/null || fail "$x is not an address the pull request adds"; done
     rm -f "$RUN/added.tmp"
   fi
-  # Only added to, never changed: in_force says what a later decision does to an earlier one.
-  decisions | jq --arg id "$id" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" \
-    '. + [{item: $id, basis: $b, rounds: $n, choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki}]' \
+  decisions | J --slurpfile t "$RUN/new.tmp" --arg c "$ch" --argjson b "$last" --argjson n "$n" --argjson ki "$ki" --argjson nr "${#rm[@]}" \
+    'include "fix-run"; . as $l | . + [{basis: $b, rounds: $n, choice: $c, remove: $ARGS.positional[:$nr], keep: $ARGS.positional[$nr:], keep_inputs: $ki} | decision($l; $t[0])]' \
     --args ${rm[@]+"${rm[@]}"} ${kp[@]+"${kp[@]}"} > "$RUN/dc.tmp" && mv -- "$RUN/dc.tmp" "$RUN/decisions.json" || fail "the decision cannot be written"
   trust_record
   echo "decided: $id: $ch"
@@ -1697,6 +1704,7 @@ cmd_compare() {
      decision: ({history: $h, round: $round, limit: $limit, verdict: $v, nonactionable: $na,
        unattributed: ($at[0].unattributed | length)} | loop_decision)}' > "$RD/review.json" ||
     fail "the comparison could not be built"
+  carry "$ROUND" || { rm -f "$RD/review.json"; fail "the answers cannot be taken over"; }
   jq '{round, head, tree}' "$RD/review.json" > "$RUN/reviewed.json"
   trust_record
   J -r --argjson pv "$(proven "$ROUND")" --arg rj "$RD/review.json" 'include "fix-run"; .attributable as $all | "round \(.round): verdict \(.verdict), \(.open | length) open, \(.introduced | length) new or rated higher",
@@ -1825,7 +1833,7 @@ cmd_drafts() {
   counted_table dispositions.json > "$d/table.tmp" || fail "the answers cannot be read"
   round_items "$last" > "$d/open.tmp" || fail "the items cannot be read"
   J --slurpfile t "$d/table.tmp" --slurpfile o "$d/open.tmp" --slurpfile f "$RUN/in-force.json" 'include "fix-run"; . as $all | ($t[0] | last_answers($all)) as $last | to_answer($t[0])
-    | map(. as $i | {id, source, origin: .role, file, line, text, written_for, answer: ($last[.id] // null), decided: ([$f[0].decisions[] | select(.key == $i.id and (.replaced | not)) | words] | last)}
+    | map(. as $i | {id, source, origin: .role, file, line, text, written_for, answer: ($last[.id] // null), decided: ([$f[0].decisions[] | select(.item == $i.id and (.replaced | not)) | words] | last)}
         + ([$o[0][] | select(.id == $i.id) | {waits: .open, question}] | first // {waits: null, question: null}))' "$RUN/items.json" > "$d/items.json" || fail "the items cannot be read"
   n="$(jq length "$d/items.json")"
   drafts_key > "$d/key"
@@ -1915,12 +1923,12 @@ cmd_gate() {
     callers "$(G write-tree)"
     decided_lines
     round_items "$last" > "$RUN/gate/items.json" || fail "the items cannot be read"
-    # Both texts of a finding an answer went on to in other words: the push is the user's last chance to object.
-    J -r --arg r "$RUN" --arg no "$(may_decide)" 'include "fix-run"; .[] | select(.decided.before) | [.] | reworded, (.[] | (.text | split("\n")[] | "  new | " + shown), (.decided.before | split("\n")[] | "  before | " + shown),
-      (if $no == "" then "  another answer: decide \($r) --item \(.id | shown) --choice <the user\u0027s words>, then a round, not this push" else "  another answer: do not push, start a new run, since \($no)" end))' "$RUN/gate/items.json"
+    # Every finding of the run that took an answer over, both texts whole, also when the last review has none: the push is
+    # the user's last chance to object.
+    J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile i "$RUN/gate/items.json" 'include "fix-run"; carried_over([$i[0][].id]; $no; $r)' "$RUN/in-force.json"
     open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
       + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end),
-      (select(.source == "finding") | "  | " + (.text | split("\n")[0][0:200] | shown), (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
+      (select(.source == "finding") | (.text | split("\n")[] | "  | " + shown), (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
     refused_removals | sed 's/^/removal refused at commit, not made: /'
     wrapper_dirs HEAD | awk '{ l = l (NR > 1 ? ", " : "") $0 } END { if (NR) print "not validated: " l ", which no step of this run validates" }'
   fi
