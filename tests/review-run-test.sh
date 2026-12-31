@@ -2219,7 +2219,7 @@ T="$RUN/handover/task.md"
 ET="$RUN/handover/earlier-task.txt"
 check "handover: the Earlier review line and the judgments file on the Output line, before the block, the findings in an untrusted block" \
   "$(sed '/^UNTRUSTED-[0-9a-f]\{12\} BEGIN$/,$d' "$T" | grep -qx "Earlier review: $ET" &&
-     sed '/^UNTRUSTED-[0-9a-f]\{12\} BEGIN$/,$d' "$T" | grep -q "and the earlier review judgments as JSON to $RUN/review/earlier.json, and nothing else.\$" &&
+     sed '/^UNTRUSTED-[0-9a-f]\{12\} BEGIN$/,$d' "$T" | grep -q "and the earlier review judgments as JSON to $RUN/review/earlier.json, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run.\$" &&
      es="$(sed -n '1s/^UNTRUSTED-\([0-9a-f]\{12\}\) BEGIN$/\1/p' "$ET")" && [ -n "$es" ] && [ "$(tail -n 1 "$ET")" = "UNTRUSTED-$es END" ] &&
      cmp -s <(sed '1d;$d' "$ET" | jq -c .) <(jq -c .findings "$RUN/earlier.json"); echo $?)"
 echo '[{"id": "F-001", "judgment": "resolved", "file": "README.md", "line": 2}]' > "$RUN/review/earlier.json"
