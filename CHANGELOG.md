@@ -1,3 +1,21 @@
+## [0.24.1](https://github.com/modulestf/modulestf/compare/v0.24.0...v0.24.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Clear a version floor only by what Check A judged ([#394](https://github.com/modulestf/modulestf/issues/394)) ([adfb975](https://github.com/modulestf/modulestf/commit/adfb975b40a889f73601206ee3530c547d1b7f32)), closes [#393](https://github.com/modulestf/modulestf/issues/393) [#390](https://github.com/modulestf/modulestf/issues/390)
+
+
+
+# [0.24.0](https://github.com/modulestf/modulestf/compare/v0.23.3...v0.24.0) (2026-12-31)
+
+
+### Features
+
+* **pr-review:** Do not ask again for what the owner decided in a fix ([#392](https://github.com/modulestf/modulestf/issues/392)) ([25fc497](https://github.com/modulestf/modulestf/commit/25fc49782c1e44a576b97d8e64cc4ca0df715349))
+
+
+
 ## [0.23.3](https://github.com/modulestf/modulestf/compare/v0.23.2...v0.23.3) (2026-12-31)
 
 

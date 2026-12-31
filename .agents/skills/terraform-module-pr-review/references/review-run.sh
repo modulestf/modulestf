@@ -9,10 +9,13 @@
 #   review-run.sh prepare --repo <owner/name> --pr <number> [--render-only] [--triage]
 #       [--profile <name> --role-arn <arn>] [--owner-depth deep] [--owner-pid <pid>]
 #       [--provider-cache <dir>] [--module-profile <id> | --module-profile-dir <absolute path>]
+#       [--owner-decisions <absolute path>]
 #       Steps 1 to 5, 7 and 7.5: identity, host-pass.sh run and checks and their check, the
 #       clone, the merge base worktree, G0 and the plan pass mode when a profile is named, the
 #       acquisition, the classifier, mtf-facts affected and depth.sh compute. Writes the run
 #       directory and <run>/index.json, enumerated fields only, and prints "RUN=<dir>".
+#       --owner-decisions names the owner-decisions file the fix skill wrote after its push
+#       (review-run-details.md, Owner Decisions); a file refused is named and the run goes on.
 #   review-run.sh schema <run>          focused only: schema-pass.sh with depth.json
 #   review-run.sh verify <run> [--outside]
 #                                        the default pass; --outside re-runs, outside the sandbox
@@ -34,9 +37,10 @@
 #                                        the README evidence (readme-regions.sh) and the vendored
 #                                        policy evidence (vendored-policy.sh)
 #   review-run.sh render <run> --findings <file> --assessment <file> --out <dir>
-#       [--summary <file>] [--standard] [--event <EVENT>]
+#       [--summary <file>] [--standard] [--event <EVENT>] [--owner-wording]
 #                                        the run file, depth.sh verify, render-comment.sh, plan.json,
-#                                        fix-plan.md
+#                                        fix-plan.md; --owner-wording puts the owner's own
+#                                        words of a decision in the comment, off without it
 #   review-run.sh cleanup <run>         deletes the run directory
 #   review-run.sh record --out <dir> --review-id <id>
 #                                        after the confirmed write of Step 12: keeps the posted
@@ -428,6 +432,46 @@ write_carried() { # out directory, run file
     else "(broken chain: \(.broken_chain), our block stands until dismissed)" end)' "$o/carried.json"
 }
 
+# --- owner decisions (stage-contract.md, Owner decisions; verdict.md, Owner Decisions) ---------
+
+# What the owner decided in the fix this head carries: the owner-decisions file of the fix skill,
+# taken only from prepare's own argument, never looked for on disk and never read from GitHub text.
+# It is refused, the file and the reason named, unless it is a regular file of this user that no
+# one else can write, one JSON document in the kind's shape, with the pin of this pull request and
+# head and the id of the run's token user; the review then runs without it. A file taken leaves
+# state/owner-decisions.json for the render alone, its decisions under the module root with their
+# files relative to it, and its digest, which render checks. No other step reads either file, so
+# the reviewer's task is the same with and without one.
+read_decisions() { # file, token user id, prefix
+  local f="$1" shown="the named file" d n re='^[A-Za-z0-9._/ @+=,-]+$'
+  # The path is named back only in plain characters; any other is "the named file".
+  ! { [ "${#f}" -le 300 ] && [[ "$f" =~ $re ]]; } || shown="$f"
+  no() { note owner-decisions "owner decisions: refused, $shown: $1; the review runs without them"; }
+  case "$f" in /?*) ;; *) no "it is not an absolute path"; return 0 ;; esac
+  [ -f "$f" ] && [ ! -L "$f" ] || { no "it is not a regular file"; return 0; }
+  [ -r "$f" ] || { no "it could not be read"; return 0; }
+  [ -O "$f" ] && [ -z "$(find "$f" -prune \( -perm -g+w -o -perm -o+w \) 2> /dev/null)" ] ||
+    { no "it is not a file of this user that no one else can write"; return 0; }
+  [ "$(wc -c < "$f")" -le 65536 ] || { no "it is over 65536 bytes"; return 0; }
+  jq -e -s -L "$HERE" 'include "stage-contract"; length == 1 and (.[0] | owner_decisions_ok)' "$f" > /dev/null 2>&1 ||
+    { no "it is not one owner-decisions stage file of schema 1"; return 0; }
+  [ -f "$RUN/state/pin.json" ] || { no "this run has no pin to check it against"; return 0; }
+  d="$(jq -r -L "$HERE" --slurpfile pin "$RUN/state/pin.json" 'include "stage-contract";
+    .pin | owner_pin_diff($pin[0]) // ""' "$f" 2> /dev/null)" || d=pin
+  [ -z "$d" ] || { no "it is for another pull request or head, its pin differs at $d"; return 0; }
+  [ -n "$2" ] && jq -e --arg u "$2" '(.user_id | tostring) == $u' "$f" > /dev/null 2>&1 ||
+    { no "it is of another user than this run's token user"; return 0; }
+  jq -c --arg pre "$3" '
+    def rel: if $pre == "" then . elif . == $pre then "." elif startswith($pre + "/") then .[($pre | length) + 1:] else null end;
+    [.decisions[] | {rule_id, file: (.file | rel), address, choice} | select(.file != null)]' "$f" > "$RUN/state/owner-decisions.json" 2> /dev/null &&
+    # What the render will be handed must fit its grammar now, so a file never refuses a render later.
+    jq -e -L "$HERE" 'include "render-comment"; . == [] or (map(.choice = null) | valid_owner_decisions)' "$RUN/state/owner-decisions.json" > /dev/null 2>&1 &&
+    shasum -a 256 < "$RUN/state/owner-decisions.json" | cut -d' ' -f1 > "$RUN/state/owner-decisions.sha256" ||
+    { rm -f "$RUN/state/owner-decisions.json" "$RUN/state/owner-decisions.sha256"; no "it could not be read"; return 0; }
+  n="$(jq length "$RUN/state/owner-decisions.json")"; d="$(jq '.decisions | length' "$f")"
+  note owner-decisions "owner decisions: $n taken from $shown$( [ "$n" = "$d" ] || echo ", $((d - n)) outside the module root left out")"
+}
+
 # --- prepare ---------------------------------------------------------------------------------
 
 refuse() { # fixed reason, words: index.json says refused and nothing else
@@ -438,7 +482,7 @@ refuse() { # fixed reason, words: index.json says refused and nothing else
 }
 
 cmd_prepare() {
-  local repo="" pr="" render_only=false triage=false profile="" role="" owner_depth="" opid="" cache="" mp="" mpd=""
+  local repo="" pr="" render_only=false triage=false profile="" role="" owner_depth="" opid="" cache="" mp="" mpd="" odf=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo) repo="${2-}"; shift 2 || die "--repo needs a value" ;;
@@ -452,6 +496,7 @@ cmd_prepare() {
       --provider-cache) cache="${2-}"; shift 2 || die "--provider-cache needs a value" ;;
       --module-profile) mp="${2-}"; shift 2 || die "--module-profile needs a value" ;;
       --module-profile-dir) mpd="${2-}"; shift 2 || die "--module-profile-dir needs a value" ;;
+      --owner-decisions) odf="${2-}"; shift 2 && [ -n "$odf" ] || die "--owner-decisions needs a file" ;;
       *) die "unexpected argument" ;;
     esac
   done
@@ -527,6 +572,7 @@ cmd_prepare() {
   jq -e -L "$HERE" --arg head "$head" --arg base "$base" --arg mb "$mb" 'include "stage-contract";
     {pr: ., merge_base: $mb} | live_pin | select(.head_sha == $head and .base_sha == $base and pin_ok)' "$RUN/state/pr.json" \
     > "$RUN/state/pin.json" 2> /dev/null || rm -f "$RUN/state/pin.json"
+  [ -z "$odf" ] || read_decisions "$odf" "$uid" "$prefix"
 
   # Step 3, the clone, pinned to the head; then the merge base with enough history for depth.sh.
   git init -q --template= "$RUN/clone" && git -C "$RUN/clone" remote add origin "https://github.com/$repo.git" ||
@@ -697,6 +743,7 @@ cmd_prepare() {
   summary_lines
   [ ! -f "$RUN/earlier.json" ] || jq -r '"earlier review: changes requested on \(.commit_id[:12]), record \(.record)"
     + (if .record == "ok" then ", \(.findings | length) blocking findings for the reviewer to judge" else ", the block stands" end)' "$RUN/earlier.json"
+  [ ! -f "$RUN/state/owner-decisions" ] || cat "$RUN/state/owner-decisions"
 }
 
 # index.json: enumerated fields and validated paths only, never prose, a title or a branch.
@@ -1536,6 +1583,7 @@ cmd_handover() {
 
 cmd_render() {
   local findings="" assessment="" summary="" out="" std=() ev=()
+  OWNER_WORDING=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --findings) findings="${2-}"; shift 2 || die "--findings needs a value" ;;
@@ -1543,6 +1591,7 @@ cmd_render() {
       --summary) summary="${2-}"; shift 2 || die "--summary needs a value" ;;
       --out) out="${2-}"; shift 2 || die "--out needs a value" ;;
       --standard) std=(--standard); shift ;;
+      --owner-wording) OWNER_WORDING=true; shift ;;
       --event) [[ "${2-}" =~ ^(COMMENT|APPROVE|REQUEST_CHANGES)$ ]] || die "--event takes COMMENT, APPROVE or REQUEST_CHANGES"
         ev=(--event "$2"); shift 2 ;;
       *) die "unexpected argument" ;;
@@ -1565,6 +1614,14 @@ cmd_render() {
       [ "$(shasum -a 256 < "$RUN/earlier.json" | cut -d' ' -f1)" = "$(cat "$RUN/state/earlier.sha256" 2> /dev/null)" ] ||
       stop "earlier.json changed after the handover"
   fi
+  # The owner decisions prepare took are the ones rendered.
+  local od="$RUN/state/owner-decisions.json"
+  if [ -e "$od" ] || [ -L "$od" ] || [ -e "$RUN/state/owner-decisions.sha256" ]; then
+    [ -f "$od" ] && [ ! -L "$od" ] &&
+      [ "$(shasum -a 256 < "$od" | cut -d' ' -f1)" = "$(cat "$RUN/state/owner-decisions.sha256" 2> /dev/null)" ] ||
+      stop "the owner decisions changed after prepare"
+  fi
+  [ "$OWNER_WORDING" = false ] || [ -f "$od" ] || fail "--owner-wording needs owner decisions that prepare took"
   case "$out" in /?*) ;; *) die "--out must be an absolute path" ;; esac
   [ -d "$out" ] || mkdir -p -- "$out" || die "--out cannot be made"
   local f; for f in plan.json plan.json.tmp fix-plan.md fix-plan.md.tmp carried.json carried.json.tmp; do
@@ -1616,6 +1673,12 @@ cmd_render() {
   rc=$?
   printf '%s\n' "$line" | head -n 20
   [ "$rc" = 0 ] || exit 1
+  # The owner's wording is public only by this run's own opt-in, and only in the comment's charset.
+  [ ! -f "$od" ] || jq -r --argjson w "$OWNER_WORDING" --slurpfile r "$r/run-file.json" '
+    select(length > 0) | ([($r[0].owner_decisions // [])[] | select(.choice != null)] | length) as $n
+    | if $w | not then "owner wording: not shown. Only when the user asks for their own words in the comment, render again with --owner-wording"
+      else "owner wording: on, \($n) of \(length) decisions have words the comment can show"
+        + (if $n < length then " (printable ASCII, at most 200 characters, no backtick)" else "" end) end' "$od"
   # verdict.md, Clamps: the self-authored row is this run's own, so it is applied here and not in
   # result.json, whose proposed_event is data for an adapter (render-output.md).
   jq -r --slurpfile h "$RUN/host/host.json" --slurpfile a "$RUN/state/args.json" '
@@ -1767,7 +1830,12 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
   [ ! -f "$RUN/depth.json" ] || dj="$(cat "$RUN/depth.json")"
   [ "$TRIAGE" = true ] || [ ! -f "$RUN/tests.json" ] || tj="$(cat "$RUN/tests.json")"
   local sk; sk="$(cat "$RUN/skipped.json")" || return 1
-  local prof=null fl=null ear=null nh=null
+  local prof=null fl=null ear=null nh=null od=null
+  # The owner decisions of prepare; a choice crosses only under --owner-wording and in the grammar
+  # the render holds it to, else null, so no text of the file reaches the comment by default.
+  [ ! -f "$RUN/state/owner-decisions.json" ] || od="$(jq -c --argjson w "${OWNER_WORDING:-false}" '
+    map(.choice |= (if $w and length <= 200 and test("^[\\x20-\\x7e]+$") and (test("`") | not) then . else null end))
+    | if . == [] then null else . end' "$RUN/state/owner-decisions.json")" || return 1
   [ ! -f "$RUN/state/profile.json" ] || prof="$(cat "$RUN/state/profile.json")"
   [ ! -f "$RUN/earlier.json" ] || ear="$(earlier_of)" || return 1
   [ "$TRIAGE" = true ] || fl="$(floors_of)" || fl=null
@@ -1778,9 +1846,9 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
   # keeps them under one argument's limit (128 KiB on Linux), so they reach jq on a descriptor,
   # each held to exactly one JSON value as --argjson held it.
   jq -n --argjson triage "$triage" --argjson counts "$1" --slurpfile beh <(printf '%s' "$beh") --slurpfile ver <(printf '%s' "$ver") \
-    --slurpfile cov <(printf '%s' "$cov") --slurpfile skip <(printf '%s' "$skip") --argjson depth "$dj" --argjson tests "$tj" --arg mode "$mode" --argjson prof "$prof" \
+    --slurpfile cov <(printf '%s' "$cov") --slurpfile skip <(printf '%s' "$skip") --argjson depth "$dj" --argjson tests "$tj" --arg mode "$mode" --arg prefix "$PREFIX" --argjson prof "$prof" \
     --argjson floors "$fl" --argjson nonhcl "$nh" --slurpfile skipped <(printf '%s' "$sk") \
-    --slurpfile earlier <(printf '%s' "$ear") \
+    --slurpfile earlier <(printf '%s' "$ear") --argjson od "$od" \
     --argjson planned "$( [ -f "$RUN/state/plan" ] && echo true || echo false)" \
     --slurpfile sel "$RUN/selection.json" "
     def one: if length == 1 then .[0] else error(\"not one JSON value\") end;
@@ -1801,12 +1869,14 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
          skipped: (map(select(.reason == \"skipped-version-bump\")) | length),
          validated: (map(select(.reason == \"verified\" and .head.validate == 0)) | length)})} else {} end)
     + (if \$mode != \"\" then {plan_mode: \$mode} else {} end)
+    + (if \$prefix != \"\" then {prefix: \$prefix} else {} end)
     + (if \$depth != null then {depth: \$depth} else {} end)
     + (if \$tests != null then {tests: \$tests} else {} end)
     + (if \$floors != null then {floors: \$floors} else {} end)
     + (if \$nonhcl != null then {nonhcl: \$nonhcl} else {} end)
     + (if \$skipped != [] then {skipped_files: \$skipped} else {} end)
     + (if \$earlier != null then {earlier: \$earlier} else {} end)
+    + (if \$od != null then {owner_decisions: \$od} else {} end)
     + (if \$prof != null and (\$prof.label != \"shipped:terraform-aws-modules\" or \$prof.tree != \"none\")
        then {profile: {label: \$prof.label, tree: \$prof.tree}} else {} end)"
 }

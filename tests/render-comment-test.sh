@@ -3032,20 +3032,22 @@ mutate "the jobless lead dropped" 's/elif \$rule == 7 and any\(\$items\[\]; \.jo
 # trigger leaves rule 4 when a compat.provider-floor-raised finding names its file, or when Check A
 # ran and the run file's floors, bound to the head and the merge base, read both floors in its
 # directory; otherwise it stays an unknown.
-FT='{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}'
+FT='{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws", floor_move: "raised"}'
 RFL() { runf "fl-$1" '.behaviour.triggers = ['"$FT"'] | '"${2:-.}"; }
 FLR='{head_sha: "'"$HEAD"'", base_sha: "'"$BASE"'", dirs: [{dir: ".", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true}]}'
+# Resolved and not read: only a finding clears beside it.
+FLQ="$(jq -nc "$FLR | .dirs[0].read = false")"
 FLF="$(f compat.provider-floor-raised LOW versions.tf 7 "The AWS provider floor moves from 6.42 to 6.44." "no code change: state the new floor in the description." | list flf)"
 FLX="$(f compat.provider-floor-raised LOW modules/a/versions.tf 7 "The AWS provider floor moves from 6.42 to 6.44." "no code change: state the new floor in the description." | list flx)"
 JUDGED='Provider floor changes judged by Check A, which no behaviour level verifies: 1.'
 t_fl_finding() {
-  render "$FLF" "" "" "$(RFL f)"
+  render "$FLF" "" "" "$(RFL f ".floors = $FLQ")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$JUDGED" "$O/comment.md" \
     && grep -qxF 'Behaviour evidence: 1 change classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 1 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified.' "$O/comment.md" \
     && ! grep -qF '### Checks that could not run' "$O/comment.md"
 }
 t_fl_finding; check "floor: a compat.provider-floor-raised finding naming the file clears the trigger, approve with nits" $?
-t_fl_other() { render "$FLX" "" "" "$(RFL o)"; [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF "$JUDGED" "$O/comment.md"; }
+t_fl_other() { render "$FLX" "" "" "$(RFL o ".floors = $FLQ")"; [ "$(rule)" = 4 ] && grep -qxF -- '- Behaviour change at `versions.tf:7` (provider-version-floor-change): not verified.' "$O/comment.md" && ! grep -qF "$JUDGED" "$O/comment.md"; }
 t_fl_other; check "floor: a finding at another file leaves the trigger an unknown at rule 4" $?
 t_fl_read() { render "$NONE" "" "" "$(RFL r ".floors = $FLR")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] && grep -qxF "$JUDGED" "$O/comment.md"; }
 t_fl_read; check "floor: Check A ran and both floors read clears the trigger" $?
@@ -3080,12 +3082,106 @@ refused "a floors directory that climbs" "$NONE" "" "" "$(RFL b5 ".floors = $FLR
 refused "a floors read that is not a boolean" "$NONE" "" "" "$(RFL b6 ".floors = $FLR | .floors.dirs[0].read = \"yes\"")"
 refused "a floors directory and provider listed twice" "$NONE" "" "" "$(RFL b7 ".floors = $FLR | .floors.dirs += .floors.dirs")"
 mutate "the finding that names the file ignored" 's/any\(\$findings\[\]; \.rule_id == "compat\.provider-floor-raised" and \.file == \$t\.file\)/false/' t_fl_finding
-mutate "the floors read ignored" 's/\$e != \[\] and all\(\$e\[\]; \.read\)/false/' t_fl_read
-mutate "an unread floor accepted" 's/\$e != \[\] and all\(\$e\[\]; \.read\)/\$e != []/' t_fl_unread_one
+mutate "the floors read ignored" 's/check_a_ran\(\$findings; \$run\) and all\(\$e\[\]; \.read\)/false/' t_fl_read
+mutate "an unread floor accepted" 's/ and all\(\$e\[\]; \.read\)//' t_fl_unread_one
 mutate "floors of another head accepted" 's/\$fl\.head_sha == \$h\.head_sha\n       and/true and/' t_fl_head
 mutate "another category cleared" 's/\n             and \(\(\(\.also_categories \/\/ \[\]\) - \["provider-version-floor-change"\]\) == \[\]\)//' t_fl_also
-mutate "Check A not run ignored" 's/check_a_ran\(\$findings; \$run\) and \$fl != null/\$fl != null/' t_fl_cnr
+mutate "Check A not run ignored" 's/check_a_ran\(\$findings; \$run\) and all/all/' t_fl_cnr
 mutate "judged triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or demo_ok or same_ok) | not)), .claims/' t_fl_read
+
+# Check A's reading of a provider floor speaks of that provider alone: it clears no trigger on
+# required_version, on another provider or with no constraint, and a finding, which names a file and
+# no provider, clears only the one provider trigger of its file.
+FTT='{id: "T-002", file: "versions.tf", line: 2, category: "provider-version-floor-change", state: "unverifiable", constraint: "terraform"}'
+FTR='{id: "T-002", file: "versions.tf", line: 11, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/random", floor_move: "raised"}'
+fl_gap() { [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] && grep -qxF -- "- Behaviour change at \`versions.tf:$1\` (provider-version-floor-change): not verified." "$O/comment.md"; }
+fl_no_gap() { ! grep -qF -- "- Behaviour change at \`versions.tf:$1\`" "$O/comment.md"; }
+t_fl_core() { # beside a provider floor that was read, only the provider's trigger is judged
+  render "$NONE" "" "" "$(RFL core ".behaviour.triggers += [$FTT] | .floors = $FLR")"; fl_gap 2 && fl_no_gap 7 && grep -qxF "$JUDGED" "$O/comment.md"
+}
+t_fl_core_places() { # a submodule and an example alike, with the trigger's own directory read
+  local d
+  for d in modules/a examples/one; do
+    render "$NONE" "" "" "$(RFL "cp$oc" ".behaviour.triggers = [$FTT | .file = \"$d/versions.tf\"] | .floors = $FLR | .floors.dirs[0].dir = \"$d\"")"
+    [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qF "$d/versions.tf:2\` (provider-version-floor-change): not verified." "$O/comment.md" || return 1
+  done
+}
+t_fl_core_finding() { render "$FLF" "" "" "$(RFL coref ".floors = $FLQ | .behaviour.triggers += [$FTT]")"; fl_gap 2 && fl_no_gap 7; }
+t_fl_noconstraint() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0] |= del(.constraint, .floor_move)"; }
+t_fl_noconstraint_finding() { render "$FLF" "" "" "$(RFL ncf ".floors = $FLQ | .behaviour.triggers[0] |= del(.constraint, .floor_move)")"; fl_gap 7; }
+t_fl_otherprov() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].constraint = \"hashicorp/random\""; }
+t_fl_unnamed() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].constraint = \"provider\""; }
+t_fl_unnamed_finding() { render "$FLF" "" "" "$(RFL unf ".floors = $FLQ | .behaviour.triggers[0].constraint = \"provider\"")"; fl_gap 7; }
+t_fl_two_finding() { render "$FLF" "" "" "$(RFL two ".floors = $FLQ | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: false}] | .behaviour.triggers += [$FTR]")"; fl_gap 7 && fl_gap 11; }
+t_fl_two_floors() { # with both providers read, both are judged
+  render "$NONE" "" "" "$(RFL two2 ".behaviour.triggers += [$FTR] | .floors = $FLR | .floors.dirs += [{dir: \".\", provider: \"hashicorp/random\", old_floor: \"3.1.0\", floor: \"3.6.0\", read: true}]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && grep -qxF "${JUDGED/%1./2.}" "$O/comment.md"
+}
+t_fl_core; check "floor: a provider floor that was read clears no required_version trigger beside it" $?
+t_fl_core_places; check "floor: nor one in a submodule or an example" $?
+t_fl_core_finding; check "floor: a provider floor finding clears the provider's trigger and not the required_version one of its file" $?
+t_fl_noconstraint; check "floor: a trigger with no constraint is not cleared by floors" $?
+t_fl_noconstraint_finding; check "floor: a trigger with no constraint is not cleared by a finding" $?
+t_fl_otherprov; check "floor: the floors of another provider do not clear a trigger" $?
+t_fl_unnamed; check "floor: a provider the step could not name is not cleared by floors" $?
+t_fl_unnamed_finding; check "floor: nor by a finding, since no resolved floor is known to be its own" $?
+t_fl_two_finding; check "floor: a finding clears neither of two provider triggers of its file" $?
+t_fl_two_floors; check "floor: two providers, each read, are both judged" $?
+t_fl_bad_cat() { render "$NONE" "" "" "$(RFL bc1 '.behaviour.triggers[0] |= (.category = "literal-argument-change" | del(.floor_move))')"; [ "$ST" = 2 ]; }
+t_fl_bad_val() { render "$NONE" "" "" "$(RFL bc2 '.behaviour.triggers[0].constraint = "aws"')"; [ "$ST" = 2 ]; }
+t_fl_bad_cat; check "refused: a constraint on a trigger of another category" $?
+t_fl_bad_val; check "refused: a constraint outside its grammar" $?
+mutate "a required_version trigger judged by a provider's floor" 's/ and \.floor_move == "raised"//; s/\.provider == \$t\.constraint and //' t_fl_core
+mutate "a required_version trigger judged by a provider floor finding" 's/ and \.floor_move == "raised"//; s/\.provider == \$t\.constraint and //' t_fl_core_finding
+mutate "a trigger with no constraint judged" 's/ and \.floor_move == "raised"//; s/\.provider == \$t\.constraint and //' t_fl_noconstraint_finding
+mutate "the floors of another provider accepted" 's/\.provider == \$t\.constraint and //' t_fl_otherprov
+mutate "a finding clearing two provider triggers" 's/\n                       and \(\[\$pf\[\] \| select\(\. == \$t\.file\)\] \| length\) == 1\)/)/' t_fl_two_finding
+mutate "a required_version trigger counted beside the provider's" 's/ and \.constraint != "terraform"\) \| \.file\] as \$pf/) | .file] as \$pf/' t_fl_core_finding
+# A trigger is a whole required_providers entry: only a floor raised inside its major version, and
+# nothing else, is what Check A's reading speaks of.
+t_fl_move() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0].floor_move = \"other\""; }
+t_fl_move_finding() { render "$FLF" "" "" "$(RFL mvf ".floors = $FLQ | .behaviour.triggers[0].floor_move = \"other\"")"; fl_gap 7; }
+t_fl_nomove() { t_fl_unread ".floors = $FLR | .behaviour.triggers[0] |= del(.floor_move)"; }
+t_fl_bump() { # an ordinary bump: the root, a submodule and their wrappers, with a finding for the first two
+  { f compat.provider-floor-raised LOW versions.tf 7 "The AWS floor moves from 6.42 to 6.44." "no code change: state the new floor."
+    f compat.provider-floor-raised LOW modules/a/versions.tf 7 "The AWS floor moves from 6.42 to 6.44." "no code change: state the new floor."; } | list bump > /dev/null
+  render "$TMP/bump.json" "" "" "$(RFL bump ".behaviour.triggers[0] as \$t
+    | .behaviour.triggers = ([\"\", \"modules/a/\", \"wrappers/\", \"wrappers/a/\"] | to_entries | map(.key as \$k | .value as \$d | \$t | .id = \"T-00\\(\$k + 1)\" | .file = \$d + .file))
+    | .floors = $FLR | .floors.dirs = [(\".\", \"modules/a\", \"wrappers\", \"wrappers/a\") as \$d | .floors.dirs[0] | .dir = \$d]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "${JUDGED/%1./4.}" "$O/comment.md"
+}
+t_fl_move; check "floor: an entry that changes in another way is not cleared by floors" $?
+t_fl_move_finding; check "floor: nor by a finding" $?
+t_fl_nomove; check "floor: a trigger that does not say how it moves is not cleared" $?
+t_fl_bump; check "floor: an ordinary bump of the root, a submodule and their wrappers stays approve with nits" $?
+# The published versions decide too: a constraint raised inside its major version can resolve to the next.
+FLM="$(jq -nc "$FLR | .dirs[0] |= (.old_floor = \"5.90.0\" | .floor = \"6.0.0\")")"
+t_fl_major() { t_fl_unread ".floors = $FLM"; }
+t_fl_major_finding() { render "$FLF" "" "" "$(RFL mjf ".floors = $FLM")"; fl_gap 7; }
+t_fl_down() { t_fl_unread ".floors = $FLR | .floors.dirs[0].floor = \"6.41.9\"" && t_fl_unread ".floors = $FLR | .floors.dirs[0].floor = \"6.42.0\""; }
+t_fl_tens() { render "$NONE" "" "" "$(RFL tens ".floors = $FLR | .floors.dirs[0].old_floor = \"6.9.0\"")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ]; }
+t_fl_finding_alone() { render "$FLF" "" "" "$(RFL fa)"; fl_gap 7; }
+t_fl_finding_stale() { render "$FLF" "" "" "$(RFL fs ".floors = $FLQ | .floors.base_sha = \"$HEAD\"")"; fl_gap 7; }
+t_fl_major; check "floor: resolved floors that cross a major version are not cleared by floors" $?
+t_fl_major_finding; check "floor: nor by a finding" $?
+t_fl_down; check "floor: a resolved floor that falls or stays is not cleared" $?
+t_fl_tens; check "floor: resolved floors compare as numbers" $?
+t_fl_finding_alone; check "floor: a finding with no resolved floors clears nothing" $?
+t_fl_finding_stale; check "floor: nor one beside floors of another merge base" $?
+mutate "resolved floors across a major version cleared" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_fl_major
+mutate "a finding clearing resolved floors across a major version" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_fl_major_finding
+mutate "a resolved floor that falls cleared" 's/ and \.\[0\] < \.\[1\]\)/)/' t_fl_down
+mutate "resolved floors compared as text" 's/map\(split\("\."\) \| map\(tonumber\)\)/map(split("."))/' t_fl_tens
+mutate "a finding clearing with no resolved floors" 's/\| any\(\$e\[\]; \.provider == \$t\.constraint and floor_in_major\)\n                 and/|/; s/and \$bound and \(\[\$fl\.dirs\[\]/and ([(\$fl.dirs \/\/ [])[]/' t_fl_finding_alone
+t_fl_bad_move() { render "$NONE" "" "" "$(RFL bm1 '.behaviour.triggers[0].floor_move = "lowered"')"; [ "$ST" = 2 ]; }
+t_fl_bad_move_core() { render "$NONE" "" "" "$(RFL bm2 ".behaviour.triggers = [$FTT | .floor_move = \"raised\"]")"; [ "$ST" = 2 ]; }
+t_fl_bad_move; check "refused: a floor_move outside its set" $?
+t_fl_bad_move_core; check "refused: a floor_move on required_version" $?
+mutate "an entry that changes in another way cleared" 's/ and \.floor_move == "raised"//' t_fl_move
+mutate "a floor_move outside its set accepted" 's/\(\.floor_move \| IN\("raised", "other"\)\) and //' t_fl_bad_move
+mutate "a floor_move on required_version accepted" 's/ and has\("constraint"\) and \.constraint != "terraform"\)\)/))/' t_fl_bad_move_core
+mutate "a constraint of another category accepted" 's/\(\.category == "provider-version-floor-change" and \(\.constraint \| type == "string"/((.constraint | type == "string"/' t_fl_bad_cat
+mutate "a constraint outside its grammar accepted" 's/\n              and \(IN\("terraform", "provider"\) or test\([^\n]*/)))/' t_fl_bad_val
 
 # --- Undemonstrated features (verdict.md, Undemonstrated features): a trigger behaviour-pass.sh
 # marked unexercised is undemonstrated coverage, as a covered skip is: approve with nits at best,
@@ -3302,7 +3398,8 @@ acc7() { # run file, verdict -> ACC, the accept line for no finding and that ver
 }
 REJ='findings rejected: the verdict does not follow from the findings'
 acc7_caps() { acc7 "$1" approve; [ "$ACC" = "$REJ" ] || return 1; acc7 "$1" "approve with nits"; [ "$ACC" = "findings accepted: full" ]; }
-ACS='.coverage.covered_skips = [{dir: "examples/x", gate: "G1", path: "main.tf", witnesses: []}]'
+ACS='.coverage += {covered_skips: [{dir: "examples/x", gate: "G1", path: "main.tf", witnesses: [{attribute: "x", example: "examples/y", address: "aws_x.this"}]}],
+  skip_head_sha: "'"$HEAD"'", skip_base_sha: "'"$BASE"'"}'
 t_acc7_added() { acc7_caps "$(RAD acc)"; }
 t_acc7_added; check "accept --run: a forged approve over a covered added resource is refused, approve with nits taken" $?
 t_acc7_ux() { acc7_caps "$(RUX acc)"; }
@@ -3365,7 +3462,7 @@ t_cov_exc_reason() { unch x "$(F556C)" "$(R556X xr '.coverage.covered_skips[0].g
 t_cov_exc_reason; check "covered: an exception entry under another exception is ignored" $?
 t_cov_exc_part() { unch x "$(F556C)" "$(R556X xp '.coverage.unplanned += [{dir: "examples/b", reason: "exception: example assumes a role in another account"}]')"; }
 t_cov_exc_part; check "covered: one exception not covered leaves every exception an unknown" $?
-t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
+t_cov_exc_floor() { rc "$(F556C)" "$(R556X xf '.behaviour.triggers += [{id: "T-002", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws", floor_move: "raised"}] | .floors = '"$FLR")" "$H556N"; [ "$(rule)" = 7 ] && grep -qF 'recorded exception' "$O/comment.md"; }
 t_cov_exc_floor; check "covered: a floor trigger judged by Check A does not stop the covered skip" $?
 refused "a covered gate outside the list" "$(F556C)" "$H556N" "" "$(R556X xbad '.coverage.covered_skips[0].gate = "G4"')" "$TMP/assess-556.txt"
 mutate "exceptions never covered" 's/"role": "exception: example assumes a role in another account", //' t_cov_exc
@@ -3922,21 +4019,21 @@ t_bx_run_shape() {
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$sw")" = "findings rejected: the verdict does not follow from the findings" ] &&
   [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$vc")" = "findings rejected: the verdict does not follow from the findings" ]; }
 t_bx_run_shape; check "binary: accept --run refuses an approve with nits over a self-witness or a short validate count" $?
-mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
-mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^examples\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
-mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
-mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(rule7_trigger \| not\)\n/and (rule7_trigger | not) and (.file | test("^tests\/") | not)\n/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
+mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
+mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
+mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
+mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
 mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/  or \(\$b != null and \(\$b\.status != "ran"/  or (false and ($b.status != "ran"/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module
 mutate "the plan pass run dropped from the yes class" 's/  and \(\$run\.triage \| not\) and \$run\.plan_ran\n/  and ($run.triage | not)\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan
 mutate "an unknown host signal read as yes" 's/\n  and \(any\(\$l\.signals\[\]; \. == "unknown"\) \| not\)//' t_bx_signal
 mutate "an unverified claim read as yes" 's/\n  and all\(\$b\.claims\[\]; \.state != "unverifiable"\)//; s/\n       or any\(\$b\.claims\[\]; \.state == "unverifiable"\)//; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_claim
 mutate "a verification gap finding read as yes" 's/\n  and \(any\(\$l\.findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\) \| not\)//; s/\n  or any\(\$findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\)//' t_bx_cnr
 mutate "the witness list read unbound" 's/\$cv\.skip_head_sha == \$h\.head_sha and \$h\.merge_base != null and \$cv\.skip_base_sha == \$h\.merge_base\n    and/true\n    and/' t_bx_unbound
-mutate "an environment skip read as yes without a witness" 's/all\(\$open\[\]; \. as \$x \| \$bound\n      and any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)\)/true/; s/\n  or \(\(\$run\.coverage\.inert \| not\).*?\| not\)\);/;/s' t_bx_env
+mutate "an environment skip read as yes without a witness" 's/all\(\$open\[\]; \. as \$x \| \$bound\n      and any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)\)/true/; s/\n  or \(\(\$run\.coverage\.inert \| not\).*?\n\n/\n  ;\n\n/s' t_bx_env
 mutate "a witness that was not planned taken" 's/\n       and all\(\$cs\[\]\.witnesses\[\]; \.example as \$e \| all\(\$u\[\]; \.dir != \$e\)\)//' t_bx_selfwit
 mutate "a yes outcome over unresolved threads" 's/\n       and \(\(\.binary_yes == true and .*?\| not\)\) \| not\)//s' t_bx_thread
 mutate "a yes outcome over a registered review MEDIUM" 's/\n       and \(\(\.binary_yes == true and .*?\| not\)\) \| not\)//s' t_bx_pathmissing
-mutate_hp "accept without the witness list shape" 's/\(\$run \| skips_run_shape \| not\)/false/' t_bx_run_shape
+mutate_hp "accept without the witness list shape" 's/\(skips_shape\(\$run; \$h\) \| not\)/false/' t_bx_run_shape
 mutate "the yes outcome of rule 4 dropped" 's/if \.binary_yes == true then "approve with nits" else "not approved" end/"not approved"/' t_bx_wit
 mutate "the yes rationale dropped" 's/    elif \$r == 4 and \$in\.binary_yes == true then tx\("rationale-4-yes"\)\n//' t_bx_wit
 mutate_hp "accept without the run file's no class" 's/    if \[ "\$nr" = false \]; then\n.*?\n    fi\n//s' t_bx_run_accept
@@ -3976,7 +4073,410 @@ t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever
          undemonstrated: 0, identical: 0, added: $a, nonhcl_cap: $cap} | ladder | .rule == 4 and .verdict == "approve with nits" ]
     | all' > /dev/null; }
 t_bx_never8; check "binary: the yes outcome is approve with nits at rule 4 with or without a rule 7 cause, never rule 8" $?
-mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/\.complete != true and \(rule7_trigger \| not\)/.complete != true and (rule7_trigger | not) and .category != "resource-added-or-removed"/' t_bx_added_u
-mutate_hp "accept reading a rule 7 trigger as no class" 's/\.complete != true and \(rule7_trigger \| not\)/.complete != true/' t_bx_nonhcl_acc
+mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and .category != "resource-added-or-removed"/' t_bx_added_u
+mutate_hp "accept reading a change outside Terraform as no class" 's/\{runs: 1, jobless: \[\]\}/{runs: 0, jobless: []}/' t_bx_nonhcl_acc
+
+# --- Owner decisions (verdict.md, Owner Decisions; stage-contract.md, Owner decisions): the run
+# file's owner_decisions, what the owner decided in the fix the head carries. A finding a decision
+# matches moves to the Decided by the owner section and is asked for nowhere; when such findings
+# alone block, the verdict stays block and the event is COMMENT. A decision never changes a verdict
+# or a rung, never removes an unknown, and matches only the closed list of scope rules.
+ADDR='resource "aws_cloudwatch_metric_alarm" "this"'
+ADDR2='resource "aws_sns_topic" "this"'
+df() { # rule, severity, file, block address or "" [, line] -> one finding whose summary names the block
+  f "$1" "$2" "$3" "${5:-12}" "The change adds ${4:+\`$4\`, }outside the boundary." "Remove the block from this change."
+}
+dj() { # rule, file, block address [, choice] -> one decision of the run file
+  jq -nc --arg r "$1" --arg f "$2" --arg a "$3" --arg c "${4-}" '{rule_id: $r, file: $f, address: $a, choice: (if $c == "" then null else $c end)}'
+}
+od() { runf "od-$1" ".owner_decisions = $2${3:+ | $3}"; } # name, decisions JSON [, jq update] -> run file
+D1="[$(dj scope.boundary main.tf "$ADDR")]"
+FB="$(df scope.boundary HIGH main.tf "$ADDR" | list od-fb)"
+DECIDED_V='**Blocked only by findings the owner has decided. No change is requested.**'
+DECIDED_WHY='The owner decided every finding that blocks, as listed below, so this review is a comment and requests no changes.'
+has_decided() { grep -qxF '### Decided by the owner' "$O/comment.md"; }
+cat > "$TMP/od-want.md" <<'WANT'
+The change looks right.
+
+**Blocked only by findings the owner has decided. No change is requested.**
+
+A HIGH finding is open. Any HIGH finding blocks merge (ladder rule 2). The owner decided every finding that blocks, as listed below, so this review is a comment and requests no changes.
+
+### Decided by the owner
+
+The owner decided the findings below after an earlier review. Each rule still applies, and this review does not ask for them again.
+
+- `scope.boundary` - `main.tf:12` - HIGH - The change adds `resource "aws_cloudwatch_metric_alarm" "this"`, outside the boundary.
+  - Decided by the owner: kept as is. The rule still applies; record the exception in `docs/SCOPE.md` on the base branch, or change the code.
+WANT
+t_od_match() { render "$FB" "" "" "$(od match "$D1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block COMMENT" ] && cmp -s "$O/comment.md" "$TMP/od-want.md" &&
+  printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
+  jq -e '.[0].rule_id == "scope.boundary" and .[0].suggested_fix == "Remove the block from this change."' "$O/findings.json" > /dev/null; }
+t_od_match; check "owner decisions: a decided finding alone blocks, the verdict stays block, the event is COMMENT, the body byte for byte" $?
+t_od_nofile() { render "$FB"; [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided &&
+  ! printf '%s\n' "$MSG" | grep -q '^owner decisions:' && grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:12`.' "$O/comment.md"; }
+t_od_nofile; check "owner decisions: the same finding with no decisions blocks with REQUEST_CHANGES and its checklist item" $?
+t_od_accept() { render "$FB" "" "" "$(od accept "$D1")"; [ "$ST" = 0 ] && [ "$(accept "$O/result.json")" = "findings accepted: full" ] &&
+  jq '.verdict = "approve with nits"' "$O/result.json" > "$O/forged.json" &&
+  [ "$(accept "$O/forged.json")" = "findings rejected: the verdict does not follow from the findings" ]; }
+t_od_accept; check "owner decisions: host-pass.sh accept takes the block and refuses an approval over the decided finding" $?
+# A near miss of each kind renders as the run with no decisions does.
+od_miss() { # name, findings file, decisions JSON -> 0 when nothing matched and the event is REQUEST_CHANGES
+  render "$2" "" "" "$(od "$1" "$3")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided && grep -qxF '**Changes requested before merge.**' "$O/comment.md" &&
+  printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 0 matched a finding'; }
+t_od_file() { od_miss file "$FB" "[$(dj scope.boundary other.tf "$ADDR")]"; }
+t_od_file; check "owner decisions: a decision for another file matches nothing" $?
+t_od_addr() { od_miss addr "$FB" "[$(dj scope.boundary main.tf "$ADDR2")]"; }
+t_od_addr; check "owner decisions: a decision for another block of the same rule and file matches nothing" $?
+t_od_rule() { od_miss rule "$FB" "[$(dj scope.composition main.tf "$ADDR")]"; }
+t_od_rule; check "owner decisions: a decision for another rule matches nothing" $?
+F2SAME="$({ df scope.boundary HIGH main.tf "$ADDR"; df scope.boundary HIGH main.tf "$ADDR" 30; } | list od-2same)"
+t_od_twofindings() { od_miss twof "$F2SAME" "$D1"; }
+t_od_twofindings; check "owner decisions: two findings of one rule, file and block against one decision match nothing" $?
+t_od_twodecisions() { od_miss twod "$FB" "[$(dj scope.boundary main.tf "$ADDR"), $(dj scope.boundary main.tf "$ADDR" "second")]"; }
+t_od_twodecisions; check "owner decisions: two decisions for one rule, file and block match nothing" $?
+F2DIFF="$({ df scope.boundary HIGH main.tf "$ADDR"; df scope.boundary HIGH main.tf "$ADDR2" 30; } | list od-2diff)"
+t_od_fallback_two() { od_miss fb2 "$F2DIFF" "[$(dj scope.boundary main.tf "")]"; }
+t_od_fallback_two; check "owner decisions: a decision with no block against two findings of its rule and file matches nothing" $?
+t_od_fallback_twodec() { od_miss fb2d "$FB" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "" "second")]"; }
+t_od_fallback_twodec; check "owner decisions: two decisions with no block for one rule and file match nothing" $?
+# Two sides that name no block are no exact match: a second decision or finding of the rule and file leaves nothing matched.
+FNOADDR="$(df scope.boundary HIGH main.tf "" | list od-noaddr1)"
+t_od_empty_twodec() { od_miss e2d "$FNOADDR" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "$ADDR")]"; }
+t_od_empty_twodec; check "owner decisions: a finding with no block against a decision with none and one naming a block matches nothing" $?
+F2MIX="$({ df scope.boundary HIGH main.tf ""; df scope.boundary HIGH main.tf "$ADDR" 30; } | list od-2mix)"
+t_od_empty_twofind() { od_miss e2f "$F2MIX" "[$(dj scope.boundary main.tf "")]"; }
+t_od_empty_twofind; check "owner decisions: a decision with no block against a finding with none and one naming a block matches nothing" $?
+# The matcher, row by row: a block named or not on each side, one or several findings and decisions, one rule in two files.
+t_od_matcher() {
+  jq -L "$(dirname "$RCU")" -e -n 'include "render-comment";
+    "resource \"a\" \"x\"" as $A | "resource \"b\" \"y\"" as $B | "scope.boundary" as $r | "scope.composition" as $c
+    | def fs: to_entries | map(.value as [$rule, $file, $addr, $sev] | {id: "F-\(.key + 1)", rule_id: $rule, severity: ($sev // "HIGH"), file: $file,
+        summary: (if $addr == "" then "No block." else "It adds `\($addr)`." end), suggested_fix: "Fix."});
+      def ds: map({rule_id: .[0], file: .[1], address: .[2], choice: null});
+      def row($n; $f; $d; $want): ([decided($f | fs; $d | ds)[] | .id] | sort) as $got
+        | if $got == $want then empty else "\($n): got \($got), want \($want)" end;
+    [ row("named, same block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("named finding, decision with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("finding with none, named decision"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("none on both sides"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("two blocks that differ"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $B]]; []),
+      row("finding with none, decisions none and named"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; []),
+      row("finding with none, two named decisions"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; []),
+      row("finding with none, two decisions with none"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""], [$r, "m.tf", ""]]; []),
+      row("named finding, its decision beside one with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A], [$r, "m.tf", ""]]; ["F-1"]),
+      row("named finding, its decision beside another block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; ["F-1"]),
+      row("named finding, two decisions for its block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A], [$r, "m.tf", $A]]; []),
+      row("named finding, two decisions with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", ""], [$r, "m.tf", ""]]; []),
+      row("findings none and named, decision with none"; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; [[$r, "m.tf", ""]]; []),
+      row("findings none and named, named decision"; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; ["F-2"]),
+      row("findings none and named, decisions none and named"; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; ["F-2"]),
+      row("two findings with none, decision with none"; [[$r, "m.tf", ""], [$r, "m.tf", ""]]; [[$r, "m.tf", ""]]; []),
+      row("two blocks, one decided"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("two blocks, both decided"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; ["F-1", "F-2"]),
+      row("two findings of one block"; [[$r, "m.tf", $A], [$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; []),
+      row("two blocks, decision with none"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", ""]]; []),
+      row("one block in two files, one decided"; [[$r, "m.tf", $A], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("none in two files, one decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("none in two files, both decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; ["F-1", "F-2"]),
+      row("none, decision for another file"; [[$r, "m.tf", ""]]; [[$r, "o.tf", ""]]; []),
+      row("named, decision for another file"; [[$r, "m.tf", $A]]; [[$r, "o.tf", $A]]; []),
+      row("none in one file, named in another, named decision for the first"; [[$r, "m.tf", ""], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("two rules in one file, one decided"; [[$r, "m.tf", ""], [$c, "m.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("two rules, one block, the other rule decided"; [[$r, "m.tf", $A]]; [[$c, "m.tf", $A]]; []),
+      row("CRITICAL"; [[$r, "m.tf", $A, "CRITICAL"]]; [[$r, "m.tf", $A]]; []),
+      row("a rule off the list"; [["scope.provider", "m.tf", $A]]; [["scope.provider", "m.tf", $A]]; []),
+      row("no decision"; [[$r, "m.tf", $A]]; []; []) ]
+    | if . == [] then true else (.[] | stderr | empty), false end' > /dev/null; }
+t_od_matcher; check "owner decisions: the matcher, 31 rows over a block named or not on each side, several findings, several decisions and two files" $?
+# The fallback: one finding and one decision of a rule and file, one of them naming no block.
+t_od_fallback() { render "$FB" "" "" "$(od fb "[$(dj scope.boundary main.tf "")]")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided || return 1
+  render "$(df scope.boundary HIGH main.tf "" | list od-noaddr)" "" "" "$(od fbr "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided; }
+t_od_fallback; check "owner decisions: one finding and one decision of a rule and file match when either names no block" $?
+t_od_exact_beside() { render "$F2DIFF" "" "" "$(od exb "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
+  grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:30`.' "$O/comment.md" && ! grep -qF 'apply the Fix at `main.tf:12`' "$O/comment.md"; }
+t_od_exact_beside; check "owner decisions: of two blocks of one rule and file only the decided one is decided, the other still blocks" $?
+t_od_medium() { render "$(df scope.composition MEDIUM main.tf "$ADDR" | list od-med)" "" "" "$(od med "[$(dj scope.composition main.tf "$ADDR")]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block COMMENT" ] &&
+  grep -qxF "A MEDIUM finding is open. Any MEDIUM finding blocks merge (ladder rule 6). $DECIDED_WHY" "$O/comment.md" &&
+  grep -qxF '  - Decided by the owner: kept as is. The rule still applies and no record clears it; merging the change accepts the exception.' "$O/comment.md"; }
+t_od_medium; check "owner decisions: a decided maintainer decision at MEDIUM blocks at rule 6 with COMMENT and its own fixed line" $?
+# The rules and severities that never match: CRITICAL of any rule, and every rule outside the list.
+t_od_critical() { render "$(df scope.boundary CRITICAL main.tf "$ADDR" | list od-crit)" "" "" "$(od crit "$D1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 1 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
+t_od_critical; check "owner decisions: a CRITICAL finding is never matched" $?
+t_od_excluded() { local r
+  for r in compat.type-narrowed review.untrusted-instruction scope.provider scope.module-call scope.tooling \
+      structure.arn-partition-hardcoded structure.non-hcl-unsafe-subprocess structure.create-flag-ignored coverage.deprecated-argument profile.release-config-changed; do
+    render "$(df "$r" HIGH main.tf "$ADDR" | list "od-ex")" "" "" "$(od ex "[$(dj "$r" main.tf "$ADDR")]")"
+    [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided || { echo "matched: $r"; return 1; }
+  done; }
+t_od_excluded; check "owner decisions: a compat, review, security or any other rule outside the list is never matched" $?
+# The same case, failing only when a render succeeded and showed a rule off the list as decided: a copy that stops on an error does not count.
+t_od_excluded_decided() { local r
+  for r in compat.type-narrowed review.untrusted-instruction scope.provider structure.arn-partition-hardcoded; do
+    render "$(df "$r" HIGH main.tf "$ADDR" | list "od-exd")" "" "" "$(od exd "[$(dj "$r" main.tf "$ADDR")]")"
+    [ "$ST" = 0 ] && has_decided && return 1
+  done; return 0; }
+t_od_excluded_decided; check "owner decisions: no render shows a rule outside the list as decided" $?
+# The hidden Fix of a decided finding brings no generated documentation item, alone or beside another blocker.
+STALEFIX='Remove the block from this change. Generated content made stale: the inputs table of README.md.'
+GENITEM='Documentation tables are generated. After the edits above, run `pre-commit run -a` and commit the result. Do not edit them by hand.'
+FSTALE="$(f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\`, outside the boundary." "$STALEFIX" | list od-stale)"
+FSTALE2="$({ f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\`, outside the boundary." "$STALEFIX"; f structure.wrong-file MEDIUM variables.tf 4 "S." "F."; } | list od-stale2)"
+t_od_stale() { render "$FSTALE"; [ "$ST" = 0 ] && grep -qxF -- "- [ ] $GENITEM" "$O/comment.md" || return 1
+  render "$FSTALE" "" "" "$(od stale "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided &&
+  ! grep -qF 'Documentation tables are generated' "$O/comment.md" && ! grep -q '^### What to do$' "$O/comment.md" || return 1
+  render "$FSTALE2" "" "" "$(od stale2 "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  ! grep -qF 'Documentation tables are generated' "$O/comment.md" && [ "$(todo | grep -c '^- ')" = 1 ] || return 1
+  # The Fix of a finding that is not decided still brings the item.
+  render "$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "Move it. Generated content made stale: the inputs table."; } | list od-stale3)" "" "" "$(od stale3 "$D1")"
+  [ "$ST" = 0 ] && todo | grep -qxF -- "- [ ] $GENITEM"; }
+t_od_stale; check "owner decisions: the Fix of a decided finding brings no generated documentation item, that of another finding still does" $?
+t_od_claim() { render "$(df claim.refuted HIGH main.tf "$ADDR" | list od-claim)" "" "" \
+    "$(od claim "[$(dj claim.refuted main.tf "$ADDR")]" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
+t_od_claim; check "owner decisions: a claim finding is never matched" $?
+t_od_refuted() { render "$FB" "" "" "$(od refuted "$D1" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided && grep -qxF '**Changes requested before merge.**' "$O/comment.md"; }
+t_od_refuted; check "owner decisions: a refuted state beside a decided finding keeps REQUEST_CHANGES" $?
+# The closed list against the registry: each rule a scope.* row whose severities hold no CRITICAL.
+t_od_list() {
+  awk -F'|' '/^\| `/ { gsub(/[ `]/, "", $2); gsub(/ /, "", $13); print $2 "\t" $13 }' "$RF" |
+    jq -R -s -e -L "$(dirname "$RCU")" 'include "render-comment";
+      (split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: (.[1] | split(","))}) | from_entries) as $sev
+      | (decidable | keys) as $k | ($k | length) >= 1 and ($k | length) <= 4
+      and all($k[]; startswith("scope.") and ($sev[.] != null) and ($sev[.] | index("CRITICAL") | not) and ($sev[.] | length) > 0)
+      and all(decidable[]; . as $t | texts | has($t))' > /dev/null; }
+t_od_list; check "owner decisions: every rule on the closed list is a scope rule of the registry that is never CRITICAL" $?
+# A decided finding beside one that is not: the block asks for the other alone.
+FBESIDE="$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "F."; } | list od-beside)"
+t_od_beside() { render "$FBESIDE" "" "" "$(od beside "$D1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  grep -qxF '**Changes requested before merge.**' "$O/comment.md" && ! grep -qF "$DECIDED_WHY" "$O/comment.md" &&
+  [ "$(todo | grep -c '^- ')" = 1 ] && todo | grep -qxF -- '- [ ] `structure.wrong-file`: apply the Fix at `variables.tf:4`.' &&
+  [ "$(awk '/^### Findings$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" | grep -c 'scope.boundary')" = 0 ] &&
+  jq -e 'map(.rule_id) == ["scope.boundary", "structure.wrong-file"]' "$O/findings.json" > /dev/null; }
+t_od_beside; check "owner decisions: beside an undecided blocker the event stays REQUEST_CHANGES and only the other finding is asked for" $?
+FLOW="$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.grouping LOW variables.tf 8 "S." "F."; } | list od-low)"
+t_od_low() { render "$FLOW" "" "" "$(od low "$D1")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$DECIDED_V" "$O/comment.md" &&
+  todo | cmp -s - <(printf '%s\n' '### What to do' '' 'No change is requested. The items below are optional.' '' '- Optional: `structure.grouping` at `variables.tf:8`.'); }
+t_od_low; check "owner decisions: beside a LOW finding the event is COMMENT and What to do holds the optional item alone" $?
+# Any other blocker, unknown, open thread or job-less workflow leaves the event as it was; the verdict is never lifted.
+od_keeps() { # name, host, checks, run update -> 0 when the verdict and event are the block of the run with no decisions
+  render "$FB" "$2" "$3" "$(od "$1" "$D1" "${4:-.}")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided; }
+t_od_checks() { od_keeps checks "" "$(checks odfail fail)"; }
+t_od_checks; check "owner decisions: a failing check beside a decided finding keeps REQUEST_CHANGES" $?
+t_od_unknown() { od_keeps unknown "$(host od-unk '.signals.threads = "unknown"')" "" && grep -qF 'Thread resolution: unknown.' "$O/comment.md" &&
+  ! grep -q '^### What to do$' "$O/comment.md"; }
+t_od_unknown; check "owner decisions: an unknown beside a decided finding keeps REQUEST_CHANGES and stays listed, with no empty What to do section" $?
+t_od_thread() { od_keeps thread "$(host od-thr '.unresolved_threads = [{path: "main.tf", line: 3}]')" ""; }
+t_od_thread; check "owner decisions: an unresolved thread beside a decided finding keeps REQUEST_CHANGES" $?
+t_od_jobless() { od_keeps jobless "" "$(checks odjl unknown "$JL"' | .check_runs = []')"; }
+t_od_jobless; check "owner decisions: a workflow that started no job beside a decided finding keeps REQUEST_CHANGES" $?
+t_od_triage() { od_keeps triage "" "" '.triage = true | del(.behaviour)'; }
+t_od_triage; check "owner decisions: a triage run with a decided finding keeps REQUEST_CHANGES" $?
+t_od_gap() { render "$(df scope.composition MEDIUM main.tf "$ADDR" | list od-gap)" "$(host od-gap '.signals.mergeability = "unknown"')" "" \
+    "$(od gap "[$(dj scope.composition main.tf "$ADDR")]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && grep -qF 'Mergeability: unknown.' "$O/comment.md"; }
+t_od_gap; check "owner decisions: a decided MEDIUM beside an unknown still blocks with REQUEST_CHANGES, the unknown kept" $?
+t_od_witnessed() { # the residual ladder at rule 4 by a witnessed example is still an unknown: no COMMENT by a decision
+  jq -L "$(dirname "$RCU")" -e -n 'include "render-comment";
+    {findings: [{id: "F-001", rule_id: "scope.boundary", severity: "HIGH"}], decided_ids: ["F-001"],
+     signals: {checks: "pass", threads: "pass", review_decision: "none", mergeability: "pass"},
+     unresolved: 0, triage: false, gaps: 0, refuted: 0, unplanned_open: 1, binary_yes: true, covered: 0,
+     undemonstrated: 0, identical: 0, added: 0, nonhcl_cap: false}
+    | (decided_only | not) and ladder.verdict == "block" and ((.unplanned_open = 0 | .binary_yes = false) | decided_only)' > /dev/null; }
+t_od_witnessed; check "owner decisions: a witnessed example not planned beside a decided finding is no decided-only block" $?
+# The verdict and the ladder rule are the same with and without the decisions, whatever the ledger.
+t_od_same() { local x v0 r0
+  for x in "$FB" "$FBESIDE" "$FLOW" "$F2DIFF" "$F2SAME"; do
+    render "$x"; v0="$(jq -r .verdict "$O/result.json")"; r0="$(rule)"
+    render "$x" "" "" "$(od same "$D1")"; [ "$(jq -r .verdict "$O/result.json")" = "$v0" ] && [ "$(rule)" = "$r0" ] && [ "$v0" = block ] || return 1
+    render "$x" "$(host od-same '.signals.threads = "unknown"')"; v0="$(jq -r .verdict "$O/result.json")"; r0="$(rule)"
+    render "$x" "$(host od-same '.signals.threads = "unknown"')" "" "$(od same "$D1")"
+    [ "$(jq -r .verdict "$O/result.json")" = "$v0" ] && [ "$(rule)" = "$r0" ] || return 1
+  done; }
+t_od_same; check "owner decisions: the verdict and the ladder rule equal those of the run with no decisions" $?
+t_od_own() { render "$FB" "$HOWN" "" "$(od own "$D1" ".earlier = {review_id: 41, commit_id: \"$BASE\", record: \"ok\", items: [$(eitem F-001 not-resolved)]}")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md" &&
+  grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; it stays in effect until this account replaces it or it is dismissed." "$O/comment.md"; }
+t_od_own; check "owner decisions: over our earlier block the COMMENT replaces nothing and says the block stands" $?
+t_od_confirmed() { render "$FB" "" "" "$(od conf "$D1")" "" --event REQUEST_CHANGES
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF '**Changes requested before merge.**' "$O/comment.md" &&
+  ! grep -qF "$DECIDED_WHY" "$O/comment.md" && has_decided && ! grep -q '^### What to do$' "$O/comment.md"; }
+t_od_confirmed; check "owner decisions: a confirmed REQUEST_CHANGES drops the no-change wording, result.json keeps COMMENT" $?
+t_od_prefix() { render "$FB" "$(host od-pre '.prefix = "modules/x"')" "" "$(od pre "$D1")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qF -- '- `scope.boundary` - `modules/x/main.tf:12` - HIGH - ' "$O/comment.md"; }
+t_od_prefix; check "owner decisions: a decision's file is relative to the module root, the location carries the prefix" $?
+t_od_compact() { local r; r="$(runf od-cmp '.examples = {count: 1, skipped: 0, validated: 1}')"
+  render "$(df scope.boundary LOW main.tf "$ADDR" | list od-cmp)" "" "" "$r"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] || return 1
+  render "$TMP/od-cmp.json" "" "" "$(od cmp2 "$D1" '.examples = {count: 1, skipped: 0, validated: 1}')"
+  [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && [ "$(verdict)" = "approve with nits COMMENT" ] && has_decided && ! grep -qF 'Fix: Remove the block' "$O/comment.md"; }
+t_od_compact; check "owner decisions: a decided finding forces STANDARD where COMPACT would fit, and its Fix is not shown" $?
+# The owner's wording: absent by default, in a code span under the opt-in, through the leak scan.
+WORDS='keep the alarm, ask @org/team first'
+t_od_words_off() { render "$FB" "" "" "$(od woff "$D1")"; [ "$ST" = 0 ] && grep -qF 'Decided by the owner: kept as is. ' "$O/comment.md"; }
+t_od_words_off; check "owner decisions: with no wording handed over the fixed line says kept as is" $?
+t_od_words() { render "$FB" "" "" "$(od won "[$(dj scope.boundary main.tf "$ADDR" "$WORDS")]")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] &&
+  grep -qxF "  - Decided by the owner: \`$WORDS\`. The rule still applies; record the exception in \`docs/SCOPE.md\` on the base branch, or change the code." "$O/comment.md"; }
+t_od_words; check "owner decisions: the wording handed over renders in one code span, an at-mention inside it left unwrapped" $?
+t_od_leak() { local w
+  for w in "see $TMP/rundir/notes" "token ghp_abcdefghijklmnop" "in /Users/someone/notes.txt"; do
+    render "$FB" "" "" "$(od leak "[$(dj scope.boundary main.tf "$ADDR" "$w")]")"
+    [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF "in the owner's decision on finding F-001; nothing written" || return 1
+  done; }
+t_od_leak; check "owner decisions: wording that holds a path or a token shape is a leak scan match, nothing written" $?
+od_refused() { render "$FB" "" "" "$(od "$1" "$2")"; [ "$ST" = 2 ] && empty_out; } # name, decisions JSON
+t_od_bad_choice() { od_refused tick "[$(dj scope.boundary main.tf "$ADDR" 'a `b` c')]" &&
+  od_refused long "[$(dj scope.boundary main.tf "$ADDR" "$(printf 'x%.0s' $(seq 1 201))")]" &&
+  od_refused nl "[$(dj scope.boundary main.tf "$ADDR" | jq -c '.choice = "a\nb"')]" &&
+  od_refused utf "[$(dj scope.boundary main.tf "$ADDR" | jq -c '.choice = "caf\u00e9"')]"; }
+t_od_bad_choice; check "owner decisions: wording with a backtick, a line break, a non-ASCII character or over 200 characters is refused" $?
+t_od_bad_shape() { od_refused empty '[]' && od_refused extra "[$(dj scope.boundary main.tf "$ADDR" | jq -c '. + {severity: "HIGH"}')]" &&
+  od_refused climb "[$(dj scope.boundary ../main.tf "$ADDR")]" && od_refused badrule "[$(dj other.rule main.tf "$ADDR")]" &&
+  od_refused tickaddr "[$(dj scope.boundary main.tf 'a`b')]" && od_refused notlist '{}'; }
+t_od_bad_shape; check "owner decisions: an empty list, an unknown key, a climbing file, a rule outside the grammar or a backtick in the block is refused" $?
+t_od_cap() { od_refused cap "$(jq -nc '[range(21) | {rule_id: "scope.boundary", file: "f\(.).tf", address: "", choice: null}]')"; }
+t_od_cap; check "owner decisions: more than 20 decisions are refused" $?
+mutate "a decision matched whatever its block" 's/\| \[\$d2\[\] \| select\(\.address == \$f\.addr\)\] as \$d3/| \$d2 as \$d3/' t_od_addr
+mutate "the fallback taken beside two blocks that differ" 's/ and \(\$d2\[0\]\.address == "" or \$f\.addr == ""\) then \$d2\[0\]/ then \$d2[0]/' t_od_addr
+mutate "two findings of one block both decided" 's/and \(\$d3 \| length\) == 1 and \(\$f3 \| length\) == 1 then/and (\$d3 | length) == 1 then/' t_od_twofindings
+mutate "the first of two decisions taken" 's/and \(\$d3 \| length\) == 1 and/and (\$d3 | length) >= 1 and/' t_od_twodecisions
+mutate "the fallback taken beside a second finding" 's/elif \(\$d2 \| length\) == 1 and \(\$f2 \| length\) == 1 and/elif (\$d2 | length) == 1 and/' t_od_fallback_two
+mutate "the fallback taking the first of two decisions" 's/elif \(\$d2 \| length\) == 1 and/elif (\$d2 | length) >= 1 and/' t_od_fallback_twodec
+mutate "a decision matched whatever its file" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.rule_id == \$f.rule_id)] as \$d2/' t_od_file
+mutate "a decision matched whatever its rule" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.file == \$f.file)] as \$d2/' t_od_rule
+mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(decidable | has(\$f.rule_id))/' t_od_critical
+# With a line for a rule off the list too, so the copy renders the rule as decided and does not stop on a missing string.
+mutate "any rule decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(.severity != "CRITICAL")/; s/tx\(decidable\[\$f\.rule_id\]; \{choice:/tx(decidable[\$f.rule_id] \/\/ "decided-record"; {choice:/' t_od_excluded_decided
+mutate "a rule added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "scope.provider": "decided-record",/' t_od_excluded
+mutate "a rule that can be CRITICAL added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "structure.insecure-default": "decided-record",/' t_od_list
+mutate "a decided-only block proposing REQUEST_CHANGES" 's/\| \(if \$donly then "COMMENT" else \$proposed end\) as \$proposed/| \$proposed as \$proposed/' t_od_match
+mutate "a decided finding beside another blocker read as decided alone" 's/\| ladder\.rule\) \| IN\(7, 8\)\);/| ladder.rule) | true);/' t_od_beside
+mutate "an unknown beside a decided finding read as decided alone" 's/\| ladder\.rule\) \| IN\(7, 8\)\);/| ladder.rule) | IN(4, 7, 8));/' t_od_unknown
+mutate "a witnessed example beside a decided finding read as decided alone" 's/\| ladder\.rule\) \| IN\(7, 8\)\);/| ladder.verdict) | IN("approve", "approve with nits"));/' t_od_witnessed
+mutate "a job-less workflow beside a decided finding read as decided alone" 's/ and ladder\.verdict == "block" and \.signals\.checks != "jobless"/ and ladder.verdict == "block"/' t_od_jobless
+mutate "the ladder reading no decided finding" 's/def ledger\(\$in\): \{findings: \$known,/def ledger(\$in): {findings: (\$known | map(select(.id | IN(\$dids[]) | not))),/' t_od_match
+mutate "a decided finding left in What to do" 's/map\(select\(\.rule_id != "review\.tool-disputed" and \(\.id \| IN\(\$l\.decided_ids\[\]\) \| not\)\)\)\) as \$f/map(select(.rule_id != "review.tool-disputed"))) as \$f/' t_od_beside
+mutate "the hidden Fix of a decided finding read for the generated documentation item" 's/any\(\$l\.findings\[\] \| select\(\.id \| IN\(\$l\.decided_ids\[\]\) \| not\); \.suggested_fix \| stale_live\)/any(\$l.findings[]; .suggested_fix | stale_live)/' t_od_stale
+mutate "a decided finding left in the Findings list" 's/\| \(\$in\.findings \| map\(select\(\.id \| IN\(\$dids\[\]\) \| not\)\)\) as \$listed/| \$in.findings as \$listed/' t_od_beside
+mutate "the no-change wording under a confirmed REQUEST_CHANGES" 's/\| \(\$donly and \$event == "COMMENT"\) as \$dc/| \$donly as \$dc/' t_od_confirmed
+mutate "the decided sentence of the rationale under a confirmed REQUEST_CHANGES" 's/\(if \(\$in \| decided_only\) and \$in\.event == "COMMENT" then/(if (\$in | decided_only) then/' t_od_confirmed
+mutate "an empty What to do section under a decided-only block" 's/ or \(\$dids != \[\] and \$items == \[\]\) then \[\] else/ then [] else/' t_od_match
+mutate "an empty What to do section beside a decided finding and an unknown" 's/ or \(\$dids != \[\] and \$items == \[\]\) then \[\] else/ or (\$dc and \$items == []) then [] else/' t_od_unknown
+mutate "two sides with no block taken as an exact match" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_matcher
+mutate "a finding with no block decided beside a second decision" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_empty_twodec
+mutate "a finding with no block decided beside a second finding" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_empty_twofind
+mutate "COMPACT over a decided finding" 's/ and \$l\.decided_ids == \[\]//' t_od_compact
+mutate "the wording outside a code span" 's/else "`" \+ \$d\.choice \+ "`" end\)/else \$d.choice end)/' t_od_words
+mutate "the wording not named by the leak scan" 's/\n             \+ \[\$dec\[\] \| select\(\.choice != null\) \| \{src: [^\n]*//' t_od_leak
+mutate "wording outside its grammar taken" 's/and \(\.choice == null or \(\.choice \| type == "string" and length <= 200/and (true or (.choice | type == "string" and length <= 200/' t_od_bad_choice
+mutate "an owner decision with an unknown key taken" 's/    and keys == \["address", "choice", "file", "rule_id"\]\n//' t_od_bad_shape
+mutate "the cap of 20 owner decisions dropped" 's/type == "array" and length > 0 and length <= 20 and all\(\.\[\]; type == "object"\n    and keys == \["address"/type == "array" and length > 0 and all(.[]; type == "object"\n    and keys == ["address"/' t_od_cap
+
+# --- accept --run and the render read a trigger by one function, judge (render-comment.jq): on each
+# run file below accept takes the render's own verdict and, where the render does not approve, refuses
+# a saved approval, with nits or without, over the same run file.
+ag() { # want (yes or no), findings, host, run [, checks] -> 0 when accept agrees with the render
+  local v; render "$2" "$3" "${5-}" "$4"; [ "$ST" = 0 ] && [ "$(bx_acc "$O/result.json" "$4")" = "findings accepted: full" ] || return 1
+  case "$1:$(jq -r .verdict "$O/result.json")" in
+    yes:approve | "yes:approve with nits") return 0 ;;
+    "no:not approved" | no:block) ;;
+    *) return 1 ;;
+  esac
+  for v in approve "approve with nits"; do
+    jq --arg v "$v" '.verdict = $v' "$O/result.json" > "$O/saved.json"
+    [ "$(bx_acc "$O/saved.json" "$4")" = "$REJ" ] || return 1
+  done
+}
+AGF=".floors = $FLR"
+t_ag_core() { ag no "$NONE" "" "$(RFL ag1 "$AGF | .behaviour.triggers += [$FTT]")" && ag no "$NONE" "" "$(RFL ag2 "$AGF | .behaviour.triggers = [$FTT]")"; }
+t_ag_nocon() { ag no "$NONE" "" "$(RFL ag3 "$AGF | .behaviour.triggers[0] |= del(.constraint, .floor_move)")"; }
+t_ag_also() { ag no "$NONE" "" "$(RFL ag4 "$AGF | .behaviour.triggers[0].also_categories = [\"default-change\"]")"; }
+t_ag_move() { ag no "$NONE" "" "$(RFL ag5 "$AGF | .behaviour.triggers[0].floor_move = \"other\"")"; }
+t_ag_floors() { # another provider, a floor not read, another head, and another merge base than the depth's
+  ag no "$NONE" "" "$(RFL ag6 "$AGF | .behaviour.triggers[0].constraint = \"hashicorp/random\"")" && ag no "$NONE" "" "$(RFL ag7 "$AGF | .floors.dirs[0].read = false")" &&
+    ag no "$NONE" "" "$(RFL ag8 "$AGF | .floors.head_sha = \"$BASE\"")"
+}
+t_ag_base() { ag no "$NONE" "" "$(RFL ag9 "$AGF | .floors.base_sha = \"$HEAD\" | .depth = $(dep deep)")"; }
+t_ag_yes() { ag yes "$NONE" "" "$(RFL ag10 "$AGF")" && ag yes "$FLF" "" "$(RFL ag11 ".floors = $FLQ")" && ag yes "$NONE" "" "$(RFL ag12 "$AGF | .depth = $(dep deep)")"; }
+# Under a module root prefix, which the run file names: the floors and the findings are read from there.
+t_ag_prefix() {
+  local h; h="$(host agp '.prefix = "modules/x"')"
+  ag yes "$NONE" "$h" "$(RFL ag13 "$AGF | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\"")" && ag yes "$FLF" "$h" "$(RFL ag14 ".floors = $FLQ | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\"")" &&
+    ag no "$NONE" "$h" "$(RFL ag15 "$AGF | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\" | .behaviour.triggers += [$FTT]")"
+}
+t_ag_prefix_bad() { render "$NONE" "$(host agq '.prefix = "modules/x"')" "" "$(RFL ag16 '.prefix = "modules/y"')"; [ "$ST" = 2 ] && empty_out; }
+t_ag_major() { ag no "$NONE" "" "$(RFL ag26 "$AGF | .floors.dirs[0] |= (.old_floor = \"5.90.0\" | .floor = \"6.0.0\")")" && ag no "$FLF" "" "$(RFL ag27)"; }
+# A run file the render refuses: its own marks, a computed state or an unknown key.
+t_ag_grammar() {
+  local u r n=0; render "$NONE"; jq '.verdict = "approve"' "$O/result.json" > "$TMP/agg.json"
+  for u in '.behaviour.triggers[0].floor = true' '.behaviour.triggers[0].demo = true' '.behaviour.triggers[0].state = "reported"' '.coverage.by_triggers = true' '.floors.dirs[0].extra = 1' '.extra = 1'; do
+    n=$((n + 1)); r="$(RFL "agg$n" "$AGF | $u")"
+    [ "$(bx_acc "$TMP/agg.json" "$r")" = "findings rejected: the run file does not fit its grammar" ] || return 1
+  done
+}
+t_ag_skips() { # a witness list of another head, or of another merge base than the depth's
+  local r; render "$NONE" "" "$BXCHK" "$(brx ags "[$BXCI]" "$BXWIT")"; r="$TMP/run-bx-ags.json"
+  [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] || return 1
+  jq --arg s "$BASE" '.coverage.skip_head_sha = $s' "$r" > "$TMP/ags-h.json"
+  jq --arg s "$HEAD" --argjson d "$(dep deep)" '.coverage.skip_base_sha = $s | .depth = $d' "$r" > "$TMP/ags-b.json"
+  [ "$(bx_acc "$O/result.json" "$TMP/ags-h.json")" = "$REJ" ] && [ "$(bx_acc "$O/result.json" "$TMP/ags-b.json")" = "$REJ" ]
+}
+t_ag_decided() { # a finding the owner decided leaves the page and stays in findings.json, so accept reads the set the render read
+  local low; low="$(df scope.boundary LOW main.tf "$ADDR" | list agdl)"
+  ag no "$FB" "" "$(RFL agd1 "$AGF | .owner_decisions = $D1")" && has_decided && ag yes "$low" "" "$(RFL agd2 "$AGF | .owner_decisions = $D1")" && has_decided &&
+    ag no "$low" "" "$(RFL agd3 "$AGF | .behaviour.triggers += [$FTT] | .owner_decisions = $D1")"
+}
+t_ag_complete() { ag no "$NONE" "" "$(runf ag17 '.behaviour.triggers = ['"$(T556)"']')"; } # differences no finding explains
+t_ag_reported() { ag yes "$(F556C)" "$H556N" "$(R556K ag18)"; } # differences a finding explains
+t_ag_marks() { # unexercised and identical marks the render does not take
+  ag no "$NONE" "" "$(RUX ag19 '.plan_ran = false')" && ag no "$NONE" "" "$(RID ag20 '.behaviour.triggers |= map(.category = "default-change")')" &&
+    ag no "$(f compat.default-changed LOW main.tf 3 "The change alters a default." "needs decision: (a) keep (b) revert." | list agc)" "" "$(RID ag21)"
+}
+t_ag_merged() { ag no "$NONE" "" "$(runf ag22 '.plan_ran = true | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "unverifiable"}]')"; }
+t_ag_tests() { ag no "$NONE" "" "$(trun ag23 '{dir: "functions", result: "failed 1"}')" "$NHC"; } # the change's own tests fail
+t_ag_nonhcl() { # an example the profile clears for the change, and one it does not
+  ag yes "$NONE" "" "$(nhrun ag24 '["examples/build-package", "examples/container-image"]')" "$NHC" && ag no "$NONE" "" "$(nhrun ag25 '["examples/container-image"]')" "$NHC"
+}
+t_ag_core; check "accept agrees: a saved approval over a required_version trigger is refused" $?
+t_ag_nocon; check "accept agrees: over a floor trigger with no constraint" $?
+t_ag_also; check "accept agrees: over a floor trigger merged with another category" $?
+t_ag_move; check "accept agrees: over a provider entry that changes in another way" $?
+t_ag_floors; check "accept agrees: over another provider, a floor not read and floors of another head" $?
+t_ag_major; check "accept agrees: over resolved floors that cross a major version, and a finding with none" $?
+t_ag_grammar; check "accept: a run file with a mark of the render's own or an unknown key is refused" $?
+t_ag_skips; check "accept: a witness list of another head or merge base is refused" $?
+t_ag_base; check "accept agrees: over floors of another merge base than the depth is bound to" $?
+t_ag_yes; check "accept agrees: a provider floor Check A judged is taken, by floors and by a finding" $?
+t_ag_prefix; check "accept agrees: under a module root prefix" $?
+t_ag_prefix_bad; check "refused: a run file prefix that is not host.json's" $?
+t_ag_decided; check "accept agrees: beside a finding the owner decided, over the finding, a floor that was judged and a required_version trigger" $?
+t_ag_complete; check "accept agrees: over a complete trigger whose differences no finding explains" $?
+t_ag_reported; check "accept agrees: differences a finding explains are taken" $?
+t_ag_marks; check "accept agrees: over unexercised and identical marks the render does not take" $?
+t_ag_merged; check "accept agrees: over a trigger merged with one outside Terraform" $?
+t_ag_tests; check "accept agrees: over tests that fail at the head" $?
+t_ag_nonhcl; check "accept agrees: over an example the module profile does not clear" $?
+AGX='s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and'
+mutate "a run file prefix of another module root taken" 's/\nRJ -e -n --slurpfile r "\$run" --slurpfile h "\$host" \x27\(\$r\[0\] \| has\("prefix"\)[^\n]*\n[^\n]*//' t_ag_prefix_bad
+mutate_hp "accept exempting every floor trigger" "$AGX"' .category != "provider-version-floor-change"/' t_ag_core
+mutate_hp "accept exempting a floor trigger with no constraint" "$AGX"' (.category != "provider-version-floor-change" or .constraint == "terraform")/' t_ag_nocon
+mutate_hp "accept exempting a merged floor trigger" "$AGX"' (.also_categories \/\/ [] | length) == 0/' t_ag_also
+mutate_hp "accept exempting every complete trigger" "$AGX"' .complete != true/' t_ag_complete
+mutate_hp "accept exempting every rule 7 mark" "$AGX"' (rule7_trigger | not)/' t_ag_marks
+mutate_hp "accept not reading a refuted state" 's/\n       or \(\$b \| behaviour_refuted\) > 0//' t_ag_tests
+mutate_hp "accept exempting every example beside nonhcl evidence" 's/\n      and \(\[nonhcl_of/\n      and (\$run | has("nonhcl") | not) and ([nonhcl_of/' t_ag_nonhcl
+mutate_hp "accept reading a run file outside its grammar" 's/\n    jq -e -L "\$HERE" \x27include "render-comment"; valid_run\x27[^\n]*//' t_ag_grammar
+mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
+mutate_hp "accept not reading the prefix" 's/prefix: \(\.prefix \/\/ ""\)/prefix: ""/' t_ag_prefix
+mutate_hp "accept not reading the depth's merge base" 's/\.depth\.binding\.merge_base\? \/\/ //' t_ag_base
+
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi
