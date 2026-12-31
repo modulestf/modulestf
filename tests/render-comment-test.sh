@@ -1255,7 +1255,7 @@ ordinary_case "fix block: a newline in a summary renders unfolded" t_newline
 # The leak scan and the at-mention step reach the new section.
 t_leak_todo() {
   render "$(f structure.grouping MEDIUM a.tf 1 "S." "F." | list wt-leak)" "$(host wt-leak '.prefix = "x/home/y"')"
-  [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'leak scan: /home/ in the host records' &&
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF '/home/' "$O/comment.md" &&
   jq -e -n -L "$REF" --slurpfile f "$TMP/wt-leak.json" --slurpfile h "$TMP/host-wt-leak.json" --slurpfile r "$RUNF" \
     --argjson reg "$REGISTRY" '
     include "render-comment";
@@ -1307,7 +1307,7 @@ mutate "skipped files no cause outside the COMPACT table" 's/ or \$l\.skipped > 
 mutate "unregistered rules not counted as gaps" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run/ + (\$in.run/' t_unreg
 mutate "the registry read from every table row" 's/\| if \$h == null then \[\] else/| if true then [\$l[] | capture("^\\\\| `(?<id>" + rule_pat + ")` \\\\|") | .id] else/' t_bad_fenced
 mutate "unplanned examples left out of the ladder" 's/ or \.unplanned_open > 0//' t_cov_rule
-mutate "unplanned example names left out of section 5" 's/\| tx\("unplanned-name"; \{dir\}\)\]/| empty]/' t_cov_rule
+mutate "unplanned example names left out of section 5" 's/\| tx\("unplanned-name"; \{dir: \(\.dir \| span\)\}\)\]/| empty]/' t_cov_rule
 t_rule0() { render "$(pair compat.type-narrowed CRITICAL structure.docs-contradict-code HIGH)"; [ "$(rule)" = 1 ]; }
 t_rule4() { render "$NONE" "$(host tu2 '.signals.threads = "unknown"')"; [ "$(rule)" = 4 ]; }
 t_draft() { render "$(one structure.grouping MEDIUM a.tf 1 "S." "F.")" "$DRAFT"; [ "$(verdict)" = "block COMMENT" ]; }
@@ -1559,21 +1559,135 @@ $(bt T-005 lifecycle-change unverifiable), $(bt T-006 literal-argument-change un
 }
 ordinary_case "behaviour: over five unverified triggers render one line per category count" t_bgroups
 # A file outside HCL that no level verifies is left to the repository's tests: no section 5 row,
-# no rule 4 gap, one note line after the evidence paragraph.
+# no rule 4 gap, one paragraph under the evidence paragraph that says no test is known to cover it.
+untested() { printf 'No test is known to cover what changed outside Terraform in %s. A passing check or test run does not show that any test runs it.' "$1"; }
 RUN1='.check_runs = [{app_slug: "ci", check_suite_id: 2, conclusion: "success", id: 1, status: "completed"}]'
 t_cigated() {
   render "$NONE" "" "$(checks cig pass "$RUN1")" "$(brun cig "[$(bt T-001 non-hcl-dependency unverifiable), $(bt T-002 non-hcl-dependency unverifiable)]" '[]')"
-  grep -qxF "Changes outside Terraform the Checks signal gates, with no test run of them read: 2." "$O/comment.md" \
+  grep -qxF "$(untested '`main.tf`')" "$O/comment.md" \
     && ! grep -q '^- Behaviour change at ' "$O/comment.md" && ! grep -q 'ladder rule 4' "$O/comment.md"
 }
 ordinary_case "behaviour: non-hcl-dependency triggers are left to the repository's tests" t_cigated
+t_untested_tier() { # never COMPACT, so the line is in every body such a run renders
+  t_cigated && printf '%s' "$MSG" | grep -q ', tier STANDARD$' && [ "$(verdict)" = "approve with nits COMMENT" ]
+}
+ordinary_case "behaviour: a run with a change no test is known to cover is STANDARD, approve with nits" t_untested_tier
+t_untested_names() { # sorted, at most three, a name outside the charset withheld, under the module root
+  render "$NONE" "" "$(checks untn pass "$RUN1")" "$(brun untn "[$(jq -nc '["b.py", "a.py", "a.py", "c d.py", "e.py"] | to_entries
+    | map({id: "T-00\(.key + 1)", file: .value, line: (.key + 1), category: "non-hcl-dependency", state: "unverifiable"}) | .[]' | paste -sd, -)]" '[]')"
+  grep -qxF "$(untested '`a.py`, `b.py`, name withheld, +1')" "$O/comment.md"
+}
+ordinary_case "behaviour: the files no test is known to cover are named once each, at most three" t_untested_names
+t_untested_prefix() {
+  render "$NONE" "$(host untp '.prefix = "modules/x"')" "$(checks untp pass "$RUN1")" "$(brun untp "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
+  grep -qxF "$(untested '`modules/x/main.tf`')" "$O/comment.md"
+}
+ordinary_case "behaviour: a file no test is known to cover is named under the module root" t_untested_prefix
+# A name of the pull request that the leak scan would match is withheld, and the review is written.
+nht() { jq -nc --arg f "$1" '{id: "T-001", file: $f, line: 1, category: "non-hcl-dependency", state: "unverifiable"}'; }
+named_out() { # -> the render wrote a comment that withholds a name and holds no /tmp/
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF '/tmp/' "$O/comment.md"
+}
+t_name_gated() {
+  render "$NONE" "" "$(checks ng pass "$RUN1")" "$(brun ng "[$(nht scripts/tmp/package.py)]" '[]')"
+  named_out && grep -qxF "$(untested 'name withheld')" "$O/comment.md"
+}
+t_name_open() {
+  render "$NONE" "" "$(checks no pass)" "$(brun no "[$(nht scripts/tmp/package.py)]" '[]')"
+  named_out && grep -qF -- '- Behaviour change at name withheld (non-hcl-dependency)' "$O/comment.md"
+}
+t_name_finding() {
+  render "$(f structure.grouping LOW scripts/tmp/package.py 3 "S." "F." | list nf)"
+  named_out && grep -qF 'structure.grouping' "$O/comment.md"
+}
+t_name_places() { # two withheld places stay two, each named by its finding
+  render "$({ f structure.grouping HIGH a/tmp/x.tf 3 "S." "F."; f structure.grouping HIGH b/tmp/x.tf 3 "S." "F."; } | list npl)"
+  named_out && todo | grep -xF -- '- [ ] `structure.grouping` (2): apply the Fix at name withheld (F-001), name withheld (F-002).' > /dev/null
+}
+t_name_place() { # one withheld place is named once, with both findings
+  render "$({ f structure.grouping HIGH a/tmp/x.tf 3 "S." "F."; f structure.grouping HIGH a/tmp/x.tf 3 "T." "G."; } | list npo)"
+  named_out && todo | grep -xF -- '- [ ] `structure.grouping` (2): apply the Fix at name withheld (F-001, F-002).' > /dev/null
+}
+t_name_link() { # a root directory tmp/: the link would hold /tmp/, the name alone does not
+  render "$NONE" "" "$(checks nl pass)" "$(brun nl "[$(nht tmp/x.py)]" '[]')" "" --links
+  [ "$ST" = 0 ] && grep -qF -- '- Behaviour change at `tmp/x.py:1` (non-hcl-dependency)' "$O/comment.md"
+}
+t_name_skipped() {
+  render "$NONE" "" "" "$(runf ns '.skipped_files = ["scripts/tmp/a.tf"]')"
+  named_out
+}
+t_name_gaps() {
+  render "$NONE" "$(host ngp '.could_not_run = [{kind: "patch-unavailable", path: "a/tmp/d.tf"}]')" "" "$(runf ngp '.verify_gaps = [{dir: "a/tmp/b", reason: "init failed"}] | .coverage = {class: "partial", inert: false, unplanned: [{dir: "a/tmp/c", reason: "budget"}]}')"
+  named_out && grep -qF 'Verification of name withheld: ' "$O/comment.md" && grep -qxF '  - name withheld' "$O/comment.md" &&
+    grep -qF 'The patch of name withheld was unavailable' "$O/comment.md"
+}
+t_name_host() { # a thread path and a job-less workflow
+  render "$NONE" "$(host nth '.unresolved_threads = [{path: "a/tmp/b.tf", line: 3}]')" \
+    "$(checks nwf unknown '.jobless = [{workflow: "ghp_x.yml", conclusion: "failure"}] | .check_runs = []')"
+  named_out && ! grep -qF 'ghp_x' "$O/comment.md" && grep -qF 'workflow name withheld ended' "$O/comment.md"
+}
+t_name_plain() { # a withheld name prints plain: no template puts backticks round a name
+  jq -e -n -L "$REF" 'include "render-comment";
+    [texts | to_entries[] | select(.value | test("`\\{(attribute|path|dir|example|files|locations|location)\\}`"))] == []' > /dev/null
+}
+t_name_shape() { # keyJson.tf has the shape of a web token, which the scan reads after a plan pass
+  render "$(f structure.grouping LOW keyJson.tf 3 "S." "F." | list nsh)" "" "" "$(runf nsh '.plan_ran = true')"
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF 'keyJson' "$O/comment.md"
+}
+ordinary_case "names: a gated change the leak scan would match is withheld, and the review is written" t_name_gated
+ordinary_case "names: an open change the leak scan would match is withheld in section 5" t_name_open
+ordinary_case "names: a finding at a file the leak scan would match renders" t_name_finding
+ordinary_case "names: a link that alone would match leaves the plain name" t_name_link
+ordinary_case "names: two withheld places are two, each with its finding id" t_name_places
+ordinary_case "names: one withheld place is named once, with both finding ids" t_name_place
+ordinary_case "names: a skipped file the leak scan would match is withheld" t_name_skipped
+ordinary_case "names: an unverified and an unplanned directory are withheld" t_name_gaps
+ordinary_case "names: a thread path and a workflow name are withheld" t_name_host
+ordinary_case "names: a file with the shape of a credential is withheld after a plan pass" t_name_shape
+ordinary_case "names: no string puts backticks round a name that can be withheld" t_name_plain
 # With no check run and no status on the head there is no test evidence: the trigger stays a gap.
 t_cinone() {
   render "$NONE" "" "$(checks cin pass)" "$(brun cin "[$(bt T-001 non-hcl-dependency unverifiable)]" '[]')"
   grep -q '^- Behaviour change at ' "$O/comment.md" && grep -q 'ladder rule 4' "$O/comment.md" \
-    && ! grep -q "the Checks signal gates" "$O/comment.md"
+    && ! grep -q "No test is known to cover" "$O/comment.md"
 }
 ordinary_case "behaviour: with no check on the head, non-hcl-dependency triggers stay gaps" t_cinone
+# A test run judges only the file outside Terraform: a trigger that also carries a Terraform
+# category, or evidence of its own, is cleared by neither the Checks signal nor the test pass.
+# No released engine merges one; a run file that holds one is read the same way.
+NHM='{id: "T-001", file: "main.tf", line: 2, category: "non-hcl-dependency", also_categories: ["default-change"], state: "unverifiable"}'
+NHE="{id: \"T-001\", file: \"main.tf\", line: 2, category: \"non-hcl-dependency\", state: \"unverifiable\", complete: true, outstanding: [\"T-001|L1|empty|default\"], evidence_digest: \"$(printf 'a%.0s' $(seq 64))\"}"
+NHI='{id: "T-001", file: "main.tf", line: 2, category: "non-hcl-dependency", state: "unverifiable", complete: false}'
+nh_open() { # name, trigger -> passing checks leave it a gap
+  render "$NONE" "" "$(checks "$1" pass "$RUN1")" "$(brun "$1" "[$2]" '[]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -q '^- Behaviour change at `main.tf:2` (non-hcl-dependency)' "$O/comment.md" \
+    && ! grep -qF "the Checks signal gates" "$O/comment.md"
+}
+t_nh_ci_merged() { nh_open nhm "$NHM"; }
+t_nh_ci_evidence() { nh_open nhe "$NHE"; }
+t_nh_ci_complete() { nh_open nhi "$NHI"; }
+ordinary_case "behaviour: a passing check clears no trigger that also carries a Terraform category" t_nh_ci_merged
+ordinary_case "behaviour: a passing check clears no trigger with differences of its own" t_nh_ci_evidence
+ordinary_case "behaviour: a passing check clears no trigger with a completeness of its own" t_nh_ci_complete
+pym() { jq -nc --argjson x "$1" '{id: "T-001", file: "functions/app.py", line: 1, category: "non-hcl-dependency", state: "unverifiable"} + $x'; }
+ptm() { # name, extra trigger keys, result -> run file
+  runf "tm-$1" ".behaviour = {status: \"ran\", reason: null, claims: [], capped: 0, triggers: [$(pym "$2")]} | .tests = {dir: \"functions\", result: \"$3\"}"
+}
+t_nh_tests_merged() {
+  render "$NONE" "" "$(checks tm pass)" "$(ptm m '{"also_categories": ["default-change"]}' 'passed 4')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -q '^- Behaviour change at `functions/app.py:1`' "$O/comment.md"
+}
+t_nh_tests_evidence() {
+  render "$NONE" "" "$(checks te2 pass)" "$(ptm e '{"complete": false}' 'passed 4')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -q '^- Behaviour change at `functions/app.py:1`' "$O/comment.md"
+}
+t_nh_tests_refute() { # failing tests still block, merged or not
+  render "$NONE" "" "$(checks tr pass)" "$(ptm r '{"also_categories": ["default-change"]}' 'failed 2')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 2 ]
+}
+ordinary_case "tests: passed marks no trigger that also carries a Terraform category" t_nh_tests_merged
+ordinary_case "tests: passed marks no trigger with evidence of its own" t_nh_tests_evidence
+ordinary_case "tests: failed still refutes a merged trigger, a block at rule 2" t_nh_tests_refute
 # The test pass (test-pass.md): its result marks the Python non-hcl-dependency triggers of the tested
 # directory; a trigger elsewhere keeps its state.
 pyt() { jq -nc --arg i "$1" --arg f "$2" '{id: $i, file: $f, line: 1, category: "non-hcl-dependency", state: "unverifiable"}'; }
@@ -1584,25 +1698,31 @@ trun() { # name, tests json -> run file with two Python triggers in functions/ a
 }
 t_tests_pass() {
   render "$NONE" "" "$(checks tp pass)" "$(trun pass '{dir: "functions", result: "passed 10"}')"
-  grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; changes outside Terraform they cover: 2.' "$O/comment.md" \
-    && grep -qF 'other/x.py' "$O/comment.md" && ! grep -qF 'functions/app.py' "$O/comment.md" && [ "$(rule)" = 4 ]
+  grep -qxF 'Unit tests of `functions` in the isolated runner: passed 10; Python changes outside Terraform in that directory marked tested: 2.' "$O/comment.md" \
+    && grep -qF 'other/x.py' "$O/comment.md" && grep -qxF "$(untested '`functions/app.py`, `functions/util.py`')" "$O/comment.md" && [ "$(rule)" = 4 ]
 }
 if ordinary_cases; then
   t_tests_pass; check "tests: passed marks the tested directory's triggers, no gap; another directory stays a gap" $?
-  grep -qF ', 2 tested by the unit tests, 0 reported in a finding, ' "$O/comment.md"
+  grep -qF ', 2 beside passed unit tests, 0 reported in a finding, ' "$O/comment.md"
   check "tests: the evidence line counts the tested triggers" $?
 fi
 t_tests_all() {
   render "$NONE" "" "$(checks ta pass)" "$(runf t-all '.behaviour = {status: "ran", reason: null, claims: [], capped: 0,
     triggers: ['"$(pyt T-001 app.py)"']} | .tests = {dir: ".", result: "passed 3"}')"
-  [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; changes outside Terraform they cover: 1.' "$O/comment.md"
+  [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF 'Unit tests of `.` in the isolated runner: passed 3; Python changes outside Terraform in that directory marked tested: 1.' "$O/comment.md" && grep -qxF "$(untested '`app.py`')" "$O/comment.md"
 }
 ordinary_case "tests: passed at the module root with no other gap is approve with nits, the cap of a change outside Terraform" t_tests_all
+t_tests_prefix() { # the unit test line names its directory as the line above names the files
+  render "$NONE" "$(host tpx '.prefix = "modules/x"')" "$(checks tpx pass)" "$(trun tpx '{dir: "functions", result: "passed 4"}')"
+  grep -qxF 'Unit tests of `modules/x/functions` in the isolated runner: passed 4; Python changes outside Terraform in that directory marked tested: 2.' "$O/comment.md"
+}
+ordinary_case "tests: the tested directory is repository-relative under a module root prefix" t_tests_prefix
 t_tests_fail() {
   render "$NONE" "" "$(checks tf pass)" "$(trun fail '{dir: "functions", result: "failed 2"}')"
   [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] \
     && grep -qxF 'Unit tests of `functions` in the isolated runner: failed 2; changes outside Terraform they refute: 2.' "$O/comment.md" \
-    && grep -qF -- '- [ ] Behaviour change at `functions/app.py:1` (non-hcl-dependency): the evidence refutes it.' "$O/comment.md"
+    && grep -qF -- '- [ ] Behaviour change at `functions/app.py:1` (non-hcl-dependency): the evidence refutes it.' "$O/comment.md" \
+    && ! grep -qF "No test is known to cover" "$O/comment.md"
 }
 ordinary_case "tests: failed refutes the tested directory's triggers, a block at rule 2" t_tests_fail
 t_tests_error() {
@@ -1614,8 +1734,8 @@ t_tests_error() {
 ordinary_case "tests: an error result renders as no test pass at all" t_tests_error
 t_tests_ci() {
   render "$NONE" "" "$(checks tc pass "$RUN1")" "$(trun ci '{dir: "functions", result: "passed 4"}')"
-  grep -qxF "Changes outside Terraform the Checks signal gates, with no test run of them read: 1." "$O/comment.md" \
-    && grep -qF 'they cover: 2.' "$O/comment.md"
+  grep -qxF "$(untested '`functions/app.py`, `functions/util.py`, `other/x.py`')" "$O/comment.md" \
+    && grep -qF 'in that directory marked tested: 2.' "$O/comment.md"
 }
 if ordinary_cases; then
   t_tests_ci; check "tests: beside a check run, the untested trigger is left to the Checks signal" $?
@@ -1677,6 +1797,12 @@ t_nh_hcl() { nh_rule4 hcl "$NHB" ".behaviour.triggers += [$(bt T-002 literal-arg
 ordinary_case "outside Terraform: a behaviour change in Terraform beside it keeps the coverage required" t_nh_hcl
 t_nh_merged() { nh_rule4 merged "$NHB" '.behaviour.triggers[0].also_categories = ["literal-argument-change"]'; }
 ordinary_case "outside Terraform: a trigger that merges a Terraform category keeps the coverage required" t_nh_merged
+# The evidence names the Terraform file unreached too, so only the trigger's own category keeps
+# the examples: a verified trigger is no unknown and every changed file has its entry.
+t_nh_hcl_listed() {
+  nh_rule4 hcllisted "$NHB" ".behaviour.triggers += [$(bt T-002 literal-argument-change verified)] | .nonhcl.files += [{file: \"main.tf\", unreached: $NHB}]"
+}
+ordinary_case "outside Terraform: a Terraform trigger beside it keeps the coverage required where the evidence names its file too" t_nh_hcl_listed
 t_nh_nofile() { nh_rule4 nofile "$NHB" '.nonhcl.files[0].file = "other.py"'; }
 ordinary_case "outside Terraform: a changed file with no evidence entry clears nothing" t_nh_nofile
 t_nh_twofiles() {
@@ -1699,7 +1825,7 @@ fi
 mutate "the outside-Terraform cap dropped" 's/ or \.nonhcl_cap then \{rule: 7/ then {rule: 7/' t_nh_all
 mutate "an example the profile does not prove cleared" 's/\| select\(all\(\$e\[\]; any\(\.unreached\[\]; \. == \$d\)\)\) //' t_nh_partial
 mutate "the outside-Terraform evidence not bound to the merge base" 's/ and \$n\.base_sha == \$in\.host\.merge_base//' t_nh_bind
-mutate "the outside-Terraform clearing beside a Terraform trigger" 's/all\(\$t\[\]; nonhcl_only\)/true/' t_nh_merged
+mutate "the outside-Terraform clearing beside a Terraform trigger" 's/all\(\$t\[\]; nonhcl_only\)/true/' t_nh_hcl_listed
 mutate "a changed file with no evidence entry ignored" 's/if \(\$e \| length\) != \(\$fs \| length\) then \[\]/if false then []/' t_nh_nofile
 mutate "the profile read for one changed file only" 's/select\(all\(\$e\[\]; any/select(any(\$e[]; any/' t_nh_twofiles
 mutate "the cap read only when every trigger is outside Terraform" 's/and any\(nonhcl_triggers\(\$b\)\[\];/and all(nonhcl_triggers(\$b)[];/' t_nh_hclcap
@@ -1758,7 +1884,7 @@ fi
 t_jobless_ci() {
   render "$NONE" "" "$(checks jlci unknown "$JL1"' | .check_runs = [{app_slug: "ci", check_suite_id: 2, conclusion: "success", id: 1, status: "completed"}]')" \
     "$(runf jlci '.behaviour.triggers = [{id: "T-001", file: "functions/app.py", line: null, category: "non-hcl-dependency", state: "unverifiable"}]')"
-  [ "$(rule)" = 4 ] && ! grep -qF "the Checks signal gates" "$O/comment.md" \
+  [ "$(rule)" = 4 ] && ! grep -qF "No test is known to cover" "$O/comment.md" \
     && grep -qF -- '- Behaviour change at `functions/app.py` (non-hcl-dependency): not verified.' "$O/comment.md"
 }
 ordinary_case "checks: a job-less run is no test evidence for a change outside Terraform" t_jobless_ci
@@ -1810,7 +1936,7 @@ t_bstate() { render "$G" "" "" "$BAD_TRIGGER_STATE"; [ "$ST" = 2 ]; }
 mutate "behaviour gaps not counted" 's/ \+ \(\$b \| behaviour_gaps\)\),\n     unplanned:/),\n     unplanned:/' t_bgaps
 mutate "unverified triggers not counted" 's/select\(\.state == "unverifiable"\)\] \| length\)/select(false)] | length)/' t_bgaps
 mutate "review.verification-incomplete not an unknown" 's/, "review\.verification-incomplete"\];/];/' t_bvi
-mutate "the evidence line dropped" 's/\+ evidence_lines\(\$b\)//' t_bev
+mutate "the evidence line dropped" 's/\+ evidence_lines\(\$b; \$p\)//' t_bev
 mutate "the evidence line kept when every trigger and claim passed" 's/or \(\$b\.capped == 0 and all/or (false and all/' t_bev_none
 mutate "any trigger state accepted" 's/\(\.state \| IN\("inert", "verified", "covered", "refuted", "unverifiable"\)\)/true/' t_bstate
 # A run file without the behaviour key: outside a triage run the host did not run the step, an
@@ -2304,7 +2430,7 @@ fi
 t_predloc() {
   rc "$(printf '%s\n' "$(f structure.argument-order LOW 'my mod/x.tf' 4 'T.' 'M.' "$PRE")" | list predloc)" \
     "$(R556 predloc '.behaviour.triggers[0] |= (.state = "verified" | .outstanding = [] | del(.evidence_digest))')"
-  [ "$(tier)" = COMPACT ] && grep -qxF -- '- Predates this change: `structure.argument-order` at name withheld - T.' "$O/comment.md"
+  [ "$(tier)" = COMPACT ] && grep -qxF -- '- Predates this change: `structure.argument-order` at name withheld (F-001) - T.' "$O/comment.md"
 }
 ordinary_case "tiers: a predates location outside the charset is withheld" t_predloc
 # The examples jq of SKILL.md, Step 10, on verify-pass.sh output of the shape verify-pass.md gives:
@@ -2338,13 +2464,14 @@ mutate "the file and line match dropped" 's/and \.file == \$t\.file and \.line =
 mutate "complete not required" 's/and \.complete == true and/and/' t_incomplete
 mutate "the floor not named" 's/&& die "a finding that explains differences is rated below LOW/\&\& true "/' t_floor
 mutate "the version floor condition dropped" 's/and \(any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "provider-version-floor-change"\) \| not\)/and true/' t_floorcat
-mutate "also_categories not read for the version floor" 's/any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "provider-version-floor-change"\)/any(.category; . == "provider-version-floor-change")/' t_alsofloor
+mutate "also_categories not read for the version floor" 's/any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "provider-version-floor-change"\)(?= \| not)/any(.category; . == "provider-version-floor-change")/' t_alsofloor
 mutate "prose-truncated entries each counted" 's/def cnr_count: .*/def cnr_count: length;/' t_prose_once
 mutate "gate advice after a runner-mode pass" 's/or \(\$run\.plan_mode != "laptop" and/or (false and/' t_runner
 mutate "the one form of an action clause dropped" 's/\(if \.count == 1 then "-one" else "-many" end\)/"-many"/' t_g0
 mutate "a passing trigger with differences accepted" 's/\(\$pass and \(\(\.outstanding \/\/ \[\]\) != \[\] or has\("evidence_digest"\)\)\) \| not\)/true)/' t_passdiff
 mutate "explains without a digest accepted" 's/and \(has\("explains"\) == has\("evidence_digest"\)\)//' t_nodig
-mutate "the predates location not allowlisted" 's/tx\("evidence-predates"; \{rule_id, location: safe_loc\(\$p\)/tx("evidence-predates"; {rule_id, location: loc(\$p)/' t_predloc
+mutate "the predates location not allowlisted" 's/location: \(\.id as \$id \| safe_loc\(\$p\) \| named\(\$id\)\)/location: loc(\$p)/' t_predloc
+mutate "a predates location with no finding id" 's/safe_loc\(\$p\) \| named\(\$id\)/safe_loc(\$p)/' t_predloc
 mutate "the finding cap dropped" 's/and \(\$counted \| length\) <= 3/and true/' t_four
 mutate "the group condition dropped" 's/and all\(\$counted \| groups\[\]; \(\.items \| length\) < 3\)/and true/' t_g3
 mutate "routing ignores predates_change" 's/and \.predates_change == true;/and false;/' t_routed
@@ -2537,9 +2664,9 @@ t_cov_names() {
 ordinary_case "covered: names outside the charset are withheld" t_cov_names
 t_cov_leak() {
   rc "$NONE" "$(R556K kleak "$VER"' | .coverage.covered_skips[0].witnesses[0].address = "module.ghp_abc.aws_db_instance.this"')" "$H556N"
-  [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF 'leak scan: ghp_ in the host records'
+  [ "$ST" = 0 ] && grep -qF 'name withheld' "$O/comment.md" && ! grep -qF 'ghp_' "$O/comment.md"
 }
-ordinary_case "covered: the leak scan runs over the witness lines" t_cov_leak
+ordinary_case "covered: a witness address the leak scan would match is withheld" t_cov_leak
 
 # Rule 8 is out of reach while a covered skip exists: rule 7, COMMENT, never APPROVE.
 t_cov_rule8() {
@@ -3493,7 +3620,7 @@ t_ux_compat_low() { t_ux_keep . "$(cmpx compat.expression-behaviour-changed LOW 
 ordinary_case "undemonstrated: a compat LOW in another file of the directory keeps the triggers unknowns" t_ux_compat_low
 t_ux_compat_med() { render "$(cmpx compat.default-changed MEDIUM main.tf)" "" "" "$(RUX cm)"; [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && grep -qE '^- Behaviour change at `main\.tf:266`' "$O/comment.md"; }
 ordinary_case "undemonstrated: a compat MEDIUM keeps the triggers in section 5" t_ux_compat_med
-t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
+t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf '.behaviour.triggers += [(.behaviour.triggers[0] | .id = "T-003" | .file = "modules/a/main.tf" | .state = "inert" | del(.unexercised))]')"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
 ordinary_case "undemonstrated: a compat finding in another module directory does not stop the clearing" t_ux_compat_far
 t_ux_one() { render "$NONE" "" "" "$(RUX o '.behaviour.triggers[1] |= del(.unexercised)')"; [ "$(rule)" = 4 ] && grep -qF 'Not demonstrated: `main.tf:266`' "$O/comment.md" && grep -qE '^- Behaviour change at `main\.tf:267`' "$O/comment.md"; }
 if ordinary_cases; then
@@ -3512,8 +3639,8 @@ mutate "any category cleared" 's/and \(\[\.category, \(\.also_categories \/\/ \[
 mutate "a literal argument change cleared" 's/def demo_categories: \["dynamic-block-change"/def demo_categories: ["literal-argument-change", "dynamic-block-change"/' t_ux_lit
 mutate "the merged categories not read" 's/\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - demo_categories/[.category] - demo_categories/' t_ux_also
 mutate "a triage run accepted" 's/\(\(\$run\.triage \| not\) and \$run\.plan_ran/(\$run.plan_ran/' t_ux_triage
-mutate "a compat finding at LOW ignored" 's/\(\.rule_id \| startswith\("compat\."\)\) and (?=\(\.file \| file_dir\) == \(\$t\.file)/(.rule_id | startswith("compat.")) and .severity != "LOW" and /' t_ux_compat_low
-mutate "only a compat finding at the same file read" 's/and \(\.file \| file_dir\) == \(\$t\.file \| file_dir\)/and .file == \$t.file/' t_ux_compat_low
+mutate "a compat finding at LOW ignored" 's/\[\$findings\[\] \| select\(\.rule_id \| startswith\("compat\."\)\)\n/[\$findings[] | select(.severity != "LOW" and (.rule_id | startswith("compat.")))\n/' t_ux_compat_low
+mutate "only a compat finding at the same file read" 's/\$by_dir\[\$t.file \| file_dir\] as \$compat/(\$by_dir[\$t.file | file_dir] | map(select(.file == \$t.file))) as \$compat/' t_ux_compat_low
 mutate "cleared triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or same_ok) | not)), .claims/' t_ux
 mutate "cleared triggers listed as not verified" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or same_ok) | not))/' t_ux
 mutate "rule 7 not reached by undemonstrated coverage" 's/ or \.undemonstrated > 0 or / or /' t_ux
@@ -3598,7 +3725,7 @@ fi
 t_id_state() { render "$NONE" "" "" "$(RID r5 '.behaviour.triggers[0].state = "covered"')"; [ "$ST" != 0 ]; }
 t_id_beside() { render "$NONE" "" "" "$(RID r6 '.behaviour.triggers[0].unexercised = true')"; [ "$ST" != 0 ]; }
 mutate "an unmarked identical trigger cleared" 's/and \(\.identical \| type == "array"\)/and true/' t_id_mark
-mutate "any category read as identical" 's/and \(\(\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - same_categories == \[\]\)\n[^\n]*\n[^\n]*\n(             and \$nocompat)/and true\n$1/' t_id_cat
+mutate "any category read as identical" 's/and \(\(\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - same_categories == \[\]\)\n[^\n]*\n[^\n]*/and true/' t_id_cat
 mutate "a new resource not read as identical" 's/\n                  # A managed resource the change adds, gated on new variables alone, never merged\.\n                  or \(\.category == "resource-added-or-removed" and \(\(\.also_categories \/\/ \[\]\) == \[\]\)\)\)/)/' t_id_res
 mutate "a merged new resource read as identical" 's/or \(\.category == "resource-added-or-removed" and \(\(\.also_categories \/\/ \[\]\) == \[\]\)\)/or (.category == "resource-added-or-removed")/' t_id_resalso
 mutate "identical triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or demo_ok) | not)), .claims/' t_id
@@ -3608,6 +3735,227 @@ mutate "the identical and outside-Terraform rationale dropped" 's/\n    elif \$r
 mutate "the identical rationale dropped" 's/\n    elif \$r == 7 and \(any\(\$f\[\]; \.severity == "LOW"\) \| not\) and \$in\.identical > 0 then tx\("rationale-7-identical"\)//' t_id
 mutate "an identical mark on a trigger that passed accepted" 's/and \. == unique\) and \.state == "unverifiable"/and . == unique)/' t_id_state
 mutate "an identical mark beside unexercised accepted" 's/ or has\("evidence_digest"\) or has\("unexercised"\) \| not\)/ or has("evidence_digest") | not)/' t_id_beside
+
+# A LOW provider floor raise beside identical or unexercised changes. Check the
+# mark itself too: a second gap or a blocker can hide a wrongly cleared trigger.
+EQUAL_FLOOR='The plans were equal with the same provider version on both sides, so they would miss a default changed by the newer provider.'
+UNEX_FLOOR='Even equal plans with the same provider version on both sides would miss a default changed by the newer provider.'
+pair_run() {
+  RID "pair-$oc" ".floors = $FLR | .behaviour.triggers += [($FT | .id = \"T-003\")] | $1"
+}
+t_pair() {
+  render "$FLF" "" "" "$(pair_run .)"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(rule)" = 7 ] &&
+    rg -Fqx "$IDL" "$O/comment.md" && rg -Fq '`compat.provider-floor-raised`' "$O/comment.md" &&
+    [ "$(rg -Fc 'same provider version' "$O/comment.md")" = 1 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_unex() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers[:2] |= map(del(.identical) | .unexercised = true)')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$UNDEMO" "$O/comment.md" && rg -Fqx "$UNEX_FLOOR" "$O/comment.md" &&
+    ! rg -Fq "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_prefix() {
+  render "$FLF" "$(host pair '.prefix = "modules/x"')" "" "$(pair_run '.floors.dirs[0].dir = "modules/x"
+    | .floors.dirs += [(.floors.dirs[0] | .dir = "." | .read = false)]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_wrapper() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers += [(.behaviour.triggers[0] | del(.identical) | .id = "T-004" | .file = "wrappers/main.tf" | .line = 9)]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fqx "$IDL" "$O/comment.md" && rg -Fq '`wrappers/main.tf:9` (unclassified-change): not verified.' "$O/comment.md"
+}
+pair_gap() { # run update [, findings update]
+  jq "${2:-.}" "$FLF" > "$TMP/pair-f.json"
+  render "$TMP/pair-f.json" "" "" "$(pair_run "$1")"
+  [ "$ST" = 0 ] && [[ "$(rule)" = 4 || "$(rule)" = 6 ]] &&
+    rg -Fq '`variables.tf:40` (unclassified-change): not verified.' "$O/comment.md" &&
+    ! rg -Fq 'same provider version' "$O/comment.md"
+}
+t_pair_rule() { pair_gap . '.[0].rule_id = "compat.default-changed"'; }
+t_pair_sev() { pair_gap . '.[0].severity = "MEDIUM"'; }
+t_pair_extra() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "compat.default-changed" | .file = "main.tf")]'; }
+t_pair_file() { pair_gap . '.[0].file = "variables.tf"'; }
+t_pair_a() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "review.check-not-run" | .source = "host" | .subject = "compat.provider-floor-raised@.")]'; }
+t_pair_b() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "review.check-not-run" | .source = "host" | .subject = "coverage.argument-unexposed@.")]'; }
+t_pair_scope() { pair_gap ".depth = $(dep focused '.examples_out_of_scope = []')"; }
+t_pair_unread() { pair_gap '.floors.dirs[0].read = false'; }
+t_pair_orphan() { pair_gap '.floors.dirs += [(.floors.dirs[0] | .provider = "hashicorp/random")]'; }
+t_pair_move() { pair_gap '.behaviour.triggers[2].floor_move = "other"'; }
+t_pair_major() { pair_gap '.floors.dirs[0].floor = "7.0.0"'; }
+t_pair_merged() { pair_gap '.behaviour.triggers += [(.behaviour.triggers[0] | del(.identical) | .id = "T-004" | .also_categories = ["provider-version-floor-change"])]'; }
+# Another provider may move too, but both must have been read. A move in
+# another directory has no bearing on the root.
+pair_second='.floors.dirs += [(.floors.dirs[0] | .provider = "hashicorp/random")]
+  | .behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .constraint = "hashicorp/random" | .file = "providers.tf")]'
+t_pair_two() {
+  render "$FLF" "" "" "$(pair_run "$pair_second")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_second() { pair_gap "$pair_second | .floors.dirs[1].read = false"; }
+t_pair_other_dir() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .file = "modules/a/versions.tf" | .floor_move = "other")]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_pair_none() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers |= .[2:]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && ! rg -Fq 'same provider version' "$O/comment.md"
+}
+ordinary_case "two read raises count" t_pair_two
+ordinary_case "one unread provider of two keeps the gap" t_pair_second
+ordinary_case "a changed bound in a different directory leaves the root marks alone" t_pair_other_dir
+ordinary_case "a floor raise alone gives no plan warning" t_pair_none
+ordinary_case "equal plans beside a read minor raise keep the LOW, one warning and the rule 7 ceiling" t_pair
+ordinary_case "unexercised alone beside a read minor raise makes no claim of a comparison" t_pair_unex
+ordinary_case "the exception checks only the directory under the module prefix" t_pair_prefix
+ordinary_case "a wrapper argument takes no mark from the added variable" t_pair_wrapper
+ordinary_case "another compatibility rule keeps the gap" t_pair_rule
+ordinary_case "a floor above LOW keeps the gap" t_pair_sev
+ordinary_case "a second compatibility finding keeps the gap" t_pair_extra
+ordinary_case "the finding must name a changed floor file" t_pair_file
+ordinary_case "Check A missing keeps the gap" t_pair_a
+ordinary_case "Check B missing keeps the gap" t_pair_b
+ordinary_case "Check B out of scope keeps the gap" t_pair_scope
+ordinary_case "a finding cannot replace an unread schema for equal plans" t_pair_unread
+ordinary_case "a read floor without a matching trigger keeps the gap" t_pair_orphan
+ordinary_case "a changed upper bound keeps the gap" t_pair_move
+ordinary_case "a resolved major raise keeps the gap" t_pair_major
+ordinary_case "a merged version change keeps the gap" t_pair_merged
+ordinary_case "a new minimum keeps the gap" pair_gap '.floors.dirs[0] |= (.old_floor = null | .old_floor_none = "no_lower_bound")'
+ordinary_case "a removed provider keeps the gap" pair_gap '.behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .constraint = "hashicorp/random" | .floor_move = "other")]'
+ordinary_case "a finding without a floor trigger keeps the gap" pair_gap '.behaviour.triggers |= .[:2]'
+ordinary_case "an unread floor also keeps unexercised changes open" pair_gap '.floors.dirs[0].read = false | .behaviour.triggers[:2] |= map(del(.identical) | .unexercised = true)'
+mutate "equal plans never count beside a raise" 's/or beside_raise\([^\n]+/or false/' t_pair
+mutate "any compatibility rule beside equal plans" 's/ and \$compat\[0\]\.rule_id == "compat.provider-floor-raised"//' t_pair_rule
+mutate "any severity beside equal plans" 's/ and \$compat\[0\]\.severity == "LOW"//' t_pair_sev
+mutate "a second compatibility finding ignored" 's/\(\$compat \| length\) == 1/true/' t_pair_extra
+mutate "a finding on another file taken" 's/any\(\$moves\[\]; .file == \$compat\[0\].file\)/true/' t_pair_file
+mutate "equal plans without Check A" 's/and check_a_ran\(\$findings; \$run\) and check_ran/and check_ran/' t_pair_a
+mutate "equal plans without Check B" 's/ and check_ran\(\$findings; \$run; "B"; "coverage."\)//' t_pair_b
+mutate "an out of scope check counted" 's/; \. == \$check\) \| not/; false) | not/' t_pair_scope
+mutate "the finding replaces a schema read for equal plans" 's/\.read and \(\.provider \| IN\(\$moves/(.provider | IN(\$moves/' t_pair_unread
+mutate "a floor without a matching move taken" 's/ and \(\.provider \| IN\(\$moves\[\]\.constraint\)\)//' t_pair_orphan
+mutate "the prefix ignored for a raise beside equal plans" 's/\$dir \| repo_path\(\$h.prefix\)/\$dir/' t_pair_prefix
+mutate "an unjudged version change beside equal plans" 's/and all\(\$moves\[\]; \.floor == true\)/and true/' t_pair_move
+mutate "a major change beside equal plans" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_pair_major
+mutate "a merged version change ignored beside equal plans" 's/and any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "provider-version-floor-change"\)\)\] as \$moves/and .category == "provider-version-floor-change")] as \$moves/' t_pair_merged
+mutate "the warning for equal plans dropped" 's/then \[tx\("behaviour-equal-floor"\)\]/then []/' t_pair
+mutate "an unexercised change said to have equal plans" 's/; same_ok\) then \[tx\("behaviour-equal-floor"\)/; same_ok or demo_ok) then [tx("behaviour-equal-floor")/' t_pair_unex
+mutate "only one provider allowed" 's/and all\(\$moves\[\]; .floor == true\)/and (\$moves | length) == 1/' t_pair_two
+mutate "one matching floor suffices" 's/and all\(\$run.floors.dirs/and any(\$run.floors.dirs/' t_pair_orphan
+mutate "checking version moves of every directory" 's/\(\.file \| file_dir\) == \$dir\n          and any/true and any/' t_pair_other_dir
+mutate "a warning from the floor trigger itself" 's/elif any\(\$b.triggers\[\]; demo_ok\) then/elif true then/' t_pair_none
+
+# Both the ordinary guard and the exception must see an ambiguous path.
+# Mix the two marks so an unknown on one cannot mask a cleared trigger.
+ambiguous_path() {
+  local mode r h update
+  h="$(host amb '.prefix = "modules/x"')"
+  update='.floors.dirs[0].dir = "modules/x" | .behaviour.triggers[1] |= (del(.identical) | .unexercised = true)'
+  for mode in alone beside; do
+    jq --arg file "$1" --arg mode "$mode" '(.[0] | .id = "F-002" | .rule_id = "compat.default-changed" | .file = $file) as $bad
+      | if $mode == "alone" then [$bad] else . + [$bad] end' "$FLF" > "$TMP/amb-f.json"
+    if [ "$mode" = alone ]; then r="$(pair_run "$update | del(.floors) | .behaviour.triggers |= .[:2]")"
+    else r="$(pair_run "$update")"; fi
+    render "$TMP/amb-f.json" "$h" "" "$r"
+    [ "$ST" = 0 ] && [ "$(rule)" = 4 ] &&
+      [ "$(rg -c '^- Behaviour change at ' "$O/comment.md")" = 2 ] &&
+      ! rg -Fq 'same provider version' "$O/comment.md" || return 1
+  done
+}
+t_amb_prefix() { ambiguous_path modules/x/main.tf; }
+ordinary_case "a repeated module prefix counts against both marks with and without a raise" t_amb_prefix
+if ordinary_cases; then refused "a compatibility path with a parent segment" "$(cmpx compat.default-changed LOW modules/../main.tf)"; fi
+
+# Read the three guards together. Each row gives the finding's file and the
+# positions of the triggers whose marks still count. A prefix rules out the
+# example floor independently, so also exercise the empty prefix.
+t_compat_paths() {
+  rjq -ne > /dev/null 'include "render-comment";
+    {status:"ran", triggers:[
+      {file:"modules/a/main.tf", identical:["examples/complete"]},
+      {file:"modules/a/sub/variables.tf", unexercised:true},
+      {file:"modules/ab/main.tf", unexercised:true},
+      {file:"examples/complete/versions.tf", example_floor:"examples/complete"},
+      {file:"modules/a/other.tf", unexercised:true}
+    ] | map(. + {state:"unverifiable", category:"unclassified-change"})} as $b
+    | {behaviour:$b, plan_ran:true, coverage:{class:"complete", planned:["examples/complete"]}} as $r
+    | all([
+        ["modules/a/main.tf", [1,2,3]], ["modules/a", [2,3]], ["modules", [3]],
+        ["examples/complete", [0,1,2,4]], ["examples", [0,1,2,4]],
+        ["Modules/a/main.tf", []], ["modules%2Fa/main.tf", []], ["modules/a /main.tf", []],
+        ["modules/a/unknown.tf", []], ["modules/a/", []], [".", []],
+        ["././main.tf", []], [".//main.tf", []], ["modules//other/main.tf", []],
+        ["modules/X/main.tf", [], "modules/x"], [" ./main.tf", [], "modules/x"],
+        ["modules/x", [], "modules/x"], ["modules/a/main.tf", [1,2], "modules/x"]
+      ][];
+      . as [$file, $want, $prefix]
+      | judge([{file:$file, rule_id:"compat.default-changed", severity:"LOW"}]; $r; {prefix:($prefix // "")}; {})
+      | [.triggers | to_entries[] | select(.value | same_ok or demo_ok or example_floor_ok) | .key] == $want)'
+}
+t_compat_floors() {
+  rjq -ne > /dev/null 'include "render-comment";
+    {prefix:"modules/x", head_sha:"h", merge_base:"m"} as $h
+    | {triggers:[{file:"main.tf"},{file:"sub/main.tf"}]} as $b
+    | all([
+        ["modules/x/sub", "sub/versions.tf", "h", "m", [0,1]],
+        ["modules/x", "versions.tf", "h", "m", [1,0]],
+        ["modules/x/sub", "modules/x/sub/versions.tf", "h", "m", [1,1]],
+        ["modules/xy/sub", "modules/xy/sub/versions.tf", "h", "m", [1,1]],
+        ["modules/x/sub", "sub/versions.tf", "other", "m", [1,1]],
+        ["modules/x/sub", "sub/versions.tf", "h", "other", [1,1]]
+      ][];
+      . as [$dir, $file, $head, $base, $want]
+      | $b | compat_by_dir([{file:$file,rule_id:"compat.default-changed"}];
+          {floors:{head_sha:$head, base_sha:$base, dirs:[{dir:$dir}]}}; $h)
+      | [(.["."] | length), (.sub | length)] == $want)'
+}
+t_compat_root() {
+  render "$(cmpx compat.default-changed LOW .)" "" "" "$(RID root '.behaviour.triggers[].file |= "modules/a/" + .')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(rg -c '^- Behaviour change at ' "$O/comment.md")" = 2 ]
+}
+ordinary_case "a compatibility finding at the module root keeps submodule marks open" t_compat_root
+mutate "the module root protects only root marks" 's/else \{\} end\] as \$scopes/elif \$path == "." then {file, dir:"."} else {} end] as \$scopes/' t_compat_root
+ordinary_case "only host files and their directory trees confine compatibility findings for all three marks" t_compat_paths
+ordinary_case "only bound versions files under the module root confine compatibility findings" t_compat_floors
+mutate "an unknown path confined to its apparent directory" 's/else \{\} end\] as \$scopes/else {file, dir:(.file | file_dir)} end] as \$scopes/' t_amb_prefix
+mutate "known trigger files ignored" 's/\[\$files\[\] \| select\(canon_path\)\]/[]/' t_compat_paths
+mutate "a file finding counts in every directory" 's/then \.dir == \$d\n/then true\n/' t_compat_paths
+mutate "a directory without known files trusted" 's/elif any\(\$known\[\]; startswith\(\$path \+ "\/"\)\)/elif true/' t_compat_paths
+mutate "a directory finding misses the directory itself" 's/then \$d == \$tree or /then /' t_compat_paths
+mutate "a directory finding misses descendants" 's/or \(\$d \| startswith\(\$tree \+ "\/"\)\)//' t_compat_paths
+mutate "a directory finding reaches a sibling" 's/startswith\(\$tree \+ "\/"\)/startswith(\$tree)/' t_compat_paths
+mutate "a floor from outside the module taken" 's/ select\(startswith\(\$root\)\) \| ltrimstr/ ltrimstr/' t_compat_floors
+mutate "a floor path left repository relative" 's/ \| ltrimstr\(\$root\) \]\)/ ])/' t_compat_floors
+mutate "unbound floors used to locate findings" 's/select\(floors_bound\(\.; \$h\)\)/select(. != null)/' t_compat_floors
+
+# The warning describes the comparison across the whole run, wherever the
+# floor moved and whether or not a compatibility finding names the move.
+t_warn_no_finding() {
+  render "$NONE" "" "" "$(pair_run .)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_warn_submodule() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers[:2] |= map(.file |= "modules/a/" + .)')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_warn_root() {
+  render "$FLX" "" "" "$(pair_run '.behaviour.triggers[2].file = "modules/a/versions.tf" | .floors.dirs[0].dir = "modules/a"')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_warn_no_move() {
+  render "$NONE" "" "" "$(RID no-move)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && ! rg -Fq 'same provider version' "$O/comment.md"
+}
+t_warn_other() {
+  render "$NONE" "" "" "$(pair_run '.behaviour.triggers[2].floor_move = "other"')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fqx "$IDL" "$O/comment.md" && ! rg -Fq 'same provider version' "$O/comment.md"
+}
+ordinary_case "a read floor raise needs no finding for the warning" t_warn_no_finding
+ordinary_case "a root raise warns beside equal plans in a submodule" t_warn_submodule
+ordinary_case "a submodule raise warns beside equal plans in the root" t_warn_root
+ordinary_case "equal plans alone give no floor warning" t_warn_no_move
+ordinary_case "a constraint change other than a raise gives no floor warning" t_warn_other
+mutate "equal plans warn with no floor change" 's/if any\(\$b\.triggers\[\]; \.floor_move == "raised"\) then/if true then/' t_warn_no_move
+mutate "any constraint change warns" 's/; \.floor_move == "raised"\) then/; .floor_move != null) then/' t_warn_other
 
 # --- Added resources (verdict.md, Added resources): a covered resource-added-or-removed trigger
 # shows the new resource plans, not that existing callers keep what they had: approve with nits at
@@ -3808,7 +4156,7 @@ if ordinary_cases; then
   refused "a floors entry read with no provider" "$NONE" "" "" "$(RFL b9 ".floors = $FLR | .floors.dirs[0].provider = null")"
 fi
 t_fl_base() { t_fl_unread ".floors = $FLR | .floors.base_sha = \"$HEAD\""; }
-mutate "floors of another merge base accepted" 's/\n       and \$h\.merge_base != null and \$fl\.base_sha == \$h\.merge_base\)/)/' t_fl_base
+mutate "floors of another merge base accepted" 's/\n       and \$h\.merge_base != null and \$fl\.base_sha == \$h\.merge_base//' t_fl_base
 t_fl_read_noversion() { render "$NONE" "" "" "$(RFL b10 ".floors = $FLU | .floors.dirs[0].read = true")"; [ "$ST" = 2 ]; }
 mutate "a floors entry read with no versions accepted" 's/and \(\(\.read \| not\) or \(\.provider != null and \.floor != null and \(\.old_floor != null or has\("old_floor_none"\)\)\)\)/and true/' t_fl_read_noversion
 # A provider the base did not bound, by no entry or no lower bound, is an explicit none: read at its
@@ -4541,9 +4889,14 @@ t_xf_own_block() { # over our own cleared request for changes: COMMENT, the bloc
   render "$NONE" "$HOWN" "" "$(RXF own "$EOKX")"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md"
 }
-t_xf_covered() { # beside covered skips, as a provider floor Check A judged
-  rc "$(F556C)" "$(R556K xf '.coverage.planned = ["examples/complete"] | .behaviour.triggers += ['"$XF"' | .id = "T-002"]')" "$H556N"
-  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && grep -qF '### Examples not planned' "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
+t_xf_covered() { # A finding on the known root file leaves the example alone.
+  local r
+  r="$(R556K xf '.coverage.planned = ["examples/complete"] | .behaviour.triggers += ['"$XF"' | .id = "T-002"]')"
+  rc "$(F556)" "$r" "$H556N"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && rg -Fq '### Examples not planned' "$O/comment.md" && rg -Fxq -- "$XFROW" "$O/comment.md" || return 1
+  # The same review with a second compatibility finding on "." reaches the example too.
+  rc "$(F556C)" "$r" "$H556N"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fxq -- "$XFGAP" "$O/comment.md"
 }
 ordinary_case "example floor: alone it is approve with nits, COMMENT, STANDARD, byte for byte" t_xf
 ordinary_case "example floor: a trigger with no mark stays an unknown" t_xf_mark
@@ -4586,7 +4939,7 @@ mutate "an example both planned and not planned accepted" 's/ and all\(\.\[\]; \
 mutate "an example planned twice accepted" 's/\n              and length == \(unique \| length\) and all\(\.\[\]; \. as \$d/\n              and all(.[]; . as \$d/' t_xf_list
 mutate "an example floor that names another example accepted" 's/\.example_floor == \(\.file \| split\("\/"\) \| \.\[:-1\] \| join\("\/"\)\) and/true and/' t_xf_path
 mutate "an example floor judged with its own example out of scope" 's/ and \(\$out \| index\(\$d\) == null\)//' t_xf_scope
-mutate "an example floor judged beside a compat finding" 's/\n             and \(any\(\$findings\[\]; \(\.rule_id \| startswith\("compat\."\)\) and \(\.file \| file_dir\) == \$d\) \| not\)\n/\n/' t_xf_compat
+mutate "an example floor judged beside a compat finding" 's/and \$by_dir\[\$d\] == \[\]//' t_xf_compat
 mutate "an example floor judged under a module root prefix" 's/ or \(\$run\.plan_ran \| not\) or \$h\.prefix != ""/ or (\$run.plan_ran | not)/' t_xf_prefix
 mutate "rule 7 not reached by an example floor" 's/ or \.example_floors > 0 or / or /' t_xf
 mutate "an example floor on a provider accepted" 's/and \.constraint == "terraform" and \(\.file/and (.file/' t_xf_con
@@ -4655,6 +5008,33 @@ t_mx_marks() { # a mark the render computes, a computed state or an unknown key 
 ordinary_case "mixed: a Terraform trigger merged with one outside Terraform stays an unknown" t_mx_merged
 ordinary_case "mixed: a decided finding beside a judged floor and beside a required_version trigger" t_mx_decided
 ordinary_case "refused: a run file with a mark of the render's own, a computed state or an unknown key" t_mx_marks
+mutate "a passing check clearing a merged trigger" 's/if nonhcl_alone and \.state == "unverifiable" then \. \+ \{ci: true\}/if .category == "non-hcl-dependency" and .state == "unverifiable" then . + {ci: true}/' t_nh_ci_merged
+mutate "a trigger with evidence of its own taken as outside Terraform alone" 's/def nonhcl_alone: nonhcl_only and [^\n]*;/def nonhcl_alone: nonhcl_only;/' t_nh_ci_evidence
+mutate "passed tests marking a merged trigger" 's/if tested_by\(\$t\) and \(\(\$ok \| not\) or nonhcl_alone\)/if tested_by(\$t)/' t_nh_tests_merged
+mutate "failed tests refuting no merged trigger" 's/if tested_by\(\$t\) and \(\(\$ok \| not\) or nonhcl_alone\)/if tested_by(\$t) and nonhcl_alone/' t_nh_tests_refute
+mutate "no line for a change no test is known to cover" 's/else \[tx\("behaviour-untested"; \{files: name_list\}\)\] end/else [] end/' t_cigated
+mutate "the line only for a change the test pass cleared" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(.state == "tested") | .file/' t_cigated
+mutate "the line only for a change the checks cleared" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(ci_gated) | .file/' t_tests_all
+mutate "a file named once per change" 's/\| \.file \| repo_path\(\$p\)\] \| unique/| .file | repo_path(\$p)]/' t_untested_names
+mutate "a file named without the module root" 's/\| \.file \| repo_path\(\$p\)\] \| unique/| .file] | unique/' t_untested_prefix
+mutate "the line for an open change" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(.category == "non-hcl-dependency") | .file/' t_cinone
+mutate "the line for a refuted change" 's/select\(ci_gated or \.state == "tested"\) \| \.file/select(.category == "non-hcl-dependency") | .file/' t_tests_fail
+mutate "the tested directory without the module root" 's/\$t\.dir \| repo_path\(\$p\) \| nm/\$t.dir | nm/' t_tests_prefix
+mutate "a location the leak scan would match printed" 's/if \$l \| leak_prone then \$s \| printed else \$l end;/\$l;/' t_name_open
+mutate "a link that matches keeping its link" 's/if \$l \| leak_prone then \$s \| printed else \$l end;/\$l;/' t_name_link
+mutate "a matching link withholding the name" 's/then \$s \| printed else \$l end;/then tx("name-withheld") else \$l end;/' t_name_link
+mutate "a finding file read by the scan as it is" 's/text: "\\\(\.file \| printed\) /text: "\\(.file) /' t_name_finding
+mutate "a listed name the leak scan would match printed" 's/def nm\(ok\): if ok then "`\\\(\.\)`" \| printed/def nm(ok): if ok then "`\\(.)`"/' t_name_skipped
+mutate "an evidence name the leak scan would match printed" 's/map\(if allowed then "`\\\(\.\)`" \| printed/map(if allowed then "`\\(.)`"/' t_name_gated
+mutate "a gap directory the leak scan would match printed" 's/\{dir: \(\.dir \| span\), reason:/{dir, reason:/' t_name_gaps
+mutate "an unplanned directory the leak scan would match printed" 's/\{dir: \(\.dir \| span\)\}\)/{dir})/' t_name_gaps
+mutate "a workflow name the leak scan would match printed" 's/else "`\\\(\.workflow\)`" \| printed end;/else "`\\(.workflow)`" end;/' t_name_host
+mutate "places told apart by their line alone" 's/pos\(\.\[0\]\.file == \$f\.file and /pos(/' t_name_places
+mutate "a withheld location with no finding id" 's/then "\\\(\.\) \(\\\(\$ids\)\)" else/then . else/' t_name_places
+mutate "one finding named for a shared place" 's/\(map\(\.id\) \| join\(", "\)\) as \$ids/.[0].id as \$ids/' t_name_place
+mutate "one place listed for each of its findings" 's/pos\(\.\[0\]\.file == \$f\.file and \.\[0\]\.line == \$f\.line\)/pos(false)/' t_name_place
+mutate "a patch path the leak scan would match printed" 's/repo_path\(\$p\) \| span\)/repo_path(\$p))/' t_name_gaps
+mutate "the credential shapes not read for names" 's/--argjson res "\$res" /--argjson res "[]" /' t_name_shape
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi
