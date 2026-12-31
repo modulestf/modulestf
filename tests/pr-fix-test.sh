@@ -2947,7 +2947,7 @@ t_beside_refuse() { # the fix's lines, and what it dropped or changed, still sto
   grep -q '^round 2: verdict open, 1 open, 1 new or rated higher$' "$TMP/c2.out" && ! grep -q '^not mergeable' "$TMP/c2.out" && ! GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c2.out"; return 1; }
 }
 run t_beside_refuse "on the fix's lines: another line of a changed block, a name of what the fix changed or added in any form and order, a block that left a comment, a line between blocks, a null or impossible line, a rule that reads the file, the same tuple twice, and an item a later round changed stop the push, whatever ids are named"
-t_kinds() { # every kind of block as the engine itself names it: the text that names it, texts that do not, and what a tree without it lacks
+t_block_kinds() { # every kind of block as the engine itself names it: the text that names it, texts that do not, and what a tree without it lacks
   local d="$TMP/kinds" got; rm -rf "$d"; mkdir -p "$d/a" "$d/b"
   { for got in resource data ephemeral action list; do printf '%s "a_%s" "n" {}\n' "$got" "$got"; done; for got in provider module variable output check; do printf '%s "n_%s" {}\n' "$got" "$got"; done
     for got in locals terraform moved import removed; do printf '%s {}\n' "$got"; done; printf 'novel "x" "y" {}\nmodule "one" "two" {}\n'; } > "$d/b/main.tf"
@@ -2959,7 +2959,7 @@ t_kinds() { # every kind of block as the engine itself names it: the text that n
   [ "$got" = "$(printf '%s\n' 'resource ynn' 'data ynn' 'ephemeral ynn' 'action ynn' 'list ynn' 'provider ynn' 'module ynn' 'variable ynn' 'output ynn' 'check ynn' 'locals ynn' 'terraform ynn' 'moved ynn' 'import ynn' 'removed ynn' 'novel yyy' 'module yyy' \
     'a_resource.n action.a_action.n check.n_check data.a_data.n ephemeral.a_ephemeral.n import list.a_list.n module.n_module module.one.two moved novel.x.y output.n_output provider.n_provider removed var.n_variable')" ] || { echo "$got"; return 1; }
 }
-run t_kinds "the kinds of block, each as the engine names it: a text that holds the type and the name, or the kind and the name, names it, a part of them does not, and a kind the table does not hold, or other labels, is named by any text and counts as removed"
+run t_block_kinds "the kinds of block, each as the engine names it: a text that holds the type and the name, or the kind and the name, names it, a part of them does not, and a kind the table does not hold, or other labels, is named by any text and counts as removed"
 t_whole_() { # a changes report that is partial or of other trees: compare, the gate and the push refuse
   local e N='declarations unreadable: the mtf-facts changes report is not of the whole change' Z='("0" * 64)' ref
   sq_run "$SR" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
@@ -3947,11 +3947,11 @@ mutate "a report of another head tree taken" 's/ and \.head_tree_sha256 == \$b\.
 mutate "a report with no digest taken" 's/ and \(\.base\.tree_sha256 \| sum\) and \(\.head_tree_sha256 \| sum\)//' t_whole
 mutate "a list of blocks that is not of the whole tree taken" 's/include "fix-run"; holds\(\$p\)/include "fix-run"; true/' t_whole
 mutate "a file Terraform ignores asked for" 's/ and \(split\("\/"\)\[-1\] \| startswith\("\."\) \| not\)\)\] - /)] - /' t_whole
-mutate "the prefix of an address taken for its type" 's/if \$k == "resource" then \. else \.\[1:\] end/if \$k != "data" then . else .[1:] end/' t_kinds
-mutate "a kind the table does not hold named by nothing" 's/if \$n == null or \(\$l \| length\) != \$n then true/if \$n == null or (\$l | length) != \$n then false/' t_kinds
-mutate "a block with other labels than its kind has named by its kind" 's/if \$n == null or \(\$l \| length\) != \$n then true/if \$n == null then true/' t_kinds
-mutate "a kind left out of the table" 's/ephemeral: 2, //' t_kinds
-mutate "a block of a kind the table does not hold not counted as removed" 's/select\(\.kind \| IN\("locals", "terraform"\) \| not\)/select(.kind | IN("locals", "terraform") or (IN(block_kinds | keys[]) | not) | not)/' t_kinds
+mutate "the prefix of an address taken for its type" 's/if \$k == "resource" then \. else \.\[1:\] end/if \$k != "data" then . else .[1:] end/' t_block_kinds
+mutate "a kind the table does not hold named by nothing" 's/if \$n == null or \(\$l \| length\) != \$n then true/if \$n == null or (\$l | length) != \$n then false/' t_block_kinds
+mutate "a block with other labels than its kind has named by its kind" 's/if \$n == null or \(\$l \| length\) != \$n then true/if \$n == null then true/' t_block_kinds
+mutate "a kind left out of the table" 's/ephemeral: 2, //' t_block_kinds
+mutate "a block of a kind the table does not hold not counted as removed" 's/select\(\.kind \| IN\("locals", "terraform"\) \| not\)/select(.kind | IN("locals", "terraform") or (IN(block_kinds | keys[]) | not) | not)/' t_block_kinds
 mutate "a name in another form not seen" 's/names_one\(\$t\) \| not/true/' t_beside_refuse
 mutate "the finding's own words not read" 's/\x27\.\[\$i\] \| \.summary, \.suggested_fix\x27/\x27""\x27/' t_beside_refuse
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
@@ -4108,7 +4108,7 @@ mutate "a later choice on the finding leaving its permission" 's/elif \(\$unsaid
 mutate "keep not taking a permission back" 's/\{remove: "keep", keep: "remove"\}/{remove: "none", keep: "remove"}/' t_latest
 mutate "a decision tied to the severity" 's/fromjson \| \.\[0:3\] \| if/fromjson | if/' t_latest
 mutate "standing permissions not shown" 's/("\$RUN\/new\.tmp"\n)  permissions\n/$1/' t_latest
-mutate "blocks without a name left out" 's/, "moved", "import", "removed", "check", "provider"\)/)/' t_kinds
+mutate "blocks without a name left out" 's/IN\("locals", "terraform"\) \| not/IN("locals", "terraform", "moved", "import", "removed", "check", "provider") | not/' t_kinds
 mutate "blocks of one address not counted" 's/n: \(map\(\.n\) \| add\)/n: (if any(.[]; .n == 0) then 0 else (map(.n) | add) end)/' t_kinds
 mutate "test and value files left out" 's/  refuse_gone "\$RUN\/gone-files"\n//' t_kinds
 mutate "an added validation left out for callers" 's/scope: \(if validation then "callers" else "any" end\)/scope: (if validation then "docs" else "any" end)/' t_caller
