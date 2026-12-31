@@ -2696,7 +2696,10 @@ t_dlight() {
     dsec | cmp -s - <(printf '%s\n' 'Review depth: light. Reasons: `light-docs-only`.' '' \
     'Out of scope at this depth, so not unknowns: Check A, Check B, Check D, Check G beyond its claim reading, the plan pass, the ladder, the provider facts.')
 }
-ordinary_case "depth: light states its depth, reason and the checks out of scope, golden" t_dlight
+if ordinary_cases; then
+  t_dlight; check "depth: light states its depth, reason and the checks out of scope, golden" $?
+  invariant; check "ladder: light, nothing open, What to do invariant" $?
+fi
 # At light no plan pass runs: verify-pass.sh coverage --no-plan lists every example not planned.
 NOPLAN='.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/complete", reason: "no AWS profile named"}]}'
 t_dlight_noplan() { render "$NONE" "" "" "$(rund d-lnp light . "$NOPLAN")"; [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && ! grep -qF 'not planned' "$O/comment.md"; }
