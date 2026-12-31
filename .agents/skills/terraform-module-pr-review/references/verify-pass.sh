@@ -139,8 +139,9 @@ if (!$pid) {
   open(STDIN, "<", "/dev/null"); exec @ARGV; exit 127;
 }
 # A read, write or close that fails ends the command at once and leaves no capture: the file is
-# emptied and the status is 125. This reader leaves the group first, so the kill spares it.
-my $fail = sub { truncate($out, 0); my $g = getpgrp();
+# emptied and the status is 125. This reader leaves the group first, so the kill spares it. The
+# time limit goes before that: its signal would reach the group of the caller.
+my $fail = sub { alarm 0; $SIG{ALRM} = "IGNORE"; truncate($out, 0); my $g = getpgrp();
   if ($was != $g && setpgrp(0, $was)) { kill "KILL", -$g } else { kill "KILL", $pid } exit 125 };
 my ($n, $buf) = (0, "");
 my $put = sub { my ($len) = @_; my $at = 0; while ($at < $len) { my $w = syswrite($o, $buf, $len - $at, $at);

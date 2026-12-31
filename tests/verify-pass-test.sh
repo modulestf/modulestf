@@ -1404,6 +1404,29 @@ vstaym() { # name, perl substitution
   check "capture: the mutation $1 parses and is caught" \
     "$( ! cmp -s "$VP" "$TMP/vp-cap.sh" && perl -c "$TMP/cap.pl" > /dev/null 2>&1 && [ "$(vstay "$TMP/vp-cap.sh")" != '125 |0' ]; echo $?)"
 }
+# A time-out as the reader rejoins the caller's group signals nothing there. The signal is sent
+# at that moment, and a kill of the caller's group is logged and not sent. The harness has a group
+# of its own, so a real one would end only the harness.
+VSIG='BEGIN { my $caller = getpgrp();
+  *CORE::GLOBAL::setpgrp = sub (;$$) { my ($p, $g) = @_; my $r = CORE::setpgrp($p // 0, $g // 0);
+    if (($g // 0) == $caller) { CORE::kill("ALRM", $$); select(undef, undef, undef, 0.05) } $r };
+  *CORE::GLOBAL::kill = sub { my ($s, @t) = @_; if (grep { $_ == -$caller } @t) { open(my $l, ">>", $ENV{SIGLOG}); print $l "caller\n"; close $l }
+    @t = grep { $_ != -$caller } @t; @t ? CORE::kill($s, @t) : 1 } }'
+vsig() { # script -> "<status> <content>|<signals at the caller>"
+  { sed -n "/^CAP_PL='\$/,/^'\$/p" "$1"; sed -n '/^run_capped() {/,/^}$/p' "$1"
+    printf 'CAP_PL=%q"$CAP_PL"\n' "$FAULT_PL
+$VSIG
+"
+    printf 'PGIDS=; run_capped 20 "$1" / sh -c %q\n' "$CHUNKS"; } > "$TMP/vsig.sh"
+  rm -f "$TMP/vcap.out"; : > "$TMP/vsig.log"
+  FAULT=full SIGLOG="$TMP/vsig.log" perl -e 'setpgrp(0, 0); exec @ARGV' bash "$TMP/vsig.sh" "$TMP/vcap.out" 2> /dev/null
+  echo "$? $(cat "$TMP/vcap.out")|$(grep -c . "$TMP/vsig.log")"
+}
+check "capture: a time-out as a failed capture ends signals nothing of the caller" "$([ "$(vsig "$VP")" = '125 |0' ]; echo $?)"
+perl -0pe 's/alarm 0; \$SIG\{ALRM\} = "IGNORE"; //' "$VP" > "$TMP/vp-cap.sh"
+sed -n "/^CAP_PL='\$/,/^'\$/p" "$TMP/vp-cap.sh" | sed '1d;$d' > "$TMP/cap.pl"
+check "capture: the mutation that leaves the time limit armed parses and is caught" \
+  "$( ! cmp -s "$VP" "$TMP/vp-cap.sh" && perl -c "$TMP/cap.pl" > /dev/null 2>&1 && [ "$(vsig "$TMP/vp-cap.sh")" = '124 |1' ]; echo $?)"
 vstaym "that reads on after a failed write" 's/\{ \$fail->\(\) \} \} \};/{ return } } };/'
 vstaym "that kills the reader with its command" 's/if \(\$was != \$g && setpgrp\(0, \$was\)\)/if (1)/'
 vstaym "that leaves what the command started" 's/if \(\$was != \$g && setpgrp\(0, \$was\)\)/if (0)/'

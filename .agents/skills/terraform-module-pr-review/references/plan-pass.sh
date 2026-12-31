@@ -793,8 +793,8 @@ close(STDOUT) or die "write\n";
 '
 # In a hit "G1 <lock file>:<provider>" names a provider outside the list. Line 0, "G1 <lock
 # file>:0", is no provider: the file is not in the form terraform writes (or a link, over 1 MiB or
-# unreadable), or there is none after init. The cure is to remove it and run terraform init, which
-# writes it again; runner mode refuses the same file.
+# unreadable), or there is none after init. The cure keeps the versions: terraform providers lock
+# for the platforms needed, then a look at the diff; runner mode refuses the same file.
 lock_hits() { # lock file: providers outside the mode's allowlist
   [ -e "$1" ] || [ -L "$1" ] || return 0 # a missing file is the hit of post_init
   perl -e "$LOCK_PL" "$1" "$PROV_RE" "$GMODE" 2> /dev/null || echo "G1 $1:0"
