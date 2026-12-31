@@ -2918,12 +2918,14 @@ t_shown_() { # control characters of a finding, a comment and a draft never reac
 t_shown() { pilot t_shown_; }
 run t_shown "decisions: control and direction characters of findings and drafts are shown as ?"
 
-t_baseline_() { # a round that committed and was never compared: the next step takes its wrapper as the baseline
+t_baseline_() { # a round that committed and is not compared yet: the wrappers step takes that commit's wrapper as the baseline
   wrap_run "$WB" "$WH" "$ROUND0B" && raise versions.tf 6.46 6.50 && fr wrappers "$RUN" --round 1 > /dev/null 2>&1 && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
+  # More work of the same round, before any review: the wrapper the first commit holds is the step's own, not a hand edit.
+  raise versions.tf 6.50 6.55 && fr wrappers "$RUN" --round 1 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: updated wrappers/versions.tf' "$TMP/w.out" && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/w.out" "$TMP/c.out"; return 1; }
   fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
   grep -q '^fix-run.sh: round 1 has its work in the tree and no review has judged it' "$TMP/r.out" && jq -c '.[:1]' <<< "$ROUND0B" > "$TMP/b1.json" && fr compare "$RUN" --round 1 --findings "$TMP/b1.json" > "$TMP/c.out" 2>&1 || { cat "$TMP/r.out" "$TMP/c.out"; return 1; }
   next_round 2 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: unchanged wrappers/versions.tf' "$TMP/w.out" || { cat "$TMP/w.out"; return 1; }
-  raise versions.tf 6.50 6.60 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: updated wrappers/versions.tf' "$TMP/w.out" && sq_end
+  raise versions.tf 6.55 6.60 && fr wrappers "$RUN" --round 2 > "$TMP/w.out" 2>&1 && grep -qx 'wrappers: updated wrappers/versions.tf' "$TMP/w.out" && sq_end
 }
 t_baseline() { pilot t_baseline_; }
 run t_baseline "wrappers: after a round that committed but was not compared, the step's own rewrite is not a hand edit"
