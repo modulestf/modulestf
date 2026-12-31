@@ -238,7 +238,8 @@ def finding_text: "  | " + (.summary, "Fix: " + .suggested_fix | split("\n") | j
 def finding: {id, file, line, text: (.summary + "\nFix: " + .suggested_fix), fingerprint: (fp("") | tojson)};
 # Of a fingerprint: the rule and the file, and the same with the block it names, or null for a comment or for no block.
 def rule_of: if . == null then null else fromjson | .[0:2] end;
-def block_of: if . == null then null else fromjson | .[0:3] | if .[2] == "" then null else tojson end end;
+# A block with no name of its own, such as locals, is none here: a file can hold two of them.
+def block_of: if . == null then null else fromjson | .[0:3] | if .[2] | contains("\"") then tojson else null end end;
 
 # The one reading of the log. in_force's output is all that decide, the round's items and task, the gate, compare and the
 # drafts know of the user's answers. Input {records, reviewed, said, refused, gone}: records the log; reviewed the rounds
@@ -374,7 +375,8 @@ def owner_candidates: .links as $k | . as $f
           elif .state == "held" or .row.decision == "apply" then "a round edited the code on this answer"
           elif .row.decision | IN("reject", "out-of-scope") then null
           else "the round closed the finding as \(.row.decision), not on this answer" end)}];
-# Input {rules, answers}: the rules the review may match, and owner_candidates, each with fits, whether the review's own
+# Input {rules, answers}: the rules the review may match, and owner_candidates, each with named, whether the review matches its
+# address, and fits, whether the review's own
 # checks take it. Output {take, left}: the answers for the file, within its caps of 20 and of 65536 bytes, of which the pin
 # and the keys take a part, still to be held to the review's match; and the others, each with why the review cannot take it.
 def owner_split: .rules as $rules
@@ -383,6 +385,7 @@ def owner_split: .rules as $rules
       elif .rule_id | IN($rules[]) | not then "the review takes no decision on this rule"
       elif .severity == "CRITICAL" then "a CRITICAL finding is always asked again"
       elif .address == "" then "the finding names no block"
+      elif .named | not then "its block has no name of its own, and a file can hold two of them"
       elif .fits | not then "it does not fit the file's form"
       else null end)) as $d ({take: [], left: [], n: 0};
       ($d | tojson | utf8bytelength) as $b
@@ -391,7 +394,7 @@ def owner_split: .rules as $rules
         else .take += [$d] | .n += $b end)
   | {take, left};
 # Input: the answers the review's match agreed with; $pin the pin of the pushed head, $user the token user's id. The stage file.
-def owner_file($pin; $user): {kind: "owner-decisions", schema: 1, pin: $pin, user_id: $user, decisions: [.take[] | del(.item, .ids, .acted, .fits, .why)]};
+def owner_file($pin; $user): {kind: "owner-decisions", schema: 1, pin: $pin, user_id: $user, decisions: [.take[] | del(.item, .ids, .acted, .named, .fits, .why)]};
 # An item in one line, its text whole.
 def place: "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end);
 def at: "\(place): \(.text | split("\n") | join(" ") | shown)";
@@ -460,11 +463,20 @@ def address_ok: test("\\A([A-Za-z0-9_][A-Za-z0-9._/-]*:)?[A-Za-z][A-Za-z0-9_.-]*
 # a block of any kind by its kind and labels joined with dots, but a resource without its kind and a variable as var.<name>.
 def block_kinds: {resource: 2, data: 2, ephemeral: 2, action: 2, list: 2, provider: 1, module: 1, variable: 1, output: 1, check: 1,
   locals: 0, terraform: 0, moved: 0, import: 0, removed: 0};
-# Input: a changes report of two trees, $paths the NUL-separated paths git says differ, $a and $b the reports that list every
-# block of the two. Whether it holds each .tf file of them, those Terraform ignores aside, and is of exactly these trees.
-def holds($paths): [$paths | split("\u0000")[] | select(endswith(".tf") and (split("/")[-1] | startswith(".") | not))] - [.files[].path] == [];
-def whole($paths; $a; $b): def sum: type == "string" and test("\\A[0-9a-f]{64}\\z");
-  holds($paths) and (.base.tree_sha256 | sum) and (.head_tree_sha256 | sum) and .base.tree_sha256 == $a.head_tree_sha256 and .head_tree_sha256 == $b.head_tree_sha256;
+# Input: NUL-separated paths, or the records of git diff-tree --raw -z. The .tf files of them, those Terraform ignores
+# aside; of the records only the files whose content differs.
+def tf_paths: [split("\u0000")[] | select(endswith(".tf") and (split("/")[-1] | startswith(".") | not))];
+def tf_changed: split("\u0000") as $r | [range(0; ($r | length) - 1; 2) | select($r[.] | split(" ") | .[2] != .[3]) | $r[. + 1]] | join("\u0000") | tf_paths;
+def holds($paths): $paths - [.files[].path] == [];
+# Input: a changes report of two trees, $paths the .tf files whose content differs, $a and $b the reports that list every block
+# of the two, $v the behaviour report of the two. Whether it is of exactly these trees and leaves out no change it can be
+# seen to leave out: each file is there and names a changed block or a change outside them, and so is each block that $v
+# gives a trigger, a local under its locals block.
+def whole($paths; $a; $b; $v): def sum: type == "string" and test("\\A[0-9a-f]{64}\\z");
+  holds($paths) and (.base.tree_sha256 | sum) and (.head_tree_sha256 | sum) and .base.tree_sha256 == $a.head_tree_sha256 and .head_tree_sha256 == $b.head_tree_sha256
+  and all(.files[] | select(.path | IN($paths[])); .outside == true or .blocks != [])
+  and ([.files[] | (.path | dir_of) as $d | .blocks[] | [$d, .address]] as $have | [.files[] | select(.parsed) | .path] as $read
+    | all($v.triggers[] | select(.address != null and (.file | IN($read[]))); [(.file | dir_of), (.address | if startswith("local.") then "locals" else . end)] | IN($have[])));
 # The addresses a changes report adds and removes, per directory. A block that moves to another file of its
 # directory is neither. moved, import, removed and provider blocks share an address, so they are counted, and so
 # is a block of a kind the table does not hold.
@@ -510,10 +522,12 @@ def left_alone($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | s
   ([here | .parsed] | length > 0 and all) and ($new | once) and ($pin | once) and ([here | .blocks[] | select(.address == $a)] == []);
 # Input: that report. Whether the text $t names a declaration the fix changed, dropped or added, as whole words in any order:
 # its type and its name, or its kind and its name where the kind has one label, or its kind. A block of a kind the table
-# does not hold, or with other labels than its kind has, may be named by any text.
+# does not hold, or with other labels than its kind has, one missing or empty, may be named by any text.
 def names_one($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
-  | any(.files[].blocks[]; block_kinds[.kind] as $n | .kind as $k | (.address | ascii_downcase | split(".") | if $k == "resource" then . else .[1:] end) as $l
-      | if $n == null or ($l | length) != $n then true
+  | any(.files[].blocks[]; block_kinds[.kind] as $n | .kind as $k | ((.address | ascii_downcase | split(".")
+        # With other labels than two the engine writes a resource with its kind, and a variable without var but for one label.
+        | if $k == "resource" then select(.[0] != "resource") elif $k == "variable" then select(.[0] == "var") | .[1:] else .[1:] end) // null) as $l
+      | if $n == null or $l == null or ($l | length) != $n or any($l[]; . == "") then true
         elif $n == 2 then all($l[]; IN($w[]))
         else any({variable: ["var", "variable", "input"], locals: ["local", "locals"]}[$k] // [$k] | .[]; IN($w[])) and all($l[]; IN($w[])) end);
 # Whether the fix changed any Terraform code, comments and descriptions aside.

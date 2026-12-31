@@ -1069,8 +1069,8 @@ facts_pair() {
   local d="$RUN/facts" o="$RUN/facts/$1-$2" c
   for c in "changes c" "behaviour b"; do facts_report "${c% *}" "$d/$1" "$d/$2" "$o.${c#* }" || return 1; done
   all_blocks "$1" && all_blocks "$2" || return 1
-  G diff-tree -r -z --name-only --no-renames "$(cat "$d/$1.sha")" "$(cat "$d/$2.sha")" > "$d/paths" 2> /dev/null &&
-    J -e --rawfile p "$d/paths" --slurpfile a "$d/$1.all" --slurpfile b "$d/$2.all" 'include "fix-run"; whole($p; $a[0]; $b[0])' "$o.c" > /dev/null 2>&1 ||
+  G diff-tree -r -z --raw --no-abbrev --no-renames "$(cat "$d/$1.sha")" "$(cat "$d/$2.sha")" > "$d/paths" 2> /dev/null &&
+    J -e --rawfile p "$d/paths" --slurpfile a "$d/$1.all" --slurpfile b "$d/$2.all" --slurpfile v "$o.b" 'include "fix-run"; whole($p | tf_changed; $a[0]; $b[0]; $v[0])' "$o.c" > /dev/null 2>&1 ||
     { FACTS_NO="declarations unreadable: the mtf-facts changes report is not of the whole change"; return 1; }
 }
 facts_report() { # command, base tree, head tree, output: one report of the engine, whole and in its shape
@@ -1095,7 +1095,7 @@ all_blocks() { # tree name: the engine's report of that tree against an empty on
   local f="$RUN/facts/$1"
   [ ! -f "$f.all" ] || return 0
   mkdir -p "$RUN/facts/none" && facts_report changes "$RUN/facts/none" "$f" "$f.tmp" || return 1
-  G ls-tree -r -z --name-only --full-tree "$(cat "$f.sha")" > "$f.paths" 2> /dev/null && J -e --rawfile p "$f.paths" 'include "fix-run"; holds($p)' "$f.tmp" > /dev/null 2>&1 && mv -- "$f.tmp" "$f.all" ||
+  G ls-tree -r -z --name-only --full-tree "$(cat "$f.sha")" > "$f.paths" 2> /dev/null && J -e --rawfile p "$f.paths" 'include "fix-run"; holds($p | tf_paths)' "$f.tmp" > /dev/null 2>&1 && mv -- "$f.tmp" "$f.all" ||
     { FACTS_NO="declarations unreadable: the mtf-facts changes report is not of the whole tree"; return 1; }
 }
 facts_open() { # tree: the merge base, the pinned head and the tree, for facts_pair
@@ -2147,7 +2147,7 @@ owner_decisions() { # pushed SHA
   # The rules, the form and the match are the reader's own, called here and not in fix-run.jq: jq 1.8 cannot compile a
   # library that calls them. An answer the match fails for is taken out, and the rest is asked again.
   in_force gone && every_review > "$RUN/ledger/reviews" && J 'include "fix-run"; owner_candidates' "$RUN/in-force.json" > "$RUN/owner-c.json" &&
-    J 'include "stage-contract"; include "render-comment"; {rules: (decidable | keys), answers: map(.fits = ((del(.item, .ids, .acted) | owner_decision_ok)
+    J 'include "stage-contract"; include "render-comment"; {rules: (decidable | keys), answers: map(.named = (.address | names_block) | .fits = ((del(.item, .ids, .acted, .named) | owner_decision_ok)
       and ([{rule_id, file, address, choice: null}] | valid_owner_decisions)))}' "$RUN/owner-c.json" > "$RUN/owner-r.json" &&
     J 'include "fix-run"; owner_split' "$RUN/owner-r.json" > "$RUN/owner-s.json" &&
     J --slurpfile r "$RUN/ledger/reviews" 'include "render-comment";
