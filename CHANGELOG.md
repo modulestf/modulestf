@@ -1,3 +1,12 @@
+## [0.23.2](https://github.com/modulestf/modulestf/compare/v0.23.1...v0.23.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Do not fall back to laptop mode on runner snapshot failure ([#388](https://github.com/modulestf/modulestf/issues/388)) ([2b6718c](https://github.com/modulestf/modulestf/commit/2b6718cfa22c408c35f9a265ece7b7d919040ffc))
+
+
+
 ## [0.23.1](https://github.com/modulestf/modulestf/compare/v0.23.0...v0.23.1) (2026-12-30)
 
 
