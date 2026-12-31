@@ -855,8 +855,8 @@ t_pd_dirs() { local SCHEMA="$TMP/schema-u.json"; setup
                    {path: "modules/c/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-023"]},
                    {path: "modules/d/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-024"]}]' "$TMP/behaviour-unex.json" > "$TMP/behaviour.out"
   jq '. + [{filename: "modules/a/main.tf", status: "modified"}, {filename: "modules/b/variables.tf", status: "modified"},
-    {filename: "modules/c/variables.tf", status: "modified"}, {filename: "modules/d/variables.tf", status: "modified"}]' "$TMP/files-unex.json" > "$TMP/files-dirs.json"
-  local keep="$MOD"; MOD="$UMOD"; DIFF="$TMP/files-dirs.json" classify; MOD="$keep"
+    {filename: "modules/c/variables.tf", status: "modified"}, {filename: "modules/d/variables.tf", status: "modified"}]' "$TMP/files-unex.json" > "$TMP/files-plan-dirs.json"
+  local keep="$MOD"; MOD="$UMOD"; DIFF="$TMP/files-plan-dirs.json" classify; MOD="$keep"
   [ "$(bash "$BP" diff-dirs --out "$O")" = "$(printf '.\nmodules/b\nmodules/c')" ] \
     && [ "$(bash "$BP" diff-dirs --out "$O" --prefix mods/x/)" = "$(printf 'mods/x\nmods/x/modules/b\nmods/x/modules/c')" ]; }
 t_pd_dirs; check "identical: diff-dirs prints the directories of the closed list and of the variables the change adds, repository-relative" $?
