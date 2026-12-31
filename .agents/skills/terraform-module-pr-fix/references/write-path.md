@@ -487,7 +487,7 @@ The gate prints one line: `final review: round <m>, ...`, or `no final review ra
 
 ### Seen, Not Filed
 
-A reviewer may leave `notes.json` beside its findings list: a JSON list of `{"rule_id", "file", "line", "reason"}`, what it saw and did not file. `compare` prints each as `seen, not filed: <rule_id> <file>:<line>: <reason>`, 20 at most, and the gate prints those of the reviews of the tree to push. The reason is a reviewer's text, so it is shown like any other text from outside. A note is no finding and no item: it blocks nothing and no round takes it. With no file nothing is printed, and one in another form is named as unreadable.
+The `Output:` line of each review task also names `notes.json`, beside the findings list, for what the reviewer saw and did not file: a JSON list of `{"rule_id", "file", "line", "reason"}`, in the form of the reviewer's `findings-schema.md`. `compare` prints each as `seen, not filed: <rule_id> <file>:<line>: <reason>`, 20 at most, and the gate prints those of the reviews of the tree to push. The reason is a reviewer's text, so it is shown like any other text from outside. A note is no finding and no item: it blocks nothing and no round takes it. With no file nothing is printed. One in another form counts as no notes: `compare` says in one line that it cannot be read, and goes on.
 
 ## What Every Caller Feels
 
