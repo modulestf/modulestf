@@ -179,7 +179,7 @@ Right after the push the checks are pending, and the run says not finished yet. 
 
 When the user decided something, `checks` ends with what a later review knows of it ([Owner Decisions File](write-path.md#owner-decisions-file)). Tell the user in the final report, in plain words:
 
-- Under `owner decisions: <n> kept as you decided`, each finding they decided to leave as it is. A later review of this head that is given the file does not ask again for a finding it reports under the same rule and the same block; one it reports under another rule or with no block is asked again. It approves nothing because of the file. Give the path of the file and the line `to run it:`, and say that the file holds their own words, which stay out of the comment unless they ask that review to show them.
+- Under `owner decisions: <n> kept as you decided`, each finding they decided to leave as it is. A later review of this head that is given the file does not ask again for a finding it reports under the same rule and the same block; one it reports under another rule, with no block, twice on that block or as CRITICAL is asked again. It approves nothing because of the file. Give the path of the file and the line `to run it:`, and say that the file holds their own words, which stay out of the comment unless they ask that review to show them.
 - Under `the next review may ask again:`, each decision the review cannot take, with its reason, so a repeated question is no surprise.
 
 A new push makes the file worthless: it is for this head only.

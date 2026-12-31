@@ -4635,12 +4635,17 @@ t_od_matcher() {
       row("two rules, one block, the other rule decided"; [[$r, "m.tf", $A]]; [[$c, "m.tf", $A]]; []),
       row("CRITICAL"; [[$r, "m.tf", $A, "CRITICAL"]]; [[$r, "m.tf", $A]]; []),
       row("a rule off the list"; [["scope.provider", "m.tf", $A]]; [["scope.provider", "m.tf", $A]]; []),
+      row("two locals blocks have one address"; [[$r, "m.tf", "locals"]]; [[$r, "m.tf", "locals"]]; []),
+      row("a terraform block"; [[$r, "m.tf", "terraform"]]; [[$r, "m.tf", "terraform"]]; []),
+      row("a variable"; [[$r, "m.tf", "variable \"v\""]]; [[$r, "m.tf", "variable \"v\""]]; ["F-1"]),
       row("no decision"; [[$r, "m.tf", $A]]; []; []) ]
     | if . == [] then true else (.[] | stderr | empty), false end' > /dev/null; }
-ordinary_case "owner decisions: the matcher, 31 rows over a block named or not on each side, several findings, several decisions and two files" t_od_matcher
+ordinary_case "owner decisions: the matcher, 34 rows over a block named or not on each side, several findings, several decisions and two files" t_od_matcher
 # A finding or a decision with no block matches nothing, also as the only one of its rule and file.
 t_od_noblock() { od_miss nb1 "$FB" "[$(dj scope.boundary main.tf "")]" && od_miss nb2 "$FNOADDR" "$D1" && od_miss nb3 "$FNOADDR" "[$(dj scope.boundary main.tf "")]"; }
 ordinary_case "owner decisions: one finding and one decision of a rule and file match nothing when either or both name no block" t_od_noblock
+t_od_nameless() { od_miss nl1 "$(df scope.boundary HIGH main.tf locals | list od-nl1)" "[$(dj scope.boundary main.tf locals)]" && od_miss nl2 "$(df scope.boundary HIGH main.tf terraform | list od-nl2)" "[$(dj scope.boundary main.tf terraform)]"; }
+ordinary_case "owner decisions: a finding on a locals or terraform block, of which a file can hold two, still asks for the change" t_od_nameless
 t_od_exact_beside() { render "$F2DIFF" "" "" "$(od exb "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
   printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
   grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:30`.' "$O/comment.md" && ! grep -qF 'apply the Fix at `main.tf:12`' "$O/comment.md"; }
@@ -4794,11 +4799,12 @@ mutate "a decision matched whatever its block" 's/ and \.address == \$f\.addr\)\
 mutate "a decision with no block matched" 's/ and \.address == \$f\.addr\)\] as \$d/ and (.address == \$f.addr or .address == ""))] as \$d/' t_od_noblock
 mutate "two findings of one block both decided" 's/ and \(\$same \| length\) == 1\)/)/' t_od_twofindings
 mutate "the first of two decisions taken" 's/select\(\(\$d \| length\) == 1 and/select((\$d | length) >= 1 and/' t_od_twodecisions
-mutate "a finding with no block matched to a decision with none" 's/ and \.addr != "" and \(decidable/ and (decidable/' t_od_noblock
-mutate "a finding with no block matched to a decision that names one" 's/ and \.addr != "" and \(decidable/ and (decidable/; s/ and \.address == \$f\.addr\)\] as \$d/ and (.address == \$f.addr or \$f.addr == ""))] as \$d/' t_od_matcher
+mutate "a finding with no block matched to a decision with none" 's/ and \(\.addr \| names_block\) and \(decidable/ and (decidable/' t_od_noblock
+mutate "a finding with no block matched to a decision that names one" 's/ and \(\.addr \| names_block\) and \(decidable/ and (decidable/; s/ and \.address == \$f\.addr\)\] as \$d/ and (.address == \$f.addr or \$f.addr == ""))] as \$d/' t_od_matcher
 mutate "a decision matched whatever its file" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file and /[\$ds[] | select(.rule_id == \$f.rule_id and /' t_od_file
 mutate "a decision matched whatever its rule" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and /[\$ds[] | select(/' t_od_rule
-mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \.addr/select(.addr/' t_od_critical
+mutate "a block with no name of its own matched" 's/def names_block: contains\("\\""\);/def names_block: . != "";/' t_od_nameless
+mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \(\.addr/select((.addr/' t_od_critical
 # With a line for a rule off the list too, so the copy renders the rule as decided and does not stop on a missing string.
 mutate "any rule decided" 's/ and \(decidable \| has\(\$f\.rule_id\)\)\)/)/; s/tx\(decidable\[\$f\.rule_id\]; \{choice:/tx(decidable[\$f.rule_id] \/\/ "decided-record"; {choice:/' t_od_excluded_decided
 mutate "a rule added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "scope.provider": "decided-record",/' t_od_excluded
