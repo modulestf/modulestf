@@ -3622,6 +3622,17 @@ t_ux_compat_med() { render "$(cmpx compat.default-changed MEDIUM main.tf)" "" ""
 ordinary_case "undemonstrated: a compat MEDIUM keeps the triggers in section 5" t_ux_compat_med
 t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf '.behaviour.triggers += [(.behaviour.triggers[0] | .id = "T-003" | .file = "modules/a/main.tf" | .state = "inert" | del(.unexercised))]')"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
 ordinary_case "undemonstrated: a compat finding in another module directory does not stop the clearing" t_ux_compat_far
+# Under the prefix modules/a, "modules/a/main.tf" is the root's main.tf as the repository names it or a nested
+# file of the module: it stops the clearing everywhere, while modules/b/main.tf is known and far.
+t_ux_compat_prefix() {
+  local p r; r="$(RUX cp '.behaviour.triggers += [("a", "b") as $d | (.behaviour.triggers[0] | .id = (if $d == "a" then "T-003" else "T-004" end) | .file = "modules/\($d)/main.tf" | .state = "inert" | del(.unexercised))]')"
+  for p in "b 7" "a 4"; do
+    render "$(cmpx compat.expression-behaviour-changed LOW "modules/${p% *}/main.tf")" "$(host uxcp '.prefix = "modules/a"')" "" "$r"
+    [ "$ST" = 0 ] && [ "$(rule)" = "${p#* }" ] || return 1
+  done
+}
+ordinary_case "undemonstrated: a compat path that starts with the module root prefix stops the clearing everywhere" t_ux_compat_prefix
+mutate "a path under the prefix read as the nested file" 's/if \$root != "" and \(\$path \| startswith\(\$root\)\) then \{\}\n\s+elif/if/' t_ux_compat_prefix
 t_ux_one() { render "$NONE" "" "" "$(RUX o '.behaviour.triggers[1] |= del(.unexercised)')"; [ "$(rule)" = 4 ] && grep -qF 'Not demonstrated: `main.tf:266`' "$O/comment.md" && grep -qE '^- Behaviour change at `main\.tf:267`' "$O/comment.md"; }
 if ordinary_cases; then
   t_ux_one; check "undemonstrated: each trigger is read alone; an unmarked one beside a marked one stays an unknown" $?

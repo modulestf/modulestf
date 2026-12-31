@@ -605,7 +605,8 @@ def mark_floors($findings; $run; $h):
 
 # Index compatibility findings once for all three plan guards. Triggers and findings
 # are module-relative. Only bound floors can add repository-relative versions.tf files.
-# A directory or an unknown path can block a mark but cannot name a floor trigger.
+# A directory or an unknown path can block a mark but cannot name a floor trigger. A path that starts
+# with the module root prefix can be repository-relative or a nested file of that name: unknown.
 def compat_by_dir($findings; $run; $h):
   (if $h.prefix == "" then "" else $h.prefix + "/" end) as $root
   | [.triggers[]?.file] as $files
@@ -615,7 +616,8 @@ def compat_by_dir($findings; $run; $h):
        | select(startswith($root)) | ltrimstr($root) ]) as $known
   | [$findings[] | select(.rule_id | startswith("compat."))
      | .file as $path
-     | if ($path | IN($known[])) then {file, rule_id, severity, dir: ($path | file_dir)}
+     | if $root != "" and ($path | startswith($root)) then {}
+       elif ($path | IN($known[])) then {file, rule_id, severity, dir: ($path | file_dir)}
        elif any($known[]; startswith($path + "/")) then {tree: $path}
        else {} end] as $scopes
   | reduce ($files | map(file_dir) | unique[]) as $d ({};
