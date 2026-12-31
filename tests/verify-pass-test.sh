@@ -1382,6 +1382,7 @@ $BASE" --out "$R3/x.json")"
     'example: examples/linked' 'plan: planned' 'plan-diff: not-run budget' 'plan-diff: equal' \
     'example: examples/regress' 'plan: code-error' 'plan-diff: equal' \
     'example: examples/bump' 'plan: planned' 'plan-diff: unknown schema' \
+    'example: examples/initfail' 'plan: planned' 'plan-diff: unknown versions' \
     'example: examples/bumpmajor' 'plan: planned' 'plan-diff: unknown' \
     'example: examples/brokenbase' 'plan: planned' 'plan-diff: unknown other' > "$TMP/rec.txt"
   rm -rf "$TMP/addrpd"; mkdir -p "$TMP/addrpd"
@@ -1394,6 +1395,7 @@ $BASE" --out "$R3/x.json")"
       {dir: "examples/bumpmajor", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/codeok", result: "equal", reason: null, addresses: ["module.b.aws_s3_bucket.this"], module_calls: {b: "."}},
       {dir: "examples/env", result: "differs", reason: null, addresses: [], module_calls: {}},
+      {dir: "examples/initfail", result: "unknown", reason: "versions", addresses: [], module_calls: {}},
       {dir: "examples/linked", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net2", result: "not-run", reason: "show", addresses: [], module_calls: {}}]
@@ -1417,7 +1419,7 @@ $BASE" --out "$R3/x.json")"
   # Negative self-check: a copy that reads the head's calls for the plan diff, and one that keeps
   # an equal line with no addresses, are caught.
   for m in 's/\(\$pc\.module_calls \| with_entries/(\$ad.module_calls | with_entries/' 's/elif \(\$pa \| type\) != "object" or \(\$pa\.addresses \| type\) != "array" then/elif false then/' \
-    's/elif test\("\^unknown \(errored[^"]*\$"\)/elif test("^unknown .")/'; do
+    's/elif test\("\^unknown \(versions[^"]*\$"\)/elif test("^unknown .")/'; do
     perl -0pe "$m" "$VP" > "$TMP/vp-pd.sh"
     PATH="$TMP/facts:$TMP/bin:/usr/bin:/bin" "$sh" "$TMP/vp-pd.sh" coverage "$R4" --files "$TMP/files.json" --out "$TMP/cov-m.json" --plan "$TMP/rec.txt" --addresses "$TMP/addrpd" > /dev/null 2>&1
     check "$sh: plan diff mutation is caught ($m)" "$( ! cmp -s "$VP" "$TMP/vp-pd.sh" && ! jq -e '.plan_diff == [
@@ -1426,6 +1428,7 @@ $BASE" --out "$R3/x.json")"
       {dir: "examples/bumpmajor", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/codeok", result: "equal", reason: null, addresses: ["module.b.aws_s3_bucket.this"], module_calls: {b: "."}},
       {dir: "examples/env", result: "differs", reason: null, addresses: [], module_calls: {}},
+      {dir: "examples/initfail", result: "unknown", reason: "versions", addresses: [], module_calls: {}},
       {dir: "examples/linked", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net2", result: "not-run", reason: "show", addresses: [], module_calls: {}}]' "$TMP/cov-m.json" > /dev/null 2>&1; echo $?)"
