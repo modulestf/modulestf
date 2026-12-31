@@ -1,3 +1,12 @@
+## [0.26.7](https://github.com/modulestf/modulestf/compare/v0.26.6...v0.26.7) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Prove the sandbox whatever the length of the temporary directory ([#417](https://github.com/modulestf/modulestf/issues/417)) ([5543df3](https://github.com/modulestf/modulestf/commit/5543df37982107d415f0d3afd1f1f55b7c9295e4))
+
+
+
 ## [0.26.6](https://github.com/modulestf/modulestf/compare/v0.26.5...v0.26.6) (2026-12-31)
 
 
