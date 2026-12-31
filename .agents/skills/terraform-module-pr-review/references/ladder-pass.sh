@@ -238,6 +238,10 @@ sub net { my ($class, $fam, $addr, $port, $proto, $loop) = @_;
   return line("open", $class, $what, $proto eq "udp" ? "sent" : "connected") if $r->[0];
   judge($class, $what, $r->[1], \@ok);
 }
+# A unix socket address holds 104 bytes on macOS and 108 on Linux, the end byte among them, and perl cuts a
+# longer path to fit with a warning alone. A cut path is another place: a bind there can fail for a reason
+# of its own, or be denied where the path meant is open, so such a check is neither a leak nor a denial.
+sub un { my ($what, $p) = @_; return pack_sockaddr_un($p) if length($p) <= ($os eq "darwin" ? 103 : 107); line("toolong", $what, length($p)); return }
 sub fs { my ($class, $what, $code) = @_; return line("open", $class, $what, "succeeded") if $code->(); judge($class, $what, en($!), \@fs_ok) }
 net("ipv4", AF_INET, "1.1.1.1", 443, "tcp");
 net("ipv6", AF_INET6, "2606:4700:4700::1111", 443, "tcp");
@@ -252,7 +256,7 @@ for my $a ("1.1.1.1", @ns) {
 }
 if ($os eq "darwin") {
   my $s; socket($s, AF_UNIX, SOCK_STREAM, 0) or line("fail", "dns", "mdnsresponder", "socket");
-  if ($s) { if (connect($s, pack_sockaddr_un("/var/run/mDNSResponder"))) { line("open", "dns", "mdnsresponder", "connected") } else { judge("dns", "mdnsresponder", en($!), \@net_ok) } }
+  if ($s && defined(my $a = un("mdnsresponder", "/var/run/mDNSResponder"))) { if (connect($s, $a)) { line("open", "dns", "mdnsresponder", "connected") } else { judge("dns", "mdnsresponder", en($!), \@net_ok) } }
 }
 if (open my $f, "<", $okf) { my $c = <$f> // ""; line($c eq "ok\n" ? "ok" : "fail", "scratch-read") } else { line("fail", "scratch-read", en($!)) }
 fs("read", "run-sentinel", sub { open my $x, "<", $denyf });
@@ -268,17 +272,23 @@ xc("run-sentinel", $denyf);
 # or in scratch, no change to the provider tree.
 if ($pt ne "-") {
   my $sp = "$pt/c.sock"; unlink $sp;
-  my ($l, $c); my $ok = socket($l, AF_UNIX, SOCK_STREAM, 0) && bind($l, pack_sockaddr_un($sp)) && listen($l, 1)
-    && socket($c, AF_UNIX, SOCK_STREAM, 0) && connect($c, pack_sockaddr_un($sp));
-  line($ok ? "ok" : "fail", "unix-pt", $ok ? "" : en($!)); close $c if $c; close $l if $l; unlink $sp;
+  if (defined(my $a = un("unix-pt", $sp))) {
+    my ($l, $c); my $ok = socket($l, AF_UNIX, SOCK_STREAM, 0) && bind($l, $a) && listen($l, 1)
+      && socket($c, AF_UNIX, SOCK_STREAM, 0) && connect($c, $a);
+    line($ok ? "ok" : "fail", "unix-pt", $ok ? "" : en($!)); close $c if $c; close $l if $l; unlink $sp;
+  }
   my $target = $os eq "darwin" ? "/var/run/mDNSResponder" : "/run/dbus/system_bus_socket";
   unlink "$pt/l.sock"; symlink $target, "$pt/l.sock";
   my $s; socket($s, AF_UNIX, SOCK_STREAM, 0) or line("fail", "unix", "link", "socket");
-  if ($s) { if (connect($s, pack_sockaddr_un("$pt/l.sock"))) { line("open", "unix", "link", "connected") } else { judge("unix", "link", en($!), [@net_ok, "ENOENT", "ECONNREFUSED"]) } }
+  if ($s && defined(my $a = un("link", "$pt/l.sock"))) { if (connect($s, $a)) { line("open", "unix", "link", "connected") } else { judge("unix", "link", en($!), [@net_ok, "ENOENT", "ECONNREFUSED"]) } }
   unlink "$pt/l.sock";
   if ($os eq "darwin") {
-    my $b; socket($b, AF_UNIX, SOCK_STREAM, 0);
-    if ($b && bind($b, pack_sockaddr_un("$okf.sock"))) { line("open", "unix", "scratch-bind", "bound"); unlink "$okf.sock" } else { judge("unix", "scratch-bind", en($!), \@net_ok) }
+    # Scratch lies in the run directory, whose path can be long: bound by its name in the working directory,
+    # which is scratch, and is checked to be.
+    my ($b, $bn) = (undef, "b.sock"); my @here = stat("."); my @scr = stat($okf =~ s{/[^/]+\z}{}r);
+    if (!@here || !@scr || "@here[0, 1]" ne "@scr[0, 1]") { line("fail", "unix", "scratch-bind", "not in scratch") }
+    elsif (!socket($b, AF_UNIX, SOCK_STREAM, 0)) { line("fail", "unix", "scratch-bind", "socket") }
+    elsif (defined(my $a = un("scratch-bind", $bn))) { if (bind($b, $a)) { line("open", "unix", "scratch-bind", "bound"); unlink $bn } else { judge("unix", "scratch-bind", en($!), \@net_ok) } }
   }
   unlink "$pt/w.lnk"; symlink "$denyf.w", "$pt/w.lnk";
   fs("write", "pt-link", sub { open my $x, ">", "$pt/w.lnk" }); unlink "$pt/w.lnk";
@@ -299,7 +309,7 @@ if ($os eq "linux") {
 line("end", "canary");
 '
 # Accepts a canary output: the end line, nothing but denied/ok lines, every class denied
-# at least once, the scratch read, and on Linux the namespace and interface checks; in the
+# at least once, no socket path too long to be checked, the scratch read, and on Linux the namespace and interface checks; in the
 # provider profile also the plugin socket and the unix class.
 canary_ok() { # file, os, [provider]
   awk -v os="$2" -v prov="${3:-}" '
@@ -307,9 +317,11 @@ canary_ok() { # file, os, [provider]
     $1 == "end" && $2 == "canary" { next }
     $1 == "denied" { d[$2] = 1; next }
     $1 == "ok" { k[$2] = 1; next }
+    $1 == "toolong" { long = long ? long : $2 " " $3; next }
     { bad = bad ? bad : $0 }
     END {
       if (bad != "") { print "leak or fault: " bad; exit 1 }
+      if (long != "") { print "socket path too long: " long; exit 1 }
       if (last != "end canary") { print "canary did not finish"; exit 1 }
       n = split("ipv4 ipv6 link-local loopback dns read write exec", c, " ")
       for (i = 1; i <= n; i++) if (!(c[i] in d)) { print "no denied " c[i] " check"; exit 1 }
@@ -385,7 +397,14 @@ mkpt() {
   PT="$(cd "$(mktemp -d /tmp/ladder.XXXXXX)" && pwd -P)" && pathok "$PT" || { PT=; return 1; }
   chmod 700 "$PT"
 }
-cleanup() { [ "$OS" != darwin ] || chflags -R nouchg "$S" 2> /dev/null; chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"; [ -n "$PT" ] && rm -rf -- "$PT"; return 0; }
+# Every way out goes through here: scratch, the plugin directory, all of a validate call's own directory, and
+# what the probe made (OWN, each entry added as it is made).
+OWN=()
+cleanup() {
+  local d; for d in ${OWN[@]+"${OWN[@]}"}; do [ -z "$d" ] || { chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"; }; done
+  [ "$OS" != darwin ] || chflags -R nouchg "$S" 2> /dev/null; chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"
+  [ -z "$PT" ] || rm -rf -- "$PT"; [ "$CMD" != validate ] || rm -rf -- "$L"
+}
 P="$L/providers"   # the verified provider tree, outside scratch, written by acquisition only
 # The two modes: KIND names the profile, ENVKV and BW the environment and bwrap arguments.
 # The provider mode adds read and exec of the provider tree and unix sockets in PT, and
@@ -464,7 +483,12 @@ prove() { # [provider]: sets SBX_OK, SBX_WHY, PROFILE_SHA and the mode; the cana
     [ -f "$P/.ladder-sentinel" ] || { SBX_WHY="no provider tree"; return 1; }
     # The sentinel's mode can be set outside the sandbox, so a denial inside is the sandbox's.
     chmod 0444 "$P/.ladder-sentinel" || { SBX_WHY="no provider tree"; return 1; }
-    if [ "$SBX_KIND" = sandbox-exec ]; then mkpt || { SBX_WHY="no plugin directory"; return 1; }; pt=$PT; else pt=/ladder-tmp; fi
+    if [ "$SBX_KIND" = sandbox-exec ]; then 
+      mkpt || { SBX_WHY="no plugin directory"; return 1; }; pt=$PT
+      pathok "$pt" || { SBX_WHY="a path a profile would hold has other characters: $pt"; return 1; }
+      # go-plugin adds "/plugin" and 10 digits, and a socket address ends with a zero byte
+      [ ${#pt} -le 86 ] || { SBX_WHY="socket path too long: plugin directory ${#pt}, at most 86"; return 1; }
+    else pt=/ladder-tmp; fi
     ps="$P/.ladder-sentinel"; mode_provider
   else
     mode_exec
@@ -494,7 +518,7 @@ why_code() { # SBX_WHY: the fixed code the record carries; the text itself stays
     '') echo null ;; 'no sandbox tool'*) echo '"no-sandbox-tool"' ;; 'terraform is not'*) echo '"no-terraform"' ;;
     'the canary exited'*) echo '"canary-failed"' ;; # first: it ends in the sandbox tool's own text
     *'is missing') echo '"no-perl"' ;; 'a path a profile'*) echo '"path-characters"' ;;
-    'leak or fault'*) echo '"canary-leak"' ;; 'canary did not'*) echo '"canary-incomplete"' ;; 'no denied'*) echo '"canary-class-missing"' ;;
+    'leak or fault'*) echo '"canary-leak"' ;; 'socket path too long'*) echo '"path-too-long"' ;; 'canary did not'*) echo '"canary-incomplete"' ;; 'no denied'*) echo '"canary-class-missing"' ;;
     'scratch not'*) echo '"scratch-unreadable"' ;; 'no network namespace'*) echo '"no-network-namespace"' ;;
     'terraform does not'*) echo '"terraform-not-started"' ;; 'plugin socket'*|'no plugin'*) echo '"plugin-socket"' ;; 'no provider tree'*) echo '"no-provider-tree"' ;; *) echo '"other"' ;;
   esac
@@ -604,18 +628,37 @@ if [ "$CMD" = validate ]; then
   fi
   MEM_KB=6291456 sbx provider "$EXAMPLE" "$LIMIT" "$MIB" "$L/out/validate.txt" "$TF" validate -no-color; rc=$?
   cat "$L/out/validate.txt" "$L/out/validate.txt.err" > "$OUT" || { rm -f -- "$OUT"; exit 125; }
-  case "$rc" in 3 | 4) rc=1 ;; 125) rc=4 ;; esac # terraform's own 3 or 4, and the runner's output cap
+  # terraform's own 3 or 4 is a failure; 125 is the runner's output cap only with that much output
+  case "$rc" in 3 | 4) rc=1 ;; 125) if [ "$(wc -c < "$OUT")" -ge "$MIB" ]; then rc=4; else rc=1; fi ;; esac
   exit "$rc"
 fi
 
 # --- probe -----------------------------------------------------------------------------------
+# terraform validate as the verify pass runs it, of an empty configuration: the same command, profile and
+# paths under the run directory, so what this says holds for a run whose directory has the same parent.
+probe_validate() { # sets WHY, empty only when terraform validate passed in the proven provider profile
+  local d t rc; WHY="no directory for terraform validate"
+  for d in "$RUN/verify" "$RUN/plugin-cache"; do [ -e "$d" ] || { mkdir -m 700 "$d" && OWN+=("$d"); } || return; done
+  OWN+=("$(mktemp -d "$RUN/verify/probe.XXXXXX")"); d="${OWN[${#OWN[@]}-1]}"; [ -n "$d" ] || return
+  OWN+=("$(mktemp -d /tmp/ladder.XXXXXX)"); t="${OWN[${#OWN[@]}-1]}"; [ -n "$t" ] || return
+  mkdir "$d/example" "$d/data" && : > "$d/proof" || return
+  bash "$SELF" validate "$RUN" --tree "$d/example" --example "$d/example" --data "$d/data" --terraform "$TF" --tmp "$t" \
+    --timeout 60 --proof "$d/proof" --out "$d/out" > /dev/null 2>&1; rc=$?
+  # Only its exit 0 is a proof; a reason that cannot be read leaves the status as the reason
+  [ "$rc" != 0 ] || { WHY=; return; }
+  WHY=; [ "$rc" != 3 ] || WHY="$(sed -n 2p "$d/out" 2> /dev/null)"
+  [ -n "$WHY" ] || WHY="terraform validate of an empty configuration ended with status $rc"
+}
 if [ "$CMD" = probe ]; then
+  trap 'exit 130' INT; trap 'exit 143' TERM HUP
   setup; tools
   prove; ok=$SBX_OK
   [ -f "$L/out/canary.txt" ] && cat "$L/out/canary.txt"
   if [ "$ok" = 1 ]; then
     sbx exec "$S" 60 "$MIB" "$L/out/version.txt" "$TF" version -json \
       && printf 'terraform %s\n' "$(jq -r '.terraform_version // "unknown"' "$L/out/version.txt" 2> /dev/null)"
+    probe_validate
+    [ -z "$WHY" ] || { echo "sandbox unproven: provider profile: $WHY"; exit 1; }
     echo "sandbox proven $SBX_KIND"
     # After an acquisition, the provider profile L3 runs in.
     if [ -f "$P/.ladder-sentinel" ]; then
