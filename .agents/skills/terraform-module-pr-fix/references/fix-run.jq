@@ -189,7 +189,7 @@ def span_kind: .rule_id as $r | late_rules[$r] // "whole";
 # unattributed, late}, repository-relative; late are the attributable findings the pull request
 # already held. A5 comes first, so a malformed file never reaches A2.
 # refs the indexes of those whose file names a declaration the fix dropped or changed (A6). asked, by index, those the user is
-# asked about, each {untouched, why}, which the finding takes as may; the output has them in beside too.
+# asked about, each {untouched, why}, which the finding takes as may; the output has them in beside too, but one with stop.
 def attribution:
   .prefix as $x | .changed as $ch | (.same // []) as $sm | (.asked // {}) as $q | (.refs // []) as $rf |
   [.pinned[] | [.rule_id, .file, addr]] as $pk |
@@ -201,7 +201,7 @@ def attribution:
       or (.severity | IN("HIGH", "CRITICAL"))
       or ($i | IN($rf[])) ) as $a
     | ($a and ($i | IN($sm[]))) as $late
-    | {a: $a, late: $late, beside: ($a and ($late | not) and $q[$i | tostring] != null), f: ((.file = fp($x)[1]) + ($q[$i | tostring] | if . then {may: .} else {} end))}]
+    | {a: $a, late: $late, beside: ($a and ($late | not) and $q[$i | tostring] != null and ($q[$i | tostring].stop | not)), f: ((.file = fp($x)[1]) + ($q[$i | tostring] | if . then {may: .} else {} end))}]
   | {attributable: map(select(.a) | .f), unattributed: map(select(.a | not) | .f), late: map(select(.late) | .f), beside: map(select(.beside) | .f)};
 # The multiset union by maximum of lists of values: a tuple late in two rounds counts once.
 def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
@@ -209,20 +209,30 @@ def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
 # The introduced tuples of a round: the round's attributable tuples less its late ones, against the
 # pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
 def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
+# Whether a finding is known to be another one than the earlier ones of its tuple: asked about, or the fix's on evidence.
+def another: .may.prior == true or .may.stop == true;
 # Input: a round's review {attributable, late, beside}; $pin and $lb as above. The introduced tuples with the findings beside
-# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that. One marked
-# may.prior is known to be another finding than the earlier ones of its tuple, so it is asked and takes no place of theirs.
-def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(.may.prior | not) | fp("")] as $bs
-  | msub([.attributable[] | fp("")]; [.beside[]? | select(.may.prior) | fp("")]) as $now
+# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that. One known
+# to be another finding takes no place of the earlier ones.
+def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(another | not) | fp("")] as $bs
+  | [.attributable[] | select(another | not) | fp("")] as $now
   | introduced_late($pin; $lb; $now; $late) as $all
-  | {introduced: introduced_late($pin; $lb; $now; $late + $bs), asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
+  | {introduced: (introduced_late($pin; $lb; $now; $late + $bs) + [.attributable[] | select(.may.stop and (.severity | open_sev)) | fp("")] | unique),
+     asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
+# Input: the round's findings, $e the earlier ones, repository-relative, $i the index of a finding with no line, $x the prefix.
+# Whether an earlier finding of its rule and file, rated as high or higher, stands for it: one for one, and none twice.
+def said_before($e; $i; $x): def rank: {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}[.severity]; . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
+  | [$e[] | select(fp("")[0:2] == $k)] as $old | [$f | to_entries[] | select(.value | fp($x)[0:2] == $k)] as $now
+  | ([$now[].value.summary] | unique) as $said | ([$old[].summary] | unique) as $told
+  | [$old[] | select((.summary | IN($said[]) | not) and rank >= ($m | rank))] as $left | [$now[] | select(.value.summary | IN($told[]) | not) | .key] as $new
+  | ($new | index($i)) as $at | $at != null and $at < ($left | length);
 
-# Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
-# in the pull request while its tuple occurs no more often than among the $proven ones, else unproven, with what ties it to
-# the fix when that is known. $more is what stands under each line.
-def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(fp("")) | counts) as $n |
+# Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already in the pull
+# request while its tuple occurs no more often than among the $proven ones, or when an earlier one stands for it, else unproven,
+# with what ties it to the fix when that is known. $more is what stands under each line.
+def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(select(another | not) | fp("")) | counts) as $n |
   .[] | (fp("") | tojson) as $k
-  | ($n[$k] <= ($c[$k] // 0) and (.may.prior | not)) as $was
+  | (.may.said == true or ((another | not) and $n[$k] <= ($c[$k] // 0))) as $was
   | (if $was then "already in the pull request" elif .may.untouched == false then "the fix may be the cause" else "on code the fix did not change; the cause may be the fix" end)
     + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", (select($was | not) | .may.why | strings | "  may be the fix\u0027s: \(shown)"), more;
 def held_lines($proven; $all): held_lines($proven; $all; empty);
@@ -530,11 +540,14 @@ def touched($b): (net | .added + .removed) as $n
 # Input: an address with a name. The header of its block, as a finding writes it.
 def header: split(".") as $p | if $p[0] == "var" then "variable \"\($p[1])\"" elif ($p | length) > 2 then "\($p[0]) \"\($p[1])\" \"\($p[2])\""
   elif $p[0] | IN("output", "module", "provider", "check") then "\($p[0]) \"\($p[1])\"" else "resource \"\($p[0])\" \"\($p[1])\"" end;
-# Input: that report; $b as above. The variables and outputs the fix added, dropped or changed, a description alone aside, one
-# for each directory: {d, what}, the declaration by its header. Who calls the directory reads them without naming them.
-def faces($b): [(net | (.added + .removed)[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>(?:var|output)\\.[^.]+)\\z") | {d: (.d // ""), a}),
+# Input: that report; $b as above. The variables and outputs by which the fix can break a caller, one for each directory: {d, what},
+# the declaration by its header. Those are the ones it dropped or changed, a description alone aside, and a variable it added
+# with no default. An added output, or an added variable with a default, breaks nobody.
+def faces($b): net as $n | [($n.added[] | select(test("(\\A|:)output\\."))),
+    ($b.triggers[] | select(.declaration.added == true and (.declaration.default | IN("null", "literal", "other"))) | (.file | dir_of | in_dir) + .address)] as $free
+  | [(($n.added + $n.removed)[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>(?:var|output)\\.[^.]+)\\z") | {d: (.d // ""), a}),
     ($b.triggers[] | select((.address // "" | test("\\A(var|output)\\.[^.]+\\z")) and (.file | endswith(".tf"))) | {d: (.file | dir_of), a: .address})]
-  | group_by(.d) | map({d: .[0].d, what: (map(.a) | max | header)});
+  | map(select(((.d | in_dir) + .a | IN($free[])) | not)) | group_by(.d) | map({d: .[0].d, what: (map(.a) | max | header)});
 # Input: that list. Evidence that a finding in the directory $d is the fix's: its text $t holds the whole address of something
 # the fix surely changed there, dotted or as a header, or its own block address $own is a block with no name that it changed and
 # that is the only one of $all, the report that lists every block of the judged tree.

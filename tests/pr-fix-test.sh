@@ -2577,7 +2577,6 @@ SQ="$WORK/sqs"
 RG init -q "$SQ"; mkdir -p "$SQ/examples/complete"
 cp -R "$WFX/sqs/base/." "$SQ/"
 printf 'module "this" {\n  source     = "../.."\n  create_dlq = true\n}\n' > "$SQ/examples/complete/main.tf"
-mkdir "$SQ/tools"; printf 'resource "null_resource" "this" {}\n' > "$SQ/tools/main.tf" # a directory that calls no module
 RG -C "$SQ" add -A; RG -C "$SQ" commit -qm base; SB="$(RG -C "$SQ" rev-parse HEAD)"
 sq_head() { # branch, fixture: a head on the base
   RG -C "$SQ" checkout -q -b "$1" "$SB"; cp -R "$WFX/sqs/$2/." "$SQ/"
@@ -2995,6 +2994,8 @@ t_calls() { # an example that calls the module breaks by what it leaves out, so 
   echo "$e" | jq -c '.[0].id = "F-001" | .[0].summary = "The example passes text to a number."' > "$TMP/fp0.json"
   BESIDE0="$(cat "$TMP/fp0.json")" beside_run "$ONX" "$e" extra.tf 's/(type        = number\n)/$1  nullable    = false\n/' && outcome "another finding on the caller's line" ask 'this example calls the module, and the fix changed variable "size"; an earlier finding of this rule here said something else: The example passes text to a number.' examples/complete/main.tf || return 1
   BESIDE0="$(jq -c '.[0].id = "F-001"' <<< "$e")" beside_run "$ONX" "$e" extra.tf 's/(type        = number\n)/$1  nullable    = false\n/' && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && grep -q '^already in the pull request: examples.example-broken examples/complete/main.tf:1 MEDIUM$' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "the same words"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+  # An added variable with a default and an added output break no caller.
+  beside_run "$ONX" "$e" extra.tf 's/\z/\nvariable "zone" {\n  type    = string\n  default = null\n}\n\noutput "zone" {\n  value = var.zone\n}\n/' && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { echo "additions"; cat "$TMP/compare.out"; return 1; }
   # A new description changes nothing for a caller, and neither does a comment of the example its text alone is judged by.
   beside_run "$ONX" "$e" && ! grep -q 'confirm by id\|new or rated higher, and' "$TMP/compare.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a description"; cat "$TMP/compare.out"; return 1; }
   beside_run "$ONX" "$(jq -c '.[0].rule_id = "structure.comment-unsourced"' <<< "$e")" extra.tf "$R" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "a comment rule"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
@@ -3011,6 +3012,18 @@ t_prior() { # an earlier finding clears a later one of its rule, file, block and
   # One that was there before is shown without a reason, though its text holds the name of what the fix changed.
   jq -c '. + [.[0] | .id = "F-002" | .line = 1 | .summary = "Nothing checks `size` here."]' <<< "$E" > "$TMP/fp0.json"; jq -c '[.[1] | .id = "F-001"]' "$TMP/fp0.json" > "$TMP/fp.json"
   reviewed_run "$(cat "$TMP/fp0.json")" "$TMP/fp.json" && grep -qx 'already in the pull request: structure.docs-contradict-code variables.tf:1 MEDIUM' "$TMP/compare.out" && ! grep -q "to confirm by id\\|may be the fix's" "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
+  # Evidence comes first: other words that name what the fix changed stop the push.
+  jq -c '.[0].line = 7 | .[0].summary = "`variable \"size\"` takes text."' <<< "$E" > "$TMP/fp.json"
+  BESIDE0="$E" beside_run "$ONX" "$(cat "$TMP/fp.json")" extra.tf 's/type        = number/type        = string/' && outcome "another finding on evidence" stop "" variables.tf R1-F-001 || return 1
+  # With no line on a file the fix left alone, an earlier one of the rule and file stands for one other: not for a second, not for
+  # one rated higher, and not on a file the fix changed.
+  x='def f($i; $r; $f; $m): {id: $i, rule_id: $r, severity: "MEDIUM", file: $f, line: null, summary: "The usage is old.", suggested_fix: "Write it."} + $m; {summary: "Nobody can run `resource \"null_resource\" \"b\"`."} as $n |'
+  BESIDE0="$(jq -c "$x"' . + [f("F-002"; "structure.z"; "main.tf"; {}), f("F-003"; "structure.y"; "extra.tf"; {}), f("F-004"; "structure.v"; "main.tf"; {})]' <<< "$E")" beside_run "$ONX" "$(jq -n -c "$x"' [f("F-102"; "structure.z"; "main.tf"; $n), f("F-103"; "structure.y"; "extra.tf"; $n), f("F-104"; "structure.v"; "main.tf"; $n + {severity: "HIGH"}), f("F-105"; "structure.z"; "main.tf"; $n + {summary: "Its text is short."})]')" &&
+    grep -qx 'not mergeable: 3 to confirm by id before a push, unless a round fixes them: R1-F-103, R1-F-104, R1-F-105' "$TMP/compare.out" && grep -qx 'already in the pull request: structure.z main.tf MEDIUM' "$TMP/compare.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
+  # The same words are the earlier one itself, wherever they stand, so the other one has nothing left to stand for it.
+  [ "$(JL -n -c 'include "fix-run"; def f($m): {rule_id: "r.a", severity: "HIGH", file: "a.tf", line: null, summary: $m, suggested_fix: ""}; [f("old")] as $e | [([f("new"), f("old")] | said_before($e; 0; "")), ([f("old"), f("new")] | said_before($e; 1; "")), ([f("new")] | said_before($e; 0; ""))]')" = '[false,false,true]' ] || return 1
+  # The earlier one keeps its label beside another one of its tuple.
+  [ "$(JL -n -r 'include "fix-run"; {id: "A", rule_id: "r.a", severity: "HIGH", file: "a.tf", line: 1, summary: "", suggested_fix: ""} as $a | [$a] | held_lines([$a | fp("")]; [$a, ($a | .may = {prior: true, why: "x"})])')" = 'already in the pull request: r.a a.tf:1 HIGH' ] || return 1
   # Beside the one that was known, the other takes no place away from it.
   [ "$(JL -n -c 'include "fix-run"; def f($i; $m): {id: $i, rule_id: "r.a", severity: "HIGH", file: "a.tf", line: 1, summary: "", suggested_fix: ""} + $m; [f("x"; {}) | fp("")] as $p | f("A"; {}) as $a | f("B"; {may: {prior: true}}) as $b
     | [({attributable: [$a, $b], late: [], beside: [$b]}), ({attributable: [$b], late: [], beside: [$b]}), ({attributable: [$a], late: [], beside: []}), ({attributable: [$b | .severity = "LOW"], late: [], beside: [$b | .severity = "LOW"]}) | new_of($p; []) | [(.introduced | length), .asks]]')" = '[[0,["B"]],[0,["B"]],[0,[]],[0,[]]]' ]
@@ -3247,16 +3260,13 @@ oau_run() { # [round 0 findings, [another item answered, its answer]]: the alarm
 }
 t_crowd_() { # a block that held two findings of one rule: every finding of a review counts, the same words are the same finding, and an answer that takes the place of another stands for its finding too
   local E W1 W2 PAIR o; W1="$(jq -r '.[0].summary' <<< "$OAU1")"
-  E='[{"id": "F-001", "rule_id": "structure.z", "severity": "HIGH", "file": "tools/main.tf", "line": 1, "summary": "`module \"disabled\"` drops the policy.", "suggested_fix": "Keep it."},
-    {"id": "F-002", "rule_id": "structure.z", "severity": "MEDIUM", "file": "tools/main.tf", "line": 1, "summary": "`module \"disabled\"` names no owner.", "suggested_fix": "Name one."}]'
-  # The second one is on a file the round left alone, so it is no item; it still makes the block one of two. In the example, which
-  # calls the module whose output the round adds, both are items, and an answer still stays with the one it was given on.
-  for o in tools/main.tf examples/complete/main.tf; do
-    jq -c --arg f "$o" 'map(.file = $f)' <<< "$E" > "$TMP/e1.json"; jq -c '[.[1] | .id = "F-001" | .severity = "HIGH" | .summary += " It should."]' "$TMP/e1.json" > "$TMP/e2.json"
-    oau_run && sq_disp 1 '[{"item": "F-005", "decision": "reject"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/e1.json" && jq -e --arg o "$o" '[.attributable, .unattributed] | map(map(.id)) == (if $o == "tools/main.tf" then [["R1-F-001"], ["R1-F-002"]] else [["R1-F-001", "R1-F-002"], []] end)' "$RUN/rounds/1/review.json" > /dev/null || { cat "$RUN/rounds/1/review.json"; return 1; }
-    fr decide "$RUN" --item R1-F-001 --choice "Drop it." > /dev/null 2>&1 && sq_round 2 && sq_disp 2 '[{"item": "R1-F-001", "decision": "reject"}]' && printf '# 2\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && sq_compare 2 "$TMP/e2.json" || { cat "$TMP/c.out"; return 1; }
-    sq_has "$TMP/c.out" "open decisions: 1, the user's to make: decisions $RUN" && ! grep -q '^answered as\|^same words' "$TMP/c.out" && GATE && sq_has "$TMP/gate.last" "open item: R2-F-001 $o:1, waits for the user: \`module \"disabled\"\` names no owner. It should." && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
-  done
+  E='[{"id": "F-001", "rule_id": "structure.z", "severity": "HIGH", "file": "examples/complete/main.tf", "line": 1, "summary": "`module \"disabled\"` drops the policy.", "suggested_fix": "Keep it."},
+    {"id": "F-002", "rule_id": "structure.z", "severity": "MEDIUM", "file": "examples/complete/main.tf", "line": 1, "summary": "`module \"disabled\"` names no owner.", "suggested_fix": "Name one."}]'
+  # The second one is on a file the round left alone, so it is no item; it still makes the block one of two.
+  printf '%s\n' "$E" > "$TMP/e1.json"; jq -c '[.[1] | .id = "F-001" | .severity = "HIGH" | .summary += " It should."]' <<< "$E" > "$TMP/e2.json"
+  oau_run && sq_disp 1 '[{"item": "F-005", "decision": "reject"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/e1.json" && jq -e '(.attributable | map(.id)) == ["R1-F-001"] and (.unattributed | map(.id)) == ["R1-F-002"]' "$RUN/rounds/1/review.json" > /dev/null || { cat "$RUN/rounds/1/review.json"; return 1; }
+  fr decide "$RUN" --item R1-F-001 --choice "Drop it." > /dev/null 2>&1 && sq_round 2 && sq_disp 2 '[{"item": "R1-F-001", "decision": "reject"}]' && printf '# 2\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && sq_compare 2 "$TMP/e2.json" || return 1
+  sq_has "$TMP/c.out" "open decisions: 1, the user's to make: decisions $RUN" && ! grep -q '^answered as\|^same words' "$TMP/c.out" && GATE && sq_has "$TMP/gate.last" "open item: R2-F-001 examples/complete/main.tf:1, waits for the user: \`module \"disabled\"\` names no owner. It should." && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
   # Two findings on one block, both answered and both back word for word: each keeps its own answer, and nobody is asked.
   PAIR="$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005"), $o[1], (.[0] | .id = "F-007" | .suggested_fix = "Drop the block.")]' <<< "$OAU1")"
   W2="$(jq -c '[.[2], .[0]]' <<< "$PAIR")"; printf '%s\n' "$W2" > "$TMP/w2.json"
@@ -3284,7 +3294,7 @@ t_crowd_() { # a block that held two findings of one rule: every finding of a re
   fr decide "$RUN" --item R1-F-005 --choice "Only the ARN." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'also stands on this block: your answer on F-007: Drop it.; both bind the round. A round has carried it out, so it takes no other answer in this run' && sq_not "$TMP/d.out" '--replaces' && sq_end || { cat "$TMP/d.out"; return 1; }
   # An answer that went on to other words, then both words in one review, the first ones not to edit for: two findings compete
   # for it in either order, so nobody has it and the user is asked.
-  printf '%s\n' '[{"id": "F-001", "rule_id": "structure.z", "severity": "HIGH", "file": "tools/main.tf", "line": 1, "summary": "`module \"this\"` prints no ARN.", "suggested_fix": "Print the ARN."}]' > "$TMP/a1.json"
+  printf '%s\n' '[{"id": "F-001", "rule_id": "structure.z", "severity": "HIGH", "file": "examples/complete/main.tf", "line": 1, "summary": "`module \"this\"` prints no ARN.", "suggested_fix": "Print the ARN."}]' > "$TMP/a1.json"
   jq -c '[.[0] | .summary = "`module \"this\"` prints no name." | .suggested_fix = "Print the name."]' "$TMP/a1.json" > "$TMP/a2.json"
   for o in '[$a, $n]' '[$n, $a]'; do
     jq -n -c --slurpfile a "$TMP/a1.json" --slurpfile n "$TMP/a2.json" "(\$a[0][0] | .id = \"F-001\" | .severity = \"MEDIUM\") as \$a | (\$n[0][0] | .id = \"F-002\") as \$n | $o" > "$TMP/a3.json"
@@ -3292,7 +3302,7 @@ t_crowd_() { # a block that held two findings of one rule: every finding of a re
     sq_round 2 && printf '# 2\n' >> "$RUN/clone/outputs.tf" && sq_ok 2 && sq_compare 2 "$TMP/a2.json" && grep -q '^answered as R1-F-001, new words: R2-F-001 .*; your answer: Only the ARN\.$' "$TMP/c.out" || { cat "$TMP/c.out"; return 1; }
     sq_round 3 && printf '# 3\n' >> "$RUN/clone/outputs.tf" && sq_ok 3 && sq_compare 3 "$TMP/a3.json" && jq -e '(.attributable | map(.id)) == ["R3-F-002"] and (.unattributed | map(.id)) == ["R3-F-001"]' "$RUN/rounds/3/review.json" > /dev/null || { cat "$TMP/r.out" "$TMP/c.out"; return 1; }
     sq_has "$TMP/c.out" 'open for a new run: 1, since round 3 was the last' && ! grep -q '^answered as\|^same words' "$TMP/c.out" && [ "$(jq -c '[.[] | select(.kind == "carry") | [.item, .from]] | .[-1]' "$RUN/decisions.json")" = '["R2-F-001","R1-F-001"]' ] && GATE &&
-      sq_has "$TMP/gate.last" 'open item: R3-F-002 tools/main.tf:1, a question for a new run: `module "this"` prints no name.' '  not taken over: your answer on R1-F-001: Only the ARN.' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+      sq_has "$TMP/gate.last" 'open item: R3-F-002 examples/complete/main.tf:1, a question for a new run: `module "this"` prints no name.' '  not taken over: your answer on R1-F-001: Only the ARN.' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
   done
 }
 t_crowd() { pilot t_crowd_; }
@@ -4076,19 +4086,28 @@ mutate "text in a comment taken for the block" 's/\@j = marked\(\\\@j\); \@p = m
 mutate "an address of another directory taken for evidence" 's/select\(\.sure and \.d == \$d\)/select(.sure)/' t_beside_refuse
 mutate "a longer name taken for the address" 's/ \+ "\(\?!\[A-Za-z0-9_-\]\)"\)\) end\);/)) end);/' t_beside_refuse
 mutate "a caller of a changed variable not asked about" 's/    if \[ -n "\$calls" \]; then/    if false; then/' t_calls
-mutate "a new variable no change for a caller" 's/(def faces\(\$b\): \[\(net \| \()\.added \+ /$1/; s/\(\$b\.triggers\[\] \| select\(\(\.address/(\$b.triggers[] | select(.change_kind != "added" and (.address/' t_calls
+mutate "a new variable no change for a caller" 's/ and \(\.declaration\.default \| IN\("null", "literal", "other"\)\)//' t_calls
 mutate "an engine that names no caller read as none" 's/ elif IN\(\$x \+ \$told\[\]\.dir\) then empty/ elif \$ex == null or IN(\$x + \$told[].dir) then empty/' t_calls
-mutate "an unchanged line of a caller clearing another finding" 's/ \|\| \[ -n "\$7" \] \|\| added_line/ || added_line/' t_calls
+mutate "an unchanged line of a caller clearing another finding" 's/if \[ -n "\$7" \]; then :\n  elif \[ "\$l" != - \]/if [ "\$l" != - ]/' t_calls
 mutate "an example the engine leaves out read as no caller" 's/ elif IN\(\$x \+ \$told\[\]\.dir\) then empty/ elif \$ex != null and \$ex.fallback == null then empty/' t_calls
-mutate "another earlier finding clearing a new one" 's/  if \[ -n "\$s" \] && \{ \[ "\$l" = - \] \|\| \[ -n "\$7" \] \|\| added_line "\$p" "\$l"; \}; then/  if false; then/' t_prior
+mutate "an added variable with a default counted for a caller" 's/, "literal", "other"\)\)\) \| \(\.file/, "literal", "other") | not) and false) | (.file/' t_calls
+mutate "an added output counted for a caller" 's/\[\(\$n\.added\[\] \| select\(test\("\(\\\\A\|:\)output\\\\\."\)\)\),/[/' t_calls
+mutate "evidence on another finding taken for the earlier one" 's/another: \(\$w != ""\)/another: false/' t_prior
+mutate "a doubt before the evidence" 's/if \[ "\$s" = stop \]; then jq/if [ -z "\$w" ] \&\& [ "\$s" = stop ]; then jq/' t_prior
+mutate "an earlier finding with no line standing for two" 's/\$at != null and \$at < \(\$left \| length\)/\$at != null and (\$left | length) > 0/' t_prior
+mutate "an earlier finding with no line standing for one rated higher" 's/ and rank >= \(\$m \| rank\)//' t_prior
+mutate "an earlier finding with no line cleared on a changed file" 's/elif \[ "\$same_file" = true \] && J -e --argjson i/elif J -e --argjson i/' t_prior
+mutate "the earlier finding taken for the other one beside it" 's/\(\.summary \| IN\(\$said\[\]\) \| not\) and //' t_prior
+mutate "the label of an earlier finding lost beside another one" 's/\(\$all \| map\(select\(another \| not\) \| fp\(""\)\) \| counts\)/(\$all | map(fp("")) | counts)/' t_prior
+mutate "another earlier finding clearing a new one" 's/  if \[ -n "\$w" \]; then ask/  if false; then ask/' t_prior
 mutate "the earlier finding's own words not read" 's/if \. == \[\] or any\(\.\[\]; \. == \$f\.summary\) then/if . == [] then/' t_prior
 mutate "a word of one letter taken for a name" 's/select\(\(\.said \| length\) > 1 or \(\(\.said\[0\] \| length\) > 1 and /select((.said | length) > 1 or (.said != [] and /' t_ask
 mutate "the word this taken for a name" 's/ and \.said != \["this"\]//' t_ask
 mutate "a reason under a finding that was there before" 's/\(select\(\$was \| not\) \| \.may/(.may/' t_prior
 mutate "the reason not shown" 's/\(select\(\$was \| not\) \| \.may\.why \| strings \| "  may be the fix\\u0027s: \\\(shown\)"\), //' t_ask
 mutate "a validation taken for a change of the module's own code" 's/\(validation \| not\) as \$sure/true as \$sure/' t_tie
-mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_stop
-mutate "another finding of a known tuple counted with it" 's/\[\.beside\[\]\? \| select\(\.may\.prior\) \| fp\(""\)\]\) as \$now/[]) as \$now/' t_prior
+mutate "a second finding on the fix's lines covered by the first" 's/introduced: \(introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: (([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_stop
+mutate "another finding of a known tuple counted with it" 's/\[\.attributable\[\] \| select\(another \| not\) \| fp\(""\)\] as \$now/[.attributable[] | fp("")] as \$now/' t_prior
 mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
 mutate "the gate capping the surfaced-late lines" 's/\n    cat "\$RUN\/gate\/late\.txt"//' t_late_e2e
 mutate "progress as a strictly smaller open set again" 's/\(msub\(\$h\[\$n - 1\]; \$now\) \| length\) == 0/((\$now | length) >= (\$h[\$n - 1] | length)) or (msub(\$now; \$h[\$n - 1]) | length) > 0/' t_loop
@@ -4215,7 +4234,7 @@ mutate "a changed declaration the file reads not looked at" 's/if names_in "\$\{
 mutate "an added or dropped line ignored" 's/  ! grep -qvE [^\n]* <<< "\$d"\n/  true\n/' t_held_refuse
 mutate "a finding called the pull request's without proof" 's/select\(\.fix_changed_code == false\) \| //' t_held_label
 mutate "changed code not seen" 's/def code_changed: \.capped > 0 or/def code_changed: false and/' t_held_label
-mutate "a second finding of a proven tuple called proven" 's/\(\$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\) and/(\$c[\$k] != null and/' t_held_label
+mutate "a second finding of a proven tuple called proven" 's/\$n\[\$k\] <= \(\$c\[\$k\] \/\/ 0\)\)\) as \$was/\$c[\$k] != null)) as \$was/' t_held_label
 mutate "a pinned tuple counted twice across rounds" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/msub(\$pin + \$lb; \$late)/' t_late
 mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/([\$pin, \$lb] | mmax)/' t_late
 mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/g' t_late_r2
