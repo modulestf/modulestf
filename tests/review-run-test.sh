@@ -1133,6 +1133,81 @@ nr_mut "ladder over a ladder not run" 's/\n  \[ ! -e "\$RUN\/state\/ladder-not-r
 nr_mut "no facts stats after a ladder not run" 's/(tee "\$RUN\/behaviour\/record\.txt"\n)    facts_totals\n/$1/'
 nr_mut "ladder blocked by a plan not run" 's/\[ -f "\$RUN\/coverage\.json" \] \|\| fail "ladder needs plan first"/[ -f "\$RUN\/state\/plan" ] || fail "ladder needs plan first"/'
 
+# A failed runner snapshot never falls back to laptop mode (plan-pass.md, Runner or laptop):
+# the plan pass does not run, coverage records "plan pass did not run: failed", and render is
+# inconclusive; laptop mode stays available when selected for a host check (docker or aws).
+mkdir -p "$TMP/snap-bin"
+REAL_CP="$(command -v cp)"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/snap-bin/docker"
+printf '#!/bin/sh\necho "${AWS_STUB_VER:-aws-cli/2.15.0 Python/3.11.6}"\n' > "$TMP/snap-bin/aws"
+cat > "$TMP/snap-bin/cp" <<EOF
+#!/bin/sh
+if [ "\${SNAP_FAIL:-0}" = 1 ] && [ "\$1" = -PR ]; then
+  case "\$3" in */runner-clone) mkdir -p "\$3" 2> /dev/null; echo "cp: pr-secret-file: No space left on device" >&2; exit 1 ;; esac
+fi
+exec "$REAL_CP" "\$@"
+EOF
+chmod +x "$TMP/snap-bin/"*
+snap_rr() { # review-run.sh copy -> 0 when failed snapshot ends with no plan and never laptop mode
+  local out n l
+  out="$(cd "$TMP/cwd" && PATH="$TMP/snap-bin:$PATH" SNAP_FAIL=1 DEPTH_STUB=deep "$SH" "$1" prepare \
+    --repo example-org/widget --pr 7 --profile p1 --role-arn arn:aws:iam::000000000000:role/review 2>&1)" || return 1
+  RUN="$(printf '%s\n' "$out" | sed -n 's/^RUN=//p')"
+  [ -n "$RUN" ] && [ "$(cat "$RUN/state/mode")" = snapshot-failed ] &&
+    [ "$(jq -r .plan "$RUN/index.json")" = snapshot-failed ] &&
+    [ "$(cat "$RUN/state/runner")" = "plan pass runner: snapshot failed" ] &&
+    [ ! -e "$RUN/runner-clone" ] &&
+    grep -F 'No space left on device' "$RUN/state/snapshot.err" > /dev/null &&
+    grep -F 'plan: runner snapshot failed (state/snapshot.err); check free disk space and start a new run' <<< "$out" > /dev/null &&
+    ! grep -F 'pr-secret-file' <<< "$out" > /dev/null || return 1
+  (cd "$TMP/cwd" && "$SH" "$1" verify "$RUN") > /dev/null 2>&1 || return 1
+  (cd "$TMP/cwd" && "$SH" "$1" schema "$RUN") > /dev/null 2>&1 || return 1
+  n="$(wc -l < "$STUB_LOG")"
+  (cd "$TMP/cwd" && "$SH" "$1" plan "$RUN") > "$TMP/snap-pl.out" 2>&1 || return 1
+  (cd "$TMP/cwd" && "$SH" "$1" ladder "$RUN") > /dev/null 2>&1 || return 1
+  (cd "$TMP/cwd" && "$SH" "$1" handover "$RUN") > /dev/null 2>&1 || return 1
+  (cd "$TMP/cwd" && "$SH" "$1" render "$RUN" --findings "$TMP/f0.json" --assessment "$TMP/a0.txt" --out "$TMP/snap-render") > /dev/null 2>&1 || return 1
+  l="$(tail -n +"$((n + 1))" "$STUB_LOG")"
+  ! grep '^plan-pass plan ' <<< "$l" > /dev/null && [ ! -e "$RUN/plan-out.txt" ] &&
+    [ ! -e "$RUN/plan-record" ] && [ ! -e "$RUN/state/plan" ] &&
+    grep -E '^plan: runner snapshot failed \(state/snapshot\.err\); check free disk space and start a new run \([0-9]+s\)$' "$TMP/snap-pl.out" > /dev/null &&
+    ! grep -F 'pr-secret-file' "$TMP/snap-pl.out" > /dev/null &&
+    [ "$(jq -r '[.unplanned[].reason] | unique | join(",")' "$RUN/coverage.json")" = "plan pass did not run: failed" ] &&
+    grep -xF 'plan pass runner: snapshot failed' "$RUN/handover/record.txt" > /dev/null &&
+    grep -xF 'not planned: examples/one: plan pass did not run: failed' "$RUN/handover/record.txt" > /dev/null &&
+    [ "$(jq -r .verdict "$TMP/snap-render/result.json")" = "not approved" ] &&
+    grep -F 'were not planned: plan pass did not run: failed.' "$TMP/snap-render/comment.md" > /dev/null || return 1
+  run_rr cleanup "$RUN" > /dev/null; rm -rf "$TMP/snap-render"
+}
+snap_rr "$RR"; check "snapshot: a failed runner snapshot runs no plan, never falls back to laptop mode, and renders inconclusive" $?
+run_rr cleanup "$RUN" > /dev/null 2>&1; rm -rf "$TMP/snap-render"
+# Laptop mode stays available when selected for a host check (AWS CLI version 1 with docker present).
+snap_lap() {
+  local out n l
+  out="$(cd "$TMP/cwd" && PATH="$TMP/snap-bin:$PATH" AWS_STUB_VER="aws-cli/1.32.0" DEPTH_STUB=deep "$SH" "$RR" prepare \
+    --repo example-org/widget --pr 7 --profile p1 --role-arn arn:aws:iam::000000000000:role/review 2>&1)" || return 1
+  RUN="$(printf '%s\n' "$out" | sed -n 's/^RUN=//p')"
+  [ -n "$RUN" ] && [ "$(cat "$RUN/state/mode")" = laptop ] &&
+    [ "$(cat "$RUN/state/runner")" = "plan pass runner: not available (aws --version is not AWS CLI version 2)" ] || return 1
+  (cd "$TMP/cwd" && "$SH" "$RR" verify "$RUN") > /dev/null 2>&1 || return 1
+  n="$(wc -l < "$STUB_LOG")"
+  (cd "$TMP/cwd" && "$SH" "$RR" plan "$RUN") > /dev/null 2>&1 || return 1
+  l="$(tail -n +"$((n + 1))" "$STUB_LOG")"
+  grep '^plan-pass plan ' <<< "$l" | grep -F -- '--mode laptop ' > /dev/null || return 1
+  run_rr cleanup "$RUN" > /dev/null
+}
+snap_lap; check "snapshot: laptop mode stays available when selected for a host check (aws CLI not v2)" $?
+run_rr cleanup "$RUN" > /dev/null 2>&1
+snap_mut() { # name, perl substitution
+  perl -0pe "$2" "$RR" > "$SK/review-run-snap.sh" && [ -s "$SK/review-run-snap.sh" ] &&
+    "$SH" -n "$SK/review-run-snap.sh" 2> /dev/null && ! cmp -s "$RR" "$SK/review-run-snap.sh" &&
+    ! snap_rr "$SK/review-run-snap.sh"
+  check "self-check: $1 is caught" $?
+  run_rr cleanup "$RUN" > /dev/null 2>&1; rm -rf "$TMP/snap-render"
+}
+snap_mut "failed snapshot falls back to laptop mode" 's/mode=snapshot-failed; note runner "plan pass runner: snapshot failed"/mode=laptop; note runner "plan pass runner: not available (snapshot failed)"/'
+snap_mut "cmd_plan runs laptop mode on snapshot-failed" 's/\n  elif \[ "\$mode" = snapshot-failed \]; then missed="plan pass did not run: failed"//; s/ && \[ "\$mode" = laptop \]; then/; then/'
+
 # The plan diff (plan-pass.md, Plan diff): plan passes each directory diff-dirs prints as
 # --diff-dir, drops one outside the pattern and keeps the pass, and ladder hands eval the coverage
 # as --plan-diff. Each is caught when its line is removed from a copy of the script.
