@@ -4057,7 +4057,7 @@ t_clean_open_() { # clean findings and the owner's request left waiting: not fin
   # The same request open at the end of a pushed, clean run.
   sq1_run && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "needs-decision"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || return 1
   local n; n="$(CG rev-parse HEAD)"; pages "repos/o/r/commits/$n/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$n/statuses" '[[]]'
-  fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not finished: verdict clean, checks passing, open items: C-801' && sq_end
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" 'not finished: verdict clean, checks passing, and no final review ran, open items: C-801' && sq_end
 }
 t_clean_open() { pilot t_clean_open_; }
 run t_clean_open "open items: a clean run with the owner's request open is not finished"
