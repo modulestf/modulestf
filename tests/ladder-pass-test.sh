@@ -759,8 +759,15 @@ t_foreign() { # script
   cp -R "${LP%/*}/." "$TMP/refs/"; sed 's/^  scratch$/  scratch; [ "$CMD" != validate ] || echo x > "$RUN\/plugin-cache\/foreign"/' "$1" > "$TMP/refs/ladder-pass.sh"
   bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; grep -q '^sandbox proven' "$TMP/p.out" && [ ! -e "$RUND/verify" ] && [ "$(ls -A "$RUND/plugin-cache" 2> /dev/null)" = foreign ]; }
 t_foreign "$LP"; check "probe: a file of another in its plugin cache stays" $?; rm -rf "$RUND/verify" "$RUND/plugin-cache"
-sed 's/rm -f -- "$d\/.ladder-sentinel"; rmdir -- "$d" 2> \/dev\/null/rm -rf -- "$d"/' "$LP" > "$TMP/pw.sh"
+sed 's/rmdir -- "$d" 2> \/dev\/null; done/rm -rf -- "$d"; done/' "$LP" > "$TMP/pw.sh"
 t_foreign "$TMP/pw.sh"; check "the mutation that removes it is caught" "$([ $? != 0 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"; rm -rf "$RUND/verify" "$RUND/plugin-cache"
+# validate makes its sentinel in the plugin cache alone: a file of that name in verify is another's
+t_foreign_mark() { # script
+  cp -R "${LP%/*}/." "$TMP/refs/"; sed 's/^  scratch$/  scratch; [ "$CMD" != validate ] || echo x > "$RUN\/verify\/.ladder-sentinel"/' "$1" > "$TMP/refs/ladder-pass.sh"
+  bash "$TMP/refs/ladder-pass.sh" probe "$RUND" > "$TMP/p.out" 2>&1; grep -q '^sandbox proven' "$TMP/p.out" && [ ! -e "$RUND/plugin-cache" ] && [ "$(cat "$RUND/verify/.ladder-sentinel" 2> /dev/null)" = x ]; }
+t_foreign_mark "$LP"; check "probe: a marker of another in its verify directory stays" $?; rm -rf "$RUND/verify" "$RUND/plugin-cache"
+sed 's/\[ "$d" != "$RUN\/plugin-cache" \] || rm -f/rm -f/' "$LP" > "$TMP/pw.sh"
+t_foreign_mark "$TMP/pw.sh"; check "the mutation that removes that marker is caught" "$([ $? != 0 ] && ! cmp -s "$LP" "$TMP/pw.sh"; echo $?)"; rm -rf "$RUND/verify" "$RUND/plugin-cache"
 mkdir "$RUND/verify"; bash "$LP" probe "$RUND" > "$TMP/p.out" 2>&1
 check "probe: a verify directory that was there stays, with nothing added" "$(grep -q "^sandbox proven" "$TMP/p.out" && [ -d "$RUND/verify" ] && [ -z "$(ls -A "$RUND/verify")" ]; echo $?)"; rm -rf "$RUND/verify"
 # A socket path the canary could not check is its own refusal, and a leak beside it still a leak

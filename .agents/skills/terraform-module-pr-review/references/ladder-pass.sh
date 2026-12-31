@@ -399,11 +399,11 @@ mkpt() {
 }
 # Every way out goes through here: scratch, the plugin directory, all of a validate call's own directory, and
 # what the probe made (OWN, each entry added as it is made). The parents it made (MADE) go only when nothing
-# else is in them: validate leaves its sentinel in the plugin cache, and any other file there is not ours.
+# else is in them: validate leaves its sentinel in the plugin cache alone, and any other file in either is not ours.
 OWN=(); MADE=()
 cleanup() {
   local d; for d in ${OWN[@]+"${OWN[@]}"}; do [ -z "$d" ] || { chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"; }; done
-  for d in ${MADE[@]+"${MADE[@]}"}; do rm -f -- "$d/.ladder-sentinel"; rmdir -- "$d" 2> /dev/null; done
+  for d in ${MADE[@]+"${MADE[@]}"}; do [ "$d" != "$RUN/plugin-cache" ] || rm -f -- "$d/.ladder-sentinel"; rmdir -- "$d" 2> /dev/null; done
   [ "$OS" != darwin ] || chflags -R nouchg "$S" 2> /dev/null; chmod -R u+w "$S" 2> /dev/null; rm -rf -- "$S"
   [ -z "$PT" ] || rm -rf -- "$PT"; [ "$CMD" != validate ] || rm -rf -- "$L"
 }
