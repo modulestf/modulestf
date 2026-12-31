@@ -58,7 +58,8 @@ def live_pin:
 def stage_keys:
   {"review-plan": ["kind", "schema", "pin", "verdict", "proposed_event", "findings", "read_at",
                    "handover_block", "module_prefix", "module_profile", "reviewer_id"],
-   "applied": ["kind", "schema", "pin", "new_sha", "plan_head_sha", "round_verdict"]};
+   "applied": ["kind", "schema", "pin", "new_sha", "plan_head_sha", "round_verdict"],
+   "owner-decisions": ["kind", "schema", "pin", "user_id", "decisions"]};
 
 # Input: a stage file. Its kind is $kind, its schema is 1, its pin is valid and its keys are
 # exactly the kind's set. Field values beyond the pin are the reader's to validate.
@@ -69,6 +70,37 @@ def stage_ok($kind):
   and .schema == 1
   and (.pin | pin_ok)
   and ((keys | sort) == (stage_keys[$kind] | sort));
+
+# --- Owner decisions ---------------------------------------------------------------------------
+
+# The block address of a finding as the fix skill takes it: a resource or data block with its two
+# labels, a variable, output or module block with its one, or locals or terraform.
+def block_address_re: "^(resource|data) \"[^\"]+\" \"[^\"]+\"$|^(variable|output|module) \"[^\"]+\"$|^(locals|terraform)$";
+def one_line($max): type == "string" and length >= 1 and length <= $max and (test("[\\x00-\\x1f\\x7f]") | not);
+# Input: one decision of an owner-decisions file, in its exact keys and grammar.
+def owner_decision_ok:
+  type == "object"
+  and keys == ["address", "choice", "file", "keep", "remove", "round", "rule_id", "severity"]
+  # The rule prefixes of a finding the render takes.
+  and (.rule_id | type == "string" and length <= 128
+       and test("^(compat|coverage|structure|examples|profile|scope|review|claim)\\.[a-z0-9]+(-[a-z0-9]+)*$"))
+  # Repository-relative, or "." for the repository root; never absolute, never climbing, no empty segment.
+  and (.file | one_line(300) and (test("^/|/$|//|\\\\|`|(^|/)\\.\\.(/|$)") | not))
+  and (.address | . == "" or (one_line(300) and test(block_address_re) and (test("`") | not)))
+  and (.severity | IN("CRITICAL", "HIGH", "MEDIUM", "LOW"))
+  and (.choice | one_line(1000))
+  and all(.keep, .remove; type == "array" and length <= 100 and all(.[]; one_line(300)))
+  and (.round | type == "number" and . == floor and . >= 1 and . <= 99);
+# Input: an owner-decisions stage file. The shape, the token user's id and at most 20 decisions.
+def owner_decisions_ok:
+  stage_ok("owner-decisions")
+  and (.user_id | type == "number" and . == floor and . >= 1 and . <= 9999999999999)
+  and (.decisions | type == "array" and length <= 20 and all(.[]; owner_decision_ok));
+# The pin keys the review compares for this kind: the pull request and its head. The base may move
+# after the push without changing what the owner decided about the head's code.
+def owner_pin_keys: ["target", "number", "base_repo", "head_repo", "head_ref", "head_sha"];
+# Input: the file's pin. The first of those keys whose value differs from the run's pin, or null.
+def owner_pin_diff($live): (first(owner_pin_keys[] as $k | select(.[$k] != $live[$k]) | $k) // null);
 
 # --- Checks ----------------------------------------------------------------------------------
 

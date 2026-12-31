@@ -4001,5 +4001,309 @@ t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever
 t_bx_never8; check "binary: the yes outcome is approve with nits at rule 4 with or without a rule 7 cause, never rule 8" $?
 mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/\.complete != true and \(rule7_trigger \| not\)/.complete != true and (rule7_trigger | not) and .category != "resource-added-or-removed"/' t_bx_added_u
 mutate_hp "accept reading a rule 7 trigger as no class" 's/\.complete != true and \(rule7_trigger \| not\)/.complete != true/' t_bx_nonhcl_acc
+
+# --- Owner decisions (verdict.md, Owner Decisions; stage-contract.md, Owner decisions): the run
+# file's owner_decisions, what the owner decided in the fix the head carries. A finding a decision
+# matches moves to the Decided by the owner section and is asked for nowhere; when such findings
+# alone block, the verdict stays block and the event is COMMENT. A decision never changes a verdict
+# or a rung, never removes an unknown, and matches only the closed list of scope rules.
+ADDR='resource "aws_cloudwatch_metric_alarm" "this"'
+ADDR2='resource "aws_sns_topic" "this"'
+df() { # rule, severity, file, block address or "" [, line] -> one finding whose summary names the block
+  f "$1" "$2" "$3" "${5:-12}" "The change adds ${4:+\`$4\`, }outside the boundary." "Remove the block from this change."
+}
+dj() { # rule, file, block address [, choice] -> one decision of the run file
+  jq -nc --arg r "$1" --arg f "$2" --arg a "$3" --arg c "${4-}" '{rule_id: $r, file: $f, address: $a, choice: (if $c == "" then null else $c end)}'
+}
+od() { runf "od-$1" ".owner_decisions = $2${3:+ | $3}"; } # name, decisions JSON [, jq update] -> run file
+D1="[$(dj scope.boundary main.tf "$ADDR")]"
+FB="$(df scope.boundary HIGH main.tf "$ADDR" | list od-fb)"
+DECIDED_V='**Blocked only by findings the owner has decided. No change is requested.**'
+DECIDED_WHY='The owner decided every finding that blocks, as listed below, so this review is a comment and requests no changes.'
+has_decided() { grep -qxF '### Decided by the owner' "$O/comment.md"; }
+cat > "$TMP/od-want.md" <<'WANT'
+The change looks right.
+
+**Blocked only by findings the owner has decided. No change is requested.**
+
+A HIGH finding is open. Any HIGH finding blocks merge (ladder rule 2). The owner decided every finding that blocks, as listed below, so this review is a comment and requests no changes.
+
+### Decided by the owner
+
+The owner decided the findings below after an earlier review. Each rule still applies, and this review does not ask for them again.
+
+- `scope.boundary` - `main.tf:12` - HIGH - The change adds `resource "aws_cloudwatch_metric_alarm" "this"`, outside the boundary.
+  - Decided by the owner: kept as is. The rule still applies; record the exception in `docs/SCOPE.md` on the base branch, or change the code.
+WANT
+t_od_match() { render "$FB" "" "" "$(od match "$D1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block COMMENT" ] && cmp -s "$O/comment.md" "$TMP/od-want.md" &&
+  printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
+  jq -e '.[0].rule_id == "scope.boundary" and .[0].suggested_fix == "Remove the block from this change."' "$O/findings.json" > /dev/null; }
+t_od_match; check "owner decisions: a decided finding alone blocks, the verdict stays block, the event is COMMENT, the body byte for byte" $?
+t_od_nofile() { render "$FB"; [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided &&
+  ! printf '%s\n' "$MSG" | grep -q '^owner decisions:' && grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:12`.' "$O/comment.md"; }
+t_od_nofile; check "owner decisions: the same finding with no decisions blocks with REQUEST_CHANGES and its checklist item" $?
+t_od_accept() { render "$FB" "" "" "$(od accept "$D1")"; [ "$ST" = 0 ] && [ "$(accept "$O/result.json")" = "findings accepted: full" ] &&
+  jq '.verdict = "approve with nits"' "$O/result.json" > "$O/forged.json" &&
+  [ "$(accept "$O/forged.json")" = "findings rejected: the verdict does not follow from the findings" ]; }
+t_od_accept; check "owner decisions: host-pass.sh accept takes the block and refuses an approval over the decided finding" $?
+# A near miss of each kind renders as the run with no decisions does.
+od_miss() { # name, findings file, decisions JSON -> 0 when nothing matched and the event is REQUEST_CHANGES
+  render "$2" "" "" "$(od "$1" "$3")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided && grep -qxF '**Changes requested before merge.**' "$O/comment.md" &&
+  printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 0 matched a finding'; }
+t_od_file() { od_miss file "$FB" "[$(dj scope.boundary other.tf "$ADDR")]"; }
+t_od_file; check "owner decisions: a decision for another file matches nothing" $?
+t_od_addr() { od_miss addr "$FB" "[$(dj scope.boundary main.tf "$ADDR2")]"; }
+t_od_addr; check "owner decisions: a decision for another block of the same rule and file matches nothing" $?
+t_od_rule() { od_miss rule "$FB" "[$(dj scope.composition main.tf "$ADDR")]"; }
+t_od_rule; check "owner decisions: a decision for another rule matches nothing" $?
+F2SAME="$({ df scope.boundary HIGH main.tf "$ADDR"; df scope.boundary HIGH main.tf "$ADDR" 30; } | list od-2same)"
+t_od_twofindings() { od_miss twof "$F2SAME" "$D1"; }
+t_od_twofindings; check "owner decisions: two findings of one rule, file and block against one decision match nothing" $?
+t_od_twodecisions() { od_miss twod "$FB" "[$(dj scope.boundary main.tf "$ADDR"), $(dj scope.boundary main.tf "$ADDR" "second")]"; }
+t_od_twodecisions; check "owner decisions: two decisions for one rule, file and block match nothing" $?
+F2DIFF="$({ df scope.boundary HIGH main.tf "$ADDR"; df scope.boundary HIGH main.tf "$ADDR2" 30; } | list od-2diff)"
+t_od_fallback_two() { od_miss fb2 "$F2DIFF" "[$(dj scope.boundary main.tf "")]"; }
+t_od_fallback_two; check "owner decisions: a decision with no block against two findings of its rule and file matches nothing" $?
+t_od_fallback_twodec() { od_miss fb2d "$FB" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "" "second")]"; }
+t_od_fallback_twodec; check "owner decisions: two decisions with no block for one rule and file match nothing" $?
+# Two sides that name no block are no exact match: a second decision or finding of the rule and file leaves nothing matched.
+FNOADDR="$(df scope.boundary HIGH main.tf "" | list od-noaddr1)"
+t_od_empty_twodec() { od_miss e2d "$FNOADDR" "[$(dj scope.boundary main.tf ""), $(dj scope.boundary main.tf "$ADDR")]"; }
+t_od_empty_twodec; check "owner decisions: a finding with no block against a decision with none and one naming a block matches nothing" $?
+F2MIX="$({ df scope.boundary HIGH main.tf ""; df scope.boundary HIGH main.tf "$ADDR" 30; } | list od-2mix)"
+t_od_empty_twofind() { od_miss e2f "$F2MIX" "[$(dj scope.boundary main.tf "")]"; }
+t_od_empty_twofind; check "owner decisions: a decision with no block against a finding with none and one naming a block matches nothing" $?
+# The matcher, row by row: a block named or not on each side, one or several findings and decisions, one rule in two files.
+t_od_matcher() {
+  jq -L "$(dirname "$RCU")" -e -n 'include "render-comment";
+    "resource \"a\" \"x\"" as $A | "resource \"b\" \"y\"" as $B | "scope.boundary" as $r | "scope.composition" as $c
+    | def fs: to_entries | map(.value as [$rule, $file, $addr, $sev] | {id: "F-\(.key + 1)", rule_id: $rule, severity: ($sev // "HIGH"), file: $file,
+        summary: (if $addr == "" then "No block." else "It adds `\($addr)`." end), suggested_fix: "Fix."});
+      def ds: map({rule_id: .[0], file: .[1], address: .[2], choice: null});
+      def row($n; $f; $d; $want): ([decided($f | fs; $d | ds)[] | .id] | sort) as $got
+        | if $got == $want then empty else "\($n): got \($got), want \($want)" end;
+    [ row("named, same block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("named finding, decision with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("finding with none, named decision"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("none on both sides"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("two blocks that differ"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $B]]; []),
+      row("finding with none, decisions none and named"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; []),
+      row("finding with none, two named decisions"; [[$r, "m.tf", ""]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; []),
+      row("finding with none, two decisions with none"; [[$r, "m.tf", ""]]; [[$r, "m.tf", ""], [$r, "m.tf", ""]]; []),
+      row("named finding, its decision beside one with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A], [$r, "m.tf", ""]]; ["F-1"]),
+      row("named finding, its decision beside another block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; ["F-1"]),
+      row("named finding, two decisions for its block"; [[$r, "m.tf", $A]]; [[$r, "m.tf", $A], [$r, "m.tf", $A]]; []),
+      row("named finding, two decisions with none"; [[$r, "m.tf", $A]]; [[$r, "m.tf", ""], [$r, "m.tf", ""]]; []),
+      row("findings none and named, decision with none"; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; [[$r, "m.tf", ""]]; []),
+      row("findings none and named, named decision"; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; ["F-2"]),
+      row("findings none and named, decisions none and named"; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; [[$r, "m.tf", ""], [$r, "m.tf", $A]]; ["F-2"]),
+      row("two findings with none, decision with none"; [[$r, "m.tf", ""], [$r, "m.tf", ""]]; [[$r, "m.tf", ""]]; []),
+      row("two blocks, one decided"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("two blocks, both decided"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; ["F-1", "F-2"]),
+      row("two findings of one block"; [[$r, "m.tf", $A], [$r, "m.tf", $A]]; [[$r, "m.tf", $A]]; []),
+      row("two blocks, decision with none"; [[$r, "m.tf", $A], [$r, "m.tf", $B]]; [[$r, "m.tf", ""]]; []),
+      row("one block in two files, one decided"; [[$r, "m.tf", $A], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("none in two files, one decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("none in two files, both decided"; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; [[$r, "m.tf", ""], [$r, "o.tf", ""]]; ["F-1", "F-2"]),
+      row("none, decision for another file"; [[$r, "m.tf", ""]]; [[$r, "o.tf", ""]]; []),
+      row("named, decision for another file"; [[$r, "m.tf", $A]]; [[$r, "o.tf", $A]]; []),
+      row("none in one file, named in another, named decision for the first"; [[$r, "m.tf", ""], [$r, "o.tf", $A]]; [[$r, "m.tf", $A]]; ["F-1"]),
+      row("two rules in one file, one decided"; [[$r, "m.tf", ""], [$c, "m.tf", ""]]; [[$r, "m.tf", ""]]; ["F-1"]),
+      row("two rules, one block, the other rule decided"; [[$r, "m.tf", $A]]; [[$c, "m.tf", $A]]; []),
+      row("CRITICAL"; [[$r, "m.tf", $A, "CRITICAL"]]; [[$r, "m.tf", $A]]; []),
+      row("a rule off the list"; [["scope.provider", "m.tf", $A]]; [["scope.provider", "m.tf", $A]]; []),
+      row("no decision"; [[$r, "m.tf", $A]]; []; []) ]
+    | if . == [] then true else (.[] | stderr | empty), false end' > /dev/null; }
+t_od_matcher; check "owner decisions: the matcher, 31 rows over a block named or not on each side, several findings, several decisions and two files" $?
+# The fallback: one finding and one decision of a rule and file, one of them naming no block.
+t_od_fallback() { render "$FB" "" "" "$(od fb "[$(dj scope.boundary main.tf "")]")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided || return 1
+  render "$(df scope.boundary HIGH main.tf "" | list od-noaddr)" "" "" "$(od fbr "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided; }
+t_od_fallback; check "owner decisions: one finding and one decision of a rule and file match when either names no block" $?
+t_od_exact_beside() { render "$F2DIFF" "" "" "$(od exb "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  printf '%s\n' "$MSG" | grep -qxF 'owner decisions: 1 matched a finding' &&
+  grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:30`.' "$O/comment.md" && ! grep -qF 'apply the Fix at `main.tf:12`' "$O/comment.md"; }
+t_od_exact_beside; check "owner decisions: of two blocks of one rule and file only the decided one is decided, the other still blocks" $?
+t_od_medium() { render "$(df scope.composition MEDIUM main.tf "$ADDR" | list od-med)" "" "" "$(od med "[$(dj scope.composition main.tf "$ADDR")]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block COMMENT" ] &&
+  grep -qxF "A MEDIUM finding is open. Any MEDIUM finding blocks merge (ladder rule 6). $DECIDED_WHY" "$O/comment.md" &&
+  grep -qxF '  - Decided by the owner: kept as is. The rule still applies and no record clears it; merging the change accepts the exception.' "$O/comment.md"; }
+t_od_medium; check "owner decisions: a decided maintainer decision at MEDIUM blocks at rule 6 with COMMENT and its own fixed line" $?
+# The rules and severities that never match: CRITICAL of any rule, and every rule outside the list.
+t_od_critical() { render "$(df scope.boundary CRITICAL main.tf "$ADDR" | list od-crit)" "" "" "$(od crit "$D1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 1 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
+t_od_critical; check "owner decisions: a CRITICAL finding is never matched" $?
+t_od_excluded() { local r
+  for r in compat.type-narrowed review.untrusted-instruction scope.provider scope.module-call scope.tooling \
+      structure.arn-partition-hardcoded structure.non-hcl-unsafe-subprocess structure.create-flag-ignored coverage.deprecated-argument profile.release-config-changed; do
+    render "$(df "$r" HIGH main.tf "$ADDR" | list "od-ex")" "" "" "$(od ex "[$(dj "$r" main.tf "$ADDR")]")"
+    [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided || { echo "matched: $r"; return 1; }
+  done; }
+t_od_excluded; check "owner decisions: a compat, review, security or any other rule outside the list is never matched" $?
+# The same case, failing only when a render succeeded and showed a rule off the list as decided: a copy that stops on an error does not count.
+t_od_excluded_decided() { local r
+  for r in compat.type-narrowed review.untrusted-instruction scope.provider structure.arn-partition-hardcoded; do
+    render "$(df "$r" HIGH main.tf "$ADDR" | list "od-exd")" "" "" "$(od exd "[$(dj "$r" main.tf "$ADDR")]")"
+    [ "$ST" = 0 ] && has_decided && return 1
+  done; return 0; }
+t_od_excluded_decided; check "owner decisions: no render shows a rule outside the list as decided" $?
+# The hidden Fix of a decided finding brings no generated documentation item, alone or beside another blocker.
+STALEFIX='Remove the block from this change. Generated content made stale: the inputs table of README.md.'
+GENITEM='Documentation tables are generated. After the edits above, run `pre-commit run -a` and commit the result. Do not edit them by hand.'
+FSTALE="$(f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\`, outside the boundary." "$STALEFIX" | list od-stale)"
+FSTALE2="$({ f scope.boundary HIGH main.tf 12 "The change adds \`$ADDR\`, outside the boundary." "$STALEFIX"; f structure.wrong-file MEDIUM variables.tf 4 "S." "F."; } | list od-stale2)"
+t_od_stale() { render "$FSTALE"; [ "$ST" = 0 ] && grep -qxF -- "- [ ] $GENITEM" "$O/comment.md" || return 1
+  render "$FSTALE" "" "" "$(od stale "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && has_decided &&
+  ! grep -qF 'Documentation tables are generated' "$O/comment.md" && ! grep -q '^### What to do$' "$O/comment.md" || return 1
+  render "$FSTALE2" "" "" "$(od stale2 "$D1")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  ! grep -qF 'Documentation tables are generated' "$O/comment.md" && [ "$(todo | grep -c '^- ')" = 1 ] || return 1
+  # The Fix of a finding that is not decided still brings the item.
+  render "$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "Move it. Generated content made stale: the inputs table."; } | list od-stale3)" "" "" "$(od stale3 "$D1")"
+  [ "$ST" = 0 ] && todo | grep -qxF -- "- [ ] $GENITEM"; }
+t_od_stale; check "owner decisions: the Fix of a decided finding brings no generated documentation item, that of another finding still does" $?
+t_od_claim() { render "$(df claim.refuted HIGH main.tf "$ADDR" | list od-claim)" "" "" \
+    "$(od claim "[$(dj claim.refuted main.tf "$ADDR")]" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided; }
+t_od_claim; check "owner decisions: a claim finding is never matched" $?
+t_od_refuted() { render "$FB" "" "" "$(od refuted "$D1" ".behaviour.triggers = [$(bt T-001 wrapper-change refuted)]")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided && grep -qxF '**Changes requested before merge.**' "$O/comment.md"; }
+t_od_refuted; check "owner decisions: a refuted state beside a decided finding keeps REQUEST_CHANGES" $?
+# The closed list against the registry: each rule a scope.* row whose severities hold no CRITICAL.
+t_od_list() {
+  awk -F'|' '/^\| `/ { gsub(/[ `]/, "", $2); gsub(/ /, "", $13); print $2 "\t" $13 }' "$RF" |
+    jq -R -s -e -L "$(dirname "$RCU")" 'include "render-comment";
+      (split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: (.[1] | split(","))}) | from_entries) as $sev
+      | (decidable | keys) as $k | ($k | length) >= 1 and ($k | length) <= 4
+      and all($k[]; startswith("scope.") and ($sev[.] != null) and ($sev[.] | index("CRITICAL") | not) and ($sev[.] | length) > 0)
+      and all(decidable[]; . as $t | texts | has($t))' > /dev/null; }
+t_od_list; check "owner decisions: every rule on the closed list is a scope rule of the registry that is never CRITICAL" $?
+# A decided finding beside one that is not: the block asks for the other alone.
+FBESIDE="$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.wrong-file MEDIUM variables.tf 4 "S." "F."; } | list od-beside)"
+t_od_beside() { render "$FBESIDE" "" "" "$(od beside "$D1")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided &&
+  grep -qxF '**Changes requested before merge.**' "$O/comment.md" && ! grep -qF "$DECIDED_WHY" "$O/comment.md" &&
+  [ "$(todo | grep -c '^- ')" = 1 ] && todo | grep -qxF -- '- [ ] `structure.wrong-file`: apply the Fix at `variables.tf:4`.' &&
+  [ "$(awk '/^### Findings$/ { on = 1; next } on && /^### / { exit } on' "$O/comment.md" | grep -c 'scope.boundary')" = 0 ] &&
+  jq -e 'map(.rule_id) == ["scope.boundary", "structure.wrong-file"]' "$O/findings.json" > /dev/null; }
+t_od_beside; check "owner decisions: beside an undecided blocker the event stays REQUEST_CHANGES and only the other finding is asked for" $?
+FLOW="$({ df scope.boundary HIGH main.tf "$ADDR"; f structure.grouping LOW variables.tf 8 "S." "F."; } | list od-low)"
+t_od_low() { render "$FLOW" "" "" "$(od low "$D1")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$DECIDED_V" "$O/comment.md" &&
+  todo | cmp -s - <(printf '%s\n' '### What to do' '' 'No change is requested. The items below are optional.' '' '- Optional: `structure.grouping` at `variables.tf:8`.'); }
+t_od_low; check "owner decisions: beside a LOW finding the event is COMMENT and What to do holds the optional item alone" $?
+# Any other blocker, unknown, open thread or job-less workflow leaves the event as it was; the verdict is never lifted.
+od_keeps() { # name, host, checks, run update -> 0 when the verdict and event are the block of the run with no decisions
+  render "$FB" "$2" "$3" "$(od "$1" "$D1" "${4:-.}")"; [ "$ST" = 0 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && has_decided; }
+t_od_checks() { od_keeps checks "" "$(checks odfail fail)"; }
+t_od_checks; check "owner decisions: a failing check beside a decided finding keeps REQUEST_CHANGES" $?
+t_od_unknown() { od_keeps unknown "$(host od-unk '.signals.threads = "unknown"')" "" && grep -qF 'Thread resolution: unknown.' "$O/comment.md" &&
+  ! grep -q '^### What to do$' "$O/comment.md"; }
+t_od_unknown; check "owner decisions: an unknown beside a decided finding keeps REQUEST_CHANGES and stays listed, with no empty What to do section" $?
+t_od_thread() { od_keeps thread "$(host od-thr '.unresolved_threads = [{path: "main.tf", line: 3}]')" ""; }
+t_od_thread; check "owner decisions: an unresolved thread beside a decided finding keeps REQUEST_CHANGES" $?
+t_od_jobless() { od_keeps jobless "" "$(checks odjl unknown "$JL"' | .check_runs = []')"; }
+t_od_jobless; check "owner decisions: a workflow that started no job beside a decided finding keeps REQUEST_CHANGES" $?
+t_od_triage() { od_keeps triage "" "" '.triage = true | del(.behaviour)'; }
+t_od_triage; check "owner decisions: a triage run with a decided finding keeps REQUEST_CHANGES" $?
+t_od_gap() { render "$(df scope.composition MEDIUM main.tf "$ADDR" | list od-gap)" "$(host od-gap '.signals.mergeability = "unknown"')" "" \
+    "$(od gap "[$(dj scope.composition main.tf "$ADDR")]")"
+  [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && grep -qF 'Mergeability: unknown.' "$O/comment.md"; }
+t_od_gap; check "owner decisions: a decided MEDIUM beside an unknown still blocks with REQUEST_CHANGES, the unknown kept" $?
+t_od_witnessed() { # the residual ladder at rule 4 by a witnessed example is still an unknown: no COMMENT by a decision
+  jq -L "$(dirname "$RCU")" -e -n 'include "render-comment";
+    {findings: [{id: "F-001", rule_id: "scope.boundary", severity: "HIGH"}], decided_ids: ["F-001"],
+     signals: {checks: "pass", threads: "pass", review_decision: "none", mergeability: "pass"},
+     unresolved: 0, triage: false, gaps: 0, refuted: 0, unplanned_open: 1, binary_yes: true, covered: 0,
+     undemonstrated: 0, identical: 0, added: 0, nonhcl_cap: false}
+    | (decided_only | not) and ladder.verdict == "block" and ((.unplanned_open = 0 | .binary_yes = false) | decided_only)' > /dev/null; }
+t_od_witnessed; check "owner decisions: a witnessed example not planned beside a decided finding is no decided-only block" $?
+# The verdict and the ladder rule are the same with and without the decisions, whatever the ledger.
+t_od_same() { local x v0 r0
+  for x in "$FB" "$FBESIDE" "$FLOW" "$F2DIFF" "$F2SAME"; do
+    render "$x"; v0="$(jq -r .verdict "$O/result.json")"; r0="$(rule)"
+    render "$x" "" "" "$(od same "$D1")"; [ "$(jq -r .verdict "$O/result.json")" = "$v0" ] && [ "$(rule)" = "$r0" ] && [ "$v0" = block ] || return 1
+    render "$x" "$(host od-same '.signals.threads = "unknown"')"; v0="$(jq -r .verdict "$O/result.json")"; r0="$(rule)"
+    render "$x" "$(host od-same '.signals.threads = "unknown"')" "" "$(od same "$D1")"
+    [ "$(jq -r .verdict "$O/result.json")" = "$v0" ] && [ "$(rule)" = "$r0" ] || return 1
+  done; }
+t_od_same; check "owner decisions: the verdict and the ladder rule equal those of the run with no decisions" $?
+t_od_own() { render "$FB" "$HOWN" "" "$(od own "$D1" ".earlier = {review_id: 41, commit_id: \"$BASE\", record: \"ok\", items: [$(eitem F-001 not-resolved)]}")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF "$STANDS" "$O/comment.md" &&
+  grep -qxF "Earlier review from this account: changes requested on ${BASE:0:7}; it stays in effect until this account replaces it or it is dismissed." "$O/comment.md"; }
+t_od_own; check "owner decisions: over our earlier block the COMMENT replaces nothing and says the block stands" $?
+t_od_confirmed() { render "$FB" "" "" "$(od conf "$D1")" "" --event REQUEST_CHANGES
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qxF '**Changes requested before merge.**' "$O/comment.md" &&
+  ! grep -qF "$DECIDED_WHY" "$O/comment.md" && has_decided && ! grep -q '^### What to do$' "$O/comment.md"; }
+t_od_confirmed; check "owner decisions: a confirmed REQUEST_CHANGES drops the no-change wording, result.json keeps COMMENT" $?
+t_od_prefix() { render "$FB" "$(host od-pre '.prefix = "modules/x"')" "" "$(od pre "$D1")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] && grep -qF -- '- `scope.boundary` - `modules/x/main.tf:12` - HIGH - ' "$O/comment.md"; }
+t_od_prefix; check "owner decisions: a decision's file is relative to the module root, the location carries the prefix" $?
+t_od_compact() { local r; r="$(runf od-cmp '.examples = {count: 1, skipped: 0, validated: 1}')"
+  render "$(df scope.boundary LOW main.tf "$ADDR" | list od-cmp)" "" "" "$r"; [ "$ST" = 0 ] && [ "$(tier)" = COMPACT ] || return 1
+  render "$TMP/od-cmp.json" "" "" "$(od cmp2 "$D1" '.examples = {count: 1, skipped: 0, validated: 1}')"
+  [ "$ST" = 0 ] && [ "$(tier)" = STANDARD ] && [ "$(verdict)" = "approve with nits COMMENT" ] && has_decided && ! grep -qF 'Fix: Remove the block' "$O/comment.md"; }
+t_od_compact; check "owner decisions: a decided finding forces STANDARD where COMPACT would fit, and its Fix is not shown" $?
+# The owner's wording: absent by default, in a code span under the opt-in, through the leak scan.
+WORDS='keep the alarm, ask @org/team first'
+t_od_words_off() { render "$FB" "" "" "$(od woff "$D1")"; [ "$ST" = 0 ] && grep -qF 'Decided by the owner: kept as is. ' "$O/comment.md"; }
+t_od_words_off; check "owner decisions: with no wording handed over the fixed line says kept as is" $?
+t_od_words() { render "$FB" "" "" "$(od won "[$(dj scope.boundary main.tf "$ADDR" "$WORDS")]")"
+  [ "$ST" = 0 ] && [ "$(verdict)" = "block COMMENT" ] &&
+  grep -qxF "  - Decided by the owner: \`$WORDS\`. The rule still applies; record the exception in \`docs/SCOPE.md\` on the base branch, or change the code." "$O/comment.md"; }
+t_od_words; check "owner decisions: the wording handed over renders in one code span, an at-mention inside it left unwrapped" $?
+t_od_leak() { local w
+  for w in "see $TMP/rundir/notes" "token ghp_abcdefghijklmnop" "in /Users/someone/notes.txt"; do
+    render "$FB" "" "" "$(od leak "[$(dj scope.boundary main.tf "$ADDR" "$w")]")"
+    [ "$ST" = 1 ] && empty_out && printf '%s' "$MSG" | grep -qF "in the owner's decision on finding F-001; nothing written" || return 1
+  done; }
+t_od_leak; check "owner decisions: wording that holds a path or a token shape is a leak scan match, nothing written" $?
+od_refused() { render "$FB" "" "" "$(od "$1" "$2")"; [ "$ST" = 2 ] && empty_out; } # name, decisions JSON
+t_od_bad_choice() { od_refused tick "[$(dj scope.boundary main.tf "$ADDR" 'a `b` c')]" &&
+  od_refused long "[$(dj scope.boundary main.tf "$ADDR" "$(printf 'x%.0s' $(seq 1 201))")]" &&
+  od_refused nl "[$(dj scope.boundary main.tf "$ADDR" | jq -c '.choice = "a\nb"')]" &&
+  od_refused utf "[$(dj scope.boundary main.tf "$ADDR" | jq -c '.choice = "caf\u00e9"')]"; }
+t_od_bad_choice; check "owner decisions: wording with a backtick, a line break, a non-ASCII character or over 200 characters is refused" $?
+t_od_bad_shape() { od_refused empty '[]' && od_refused extra "[$(dj scope.boundary main.tf "$ADDR" | jq -c '. + {severity: "HIGH"}')]" &&
+  od_refused climb "[$(dj scope.boundary ../main.tf "$ADDR")]" && od_refused badrule "[$(dj other.rule main.tf "$ADDR")]" &&
+  od_refused tickaddr "[$(dj scope.boundary main.tf 'a`b')]" && od_refused notlist '{}'; }
+t_od_bad_shape; check "owner decisions: an empty list, an unknown key, a climbing file, a rule outside the grammar or a backtick in the block is refused" $?
+t_od_cap() { od_refused cap "$(jq -nc '[range(21) | {rule_id: "scope.boundary", file: "f\(.).tf", address: "", choice: null}]')"; }
+t_od_cap; check "owner decisions: more than 20 decisions are refused" $?
+mutate "a decision matched whatever its block" 's/\| \[\$d2\[\] \| select\(\.address == \$f\.addr\)\] as \$d3/| \$d2 as \$d3/' t_od_addr
+mutate "the fallback taken beside two blocks that differ" 's/ and \(\$d2\[0\]\.address == "" or \$f\.addr == ""\) then \$d2\[0\]/ then \$d2[0]/' t_od_addr
+mutate "two findings of one block both decided" 's/and \(\$d3 \| length\) == 1 and \(\$f3 \| length\) == 1 then/and (\$d3 | length) == 1 then/' t_od_twofindings
+mutate "the first of two decisions taken" 's/and \(\$d3 \| length\) == 1 and/and (\$d3 | length) >= 1 and/' t_od_twodecisions
+mutate "the fallback taken beside a second finding" 's/elif \(\$d2 \| length\) == 1 and \(\$f2 \| length\) == 1 and/elif (\$d2 | length) == 1 and/' t_od_fallback_two
+mutate "the fallback taking the first of two decisions" 's/elif \(\$d2 \| length\) == 1 and/elif (\$d2 | length) >= 1 and/' t_od_fallback_twodec
+mutate "a decision matched whatever its file" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.rule_id == \$f.rule_id)] as \$d2/' t_od_file
+mutate "a decision matched whatever its rule" 's/\[\$ds\[\] \| select\(\.rule_id == \$f\.rule_id and \.file == \$f\.file\)\] as \$d2/[\$ds[] | select(.file == \$f.file)] as \$d2/' t_od_rule
+mutate "a CRITICAL finding decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(decidable | has(\$f.rule_id))/' t_od_critical
+# With a line for a rule off the list too, so the copy renders the rule as decided and does not stop on a missing string.
+mutate "any rule decided" 's/select\(\.severity != "CRITICAL" and \(decidable \| has\(\$f\.rule_id\)\)\)/select(.severity != "CRITICAL")/; s/tx\(decidable\[\$f\.rule_id\]; \{choice:/tx(decidable[\$f.rule_id] \/\/ "decided-record"; {choice:/' t_od_excluded_decided
+mutate "a rule added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "scope.provider": "decided-record",/' t_od_excluded
+mutate "a rule that can be CRITICAL added to the closed list" 's/def decidable: \{"scope\.boundary": "decided-record",/def decidable: {"scope.boundary": "decided-record", "structure.insecure-default": "decided-record",/' t_od_list
+mutate "a decided-only block proposing REQUEST_CHANGES" 's/\| \(if \$donly then "COMMENT" else \$proposed end\) as \$proposed/| \$proposed as \$proposed/' t_od_match
+mutate "a decided finding beside another blocker read as decided alone" 's/\| ladder\.rule\) \| IN\(7, 8\)\);/| ladder.rule) | true);/' t_od_beside
+mutate "an unknown beside a decided finding read as decided alone" 's/\| ladder\.rule\) \| IN\(7, 8\)\);/| ladder.rule) | IN(4, 7, 8));/' t_od_unknown
+mutate "a witnessed example beside a decided finding read as decided alone" 's/\| ladder\.rule\) \| IN\(7, 8\)\);/| ladder.verdict) | IN("approve", "approve with nits"));/' t_od_witnessed
+mutate "a job-less workflow beside a decided finding read as decided alone" 's/ and ladder\.verdict == "block" and \.signals\.checks != "jobless"/ and ladder.verdict == "block"/' t_od_jobless
+mutate "the ladder reading no decided finding" 's/def ledger\(\$in\): \{findings: \$known,/def ledger(\$in): {findings: (\$known | map(select(.id | IN(\$dids[]) | not))),/' t_od_match
+mutate "a decided finding left in What to do" 's/map\(select\(\.rule_id != "review\.tool-disputed" and \(\.id \| IN\(\$l\.decided_ids\[\]\) \| not\)\)\)\) as \$f/map(select(.rule_id != "review.tool-disputed"))) as \$f/' t_od_beside
+mutate "the hidden Fix of a decided finding read for the generated documentation item" 's/any\(\$l\.findings\[\] \| select\(\.id \| IN\(\$l\.decided_ids\[\]\) \| not\); \.suggested_fix \| stale_live\)/any(\$l.findings[]; .suggested_fix | stale_live)/' t_od_stale
+mutate "a decided finding left in the Findings list" 's/\| \(\$in\.findings \| map\(select\(\.id \| IN\(\$dids\[\]\) \| not\)\)\) as \$listed/| \$in.findings as \$listed/' t_od_beside
+mutate "the no-change wording under a confirmed REQUEST_CHANGES" 's/\| \(\$donly and \$event == "COMMENT"\) as \$dc/| \$donly as \$dc/' t_od_confirmed
+mutate "the decided sentence of the rationale under a confirmed REQUEST_CHANGES" 's/\(if \(\$in \| decided_only\) and \$in\.event == "COMMENT" then/(if (\$in | decided_only) then/' t_od_confirmed
+mutate "an empty What to do section under a decided-only block" 's/ or \(\$dids != \[\] and \$items == \[\]\) then \[\] else/ then [] else/' t_od_match
+mutate "an empty What to do section beside a decided finding and an unknown" 's/ or \(\$dids != \[\] and \$items == \[\]\) then \[\] else/ or (\$dc and \$items == []) then [] else/' t_od_unknown
+mutate "two sides with no block taken as an exact match" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_matcher
+mutate "a finding with no block decided beside a second decision" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_empty_twodec
+mutate "a finding with no block decided beside a second finding" 's/\(if \$f\.addr != "" and \(\$d3 \| length\) == 1/(if (\$d3 | length) == 1/' t_od_empty_twofind
+mutate "COMPACT over a decided finding" 's/ and \$l\.decided_ids == \[\]//' t_od_compact
+mutate "the wording outside a code span" 's/else "`" \+ \$d\.choice \+ "`" end\)/else \$d.choice end)/' t_od_words
+mutate "the wording not named by the leak scan" 's/\n             \+ \[\$dec\[\] \| select\(\.choice != null\) \| \{src: [^\n]*//' t_od_leak
+mutate "wording outside its grammar taken" 's/and \(\.choice == null or \(\.choice \| type == "string" and length <= 200/and (true or (.choice | type == "string" and length <= 200/' t_od_bad_choice
+mutate "an owner decision with an unknown key taken" 's/    and keys == \["address", "choice", "file", "rule_id"\]\n//' t_od_bad_shape
+mutate "the cap of 20 owner decisions dropped" 's/type == "array" and length > 0 and length <= 20 and all\(\.\[\]; type == "object"\n    and keys == \["address"/type == "array" and length > 0 and all(.[]; type == "object"\n    and keys == ["address"/' t_od_cap
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi
