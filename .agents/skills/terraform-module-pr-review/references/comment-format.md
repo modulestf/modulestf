@@ -586,6 +586,8 @@ The rationale of section 3 takes one row per ladder rule. Rule 4 takes `rational
 | `undemonstrated-trigger` | - Not demonstrated: {location} ({category}): no planned example creates this resource, so no plan shows the change. |
 | `added-trigger` | - Added or removed: {location} ({category}): an example plans it; existing callers that reach it get the change on their next apply. |
 | `behaviour-identical` | Added inputs the existing examples plan the same as before, on their default only: {count}. |
+| `behaviour-equal-floor` | The plans were equal with the same provider version on both sides, so they would miss a default changed by the newer provider. |
+| `behaviour-unexercised-floor` | Even equal plans with the same provider version on both sides would miss a default changed by the newer provider. |
 | `identical-trigger` | - Same plan: {location} ({category}): {examples}, as at the merge base, planned the same with the base and the head module, from empty state; the new path is not shown. |
 | `behaviour-example-judged-one` | 1 judged by its example's plan |
 | `behaviour-example-judged-many` | {count} judged by their examples' plans |

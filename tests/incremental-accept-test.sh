@@ -105,6 +105,22 @@ t_witness() { # covered skips beside floors of another head and a behaviour step
     | .plan_mode = "laptop" | .examples = {count: 2, skipped: 0, validated: 2} | .floors = {head_sha: $b, base_sha: $h, dirs: []}')"
 }
 t_prefix() { same "approve with nits" "$(list pfx "$(fd structure.grouping LOW a.tf 1 "S.")")" "$(host pfx '.prefix = "modules/x"')" && [ "$(jq -r '.[0].file' "$O/findings.json")" = modules/x/a.tf ]; }
+t_ag_pair() {
+  local h f r floor path
+  h="$(host pair '.prefix = "modules/x"')"
+  floor="$(fd compat.provider-floor-raised LOW versions.tf 7 "The provider floor was raised.")"
+  f="$(list pair "$floor")"
+  r="$(runf pair '.floors = {head_sha: $h, base_sha: $m, dirs: [{dir: "modules/x", provider: "hashicorp/aws", old_floor: "6.42.0", floor: "6.44.0", read: true}]}
+    | .behaviour.triggers = [{id: "T-001", file: "versions.tf", line: 7, category: "provider-version-floor-change", state: "unverifiable", constraint: "hashicorp/aws", floor_move: "raised"},
+      {id: "T-002", file: "variables.tf", line: 3, category: "unclassified-change", state: "unverifiable", identical: ["examples/complete"]}]')"
+  same "approve with nits" "$f" "$h" "$r" || return 1
+  for path in modules/x/main.tf ././main.tf .//main.tf; do
+    same "not approved" "$(list amb "$floor" "$(fd compat.default-changed LOW "$path" 3 "The default changed.")")" "$h" "$r" || return 1
+  done
+  jq '.floors.dirs[0].read = false' "$r" > "$TMP/unread.json"
+  same "not approved" "$f" "$h" "$TMP/unread.json"
+}
+t_ag_pair; check "render: equal plans with read or unread floors and ambiguous compatibility paths under a prefix" $?
 t_plain; check "render: nothing open is approve, the files byte for byte the render's" $?
 t_low; check "render: a LOW finding is approve with nits" $?
 t_merge; check "render: a failing mergeability signal of the host record is block" $?
@@ -302,6 +318,7 @@ mutate() { # name, file, perl substitution, case function
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 HS=host-pass.sh IQ=incremental.jq
+mutate "accept ignores the exception" render-comment.jq 's/or beside_raise\([^\n]+/or false/' t_ag_pair
 mutate "the repository not compared" $HS 's/\.repo == \$repo and \.number/.number/' t_repo
 mutate "the pull request not compared" $HS 's/ and \.number == \$pr and/ and/' t_pr
 mutate "the base not compared" $HS 's/ and \.base_sha == \$base\x27/\x27/' t_base

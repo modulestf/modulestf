@@ -169,6 +169,8 @@ It prints one line per violation, `<finding id> <field>: <what is wrong>`, with 
 
 It exits 2 only when the checker itself cannot run: no `jq`, a bad argument, an input that is not a readable regular file, a rule-facts.md that is a link or holds no rule table, a `jq` that fails on input that parses. No finding can cause it. The run then returns its list as written and adds one note line after the summary line, where the Facts comparison note goes, saying the check did not run and why. That note is not a finding and never a `review.check-not-run`.
 
+Write `file` from the module root. Omit the repository path to that root. The checker flags empty and `.` segments for correction, except for `.` alone when no single file applies. It has no repository prefix to compare, so it asks you to check a nested `compat.*` path. Keep a correct subdirectory.
+
 What it holds a finding to, in three groups.
 
 The limits the render refuses a whole list for:

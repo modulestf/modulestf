@@ -1,3 +1,30 @@
+## [0.26.4](https://github.com/modulestf/modulestf/compare/v0.26.3...v0.26.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Count plan evidence beside a verified provider floor raise ([#412](https://github.com/modulestf/modulestf/issues/412)) ([8fdfe83](https://github.com/modulestf/modulestf/commit/8fdfe833038463409c971fc5b90a3a110095bd6d))
+
+
+
+## [0.26.3](https://github.com/modulestf/modulestf/compare/v0.26.2...v0.26.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Clear a change outside Terraform only when it is nothing else, and read a source alias as no second source ([#406](https://github.com/modulestf/modulestf/issues/406)) ([3cf296f](https://github.com/modulestf/modulestf/commit/3cf296f0f31305086f4e88a6e6016828e8989267))
+
+
+
+## [0.26.2](https://github.com/modulestf/modulestf/compare/v0.26.1...v0.26.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-fix:** Write replies once and never ask or answer the wrong question ([#389](https://github.com/modulestf/modulestf/issues/389)) ([5ea16ad](https://github.com/modulestf/modulestf/commit/5ea16ad603793b48abe1ab06c57d4409c543c129))
+
+
+
 ## [0.26.1](https://github.com/modulestf/modulestf/compare/v0.26.0...v0.26.1) (2026-12-31)
 
 
