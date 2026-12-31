@@ -2808,7 +2808,7 @@ t_person_() { # a choice this run cannot carry out: the round is refused once, t
   redrive_fix; sq_disp 2 '[{"item": "F-002", "decision": "apply"}, {"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}]'
   jq -c '[.[1]]' <<< "$F5" > "$TMP/f5.json"; sq_ok 2 && sq_compare 2 "$TMP/f5.json" || return 1
   # No answer links the new finding to the one of round 2, so what that round said is shown and decides nothing.
-  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" '  question | on F-005, a finding of an earlier review: its fix changes the inputs of a module with a generated wrapper, which only a person can do' && ! grep -q '^  note |' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" '  question | on F-005, a finding of an earlier review: its fix changes the inputs of a module with a generated wrapper, which only a person can do' && ! grep -q '^  note | this run cannot change' "$TMP/d.out" && grep -q '^  note | this module has a generated wrapper, so no round ' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
   fr decide "$RUN" --item R2-F-005 --choice "Yes, expose it." > "$TMP/d.out" 2>&1 && GATE && sq_has "$TMP/gate.last" 'decided: R2-F-005 (after round 2): Yes, expose it.' '  not carried out' || { cat "$TMP/d.out"; return 1; }
   sq_round 3 && grep -q '^Decided by the user: R2-F-005 ' "$RUN/rounds/3/task.md" && ! grep -q '^For a person' "$RUN/rounds/3/task.md" || { cat "$RUN/rounds/3/task.md"; return 1; }
   printf '# x\n' >> "$RUN/clone/examples/complete/main.tf"; sq_disp 3 '[{"item": "R2-F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}]'
