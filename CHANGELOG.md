@@ -1,3 +1,12 @@
+## [0.23.3](https://github.com/modulestf/modulestf/compare/v0.23.2...v0.23.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Run the plan diff's base plan for an unedited example and compare versions and data sources ([#379](https://github.com/modulestf/modulestf/issues/379)) ([3a4857c](https://github.com/modulestf/modulestf/commit/3a4857c9dff0f562dfc5324331559cecc5113ec9))
+
+
+
 ## [0.23.2](https://github.com/modulestf/modulestf/compare/v0.23.1...v0.23.2) (2026-12-31)
 
 
