@@ -119,6 +119,14 @@ The entry is needed beside `floor_move` because the constraint does not say whic
 
 Otherwise the trigger stays `unverifiable`, an unknown at rule 4. A trigger on `required_version`, raised, lowered, added or removed, is never judged this way, in the root, a submodule or an example: a raise in the root or a submodule is a `compat.version-constraint-raised` finding, CRITICAL or HIGH, which blocks by itself above rule 4, and with no such finding nobody judged the Terraform version. Only an example's own plan judges one, by the rules of [Terraform floors in examples](#terraform-floors-in-examples). An entry with any other move is not judged this way either: a new or changed upper bound, a lowered floor, a floor that crosses a major version, `configuration_aliases`, and a constraint that is no literal. A trigger with no `constraint` or no `floor_move`, as from a run file of an older step, and a provider whose source the step could not read stay unknown too. A trigger that carries another category among `also_categories` stays an unknown for that category. [review-run.sh](review-run.sh) writes `floors` from the schema pass's `versions.json` and `missing.json` ([schema-pass.md](schema-pass.md#output)): an entry for each directory and provider whose `minimum` and `old_floor` both exist, an entry with `old_floor_none` for each with a `minimum` and `old_floor_none`, which the schema pass writes at deep, and an unread entry for each one with `unresolved` or `old_floor_unresolved`, an `old_floor` with no `minimum`, or a source outside the grammar, and no `floors` at all when that would be more than 256 entries, bound to the head and the merge base the depth was bound to. A `floors` object of another shape is a refused input: other keys, a SHA that is not 40 lowercase hex, more than 256 entries, a `dir` that is not `.` or a relative path in one spelling, a `provider` that is not `<namespace>/<name>` or null, a version that is not `x.y.z` or null, a `read` that is not a boolean, a `read` true with a null provider, a null `floor`, or a null `old_floor` without `old_floor_none`, an `old_floor_none` that is not `no_entry` or `no_lower_bound` or sits beside an `old_floor`, or one directory and provider listed twice. The body counts the judged triggers in one line under the behaviour evidence line, the `behaviour-floor-judged` row of [comment-format.md](comment-format.md#host-render-strings).
 
+### Which directory a compatibility finding affects
+
+The guards for Terraform floors in examples, undemonstrated features and identical plans use the same rule. A `compat.*` finding counts **everywhere** unless the host knows its path. Compare the finding's module-relative `file` byte for byte with the trigger files and with `versions.tf` in each floor directory under the module root. Use only floors bound to the reviewed head and merge base. Remove the module root prefix from those repository-relative paths. Never infer a path from another finding.
+
+- An exact file match counts only in that file's directory. Only an exact file match can name the provider trigger for the exception below.
+- A directory with a known file anywhere below it counts in that directory and its descendants. Match whole path segments.
+- Every other path, including `.`, counts in every directory. Keep the finding as written in the comment.
+
 ### Terraform floors in examples
 
 A change that raises or adds `required_version` in an example has no level of the ladder and no other rule to judge it: Check A judges the root and the submodules, never an example, and `floors` holds providers alone. What the change can break is that example, so the example's own plan judges it. The engine marks such a trigger only when it was given the whole repository at both revisions and no configuration there loads the example as a module ([behaviour-pass.md](behaviour-pass.md#example-floors)). [behaviour-pass.sh](behaviour-pass.sh) then marks it `example_floor`, with the example's directory, when the plan coverage says that this example is `planned` or `planned-no-changes` at the pinned head: `init` and `plan` both refuse a Terraform release the constraint does not allow.
@@ -128,7 +136,7 @@ The host reads the mark per trigger and records the trigger as judged by the exa
 - its state is `unverifiable`, its category is `provider-version-floor-change` and it has no `also_categories`;
 - the run is not a triage run, the plan pass ran and there is no module root prefix;
 - the run file's `coverage` names that very example in `planned`, the examples whose own plan at the head succeeded, and the depth does not put it out of scope;
-- no `compat.*` finding, at any severity, has a file in the example's directory.
+- no `compat.*` finding, at any severity, [counts in the example's directory](#which-directory-a-compatibility-finding-affects).
 
 Otherwise the trigger stays an unknown at rule 4: a plan that failed, with the same error at the merge base too, was skipped, was not reached or is missing, an example the run did not select or that is out of scope, a refuted trigger, a binary without the feature, and a run from the files list. Another example's plan never counts. Another example not planned is an unknown of its own and leaves this trigger judged.
 
@@ -143,9 +151,7 @@ The host reads the mark per trigger and records the trigger as undemonstrated, w
 - its state is `unverifiable` and it is marked `unexercised`;
 - the run is not a triage run, the plan pass ran, the plan coverage is `complete`, and the depth puts no example out of scope;
 - its category and every one of its `also_categories` is `dynamic-block-change` or `unclassified-change`;
-- the trigger's directory has no `compat.*` finding, or meets the one exception below.
-
-For both marks, a `compat.*` finding counts in every directory if its file does not identify one directory unambiguously. This includes the module root `.`, a path with an empty or `.` segment, and a path equal to the module root prefix or starting with that prefix and a slash. A `..` segment already makes the input invalid. An ambiguous file cannot name the provider trigger for the exception. Keep the finding as written in the comment.
+- no `compat.*` finding [counts in the trigger's directory](#which-directory-a-compatibility-finding-affects), or the directory meets the one exception below.
 
 The exception applies to both `unexercised` and `identical`. It changes only the last condition and requires all three checks below.
 

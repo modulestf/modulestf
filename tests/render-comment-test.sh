@@ -3493,7 +3493,7 @@ t_ux_compat_low() { t_ux_keep . "$(cmpx compat.expression-behaviour-changed LOW 
 ordinary_case "undemonstrated: a compat LOW in another file of the directory keeps the triggers unknowns" t_ux_compat_low
 t_ux_compat_med() { render "$(cmpx compat.default-changed MEDIUM main.tf)" "" "" "$(RUX cm)"; [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && grep -qE '^- Behaviour change at `main\.tf:266`' "$O/comment.md"; }
 ordinary_case "undemonstrated: a compat MEDIUM keeps the triggers in section 5" t_ux_compat_med
-t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
+t_ux_compat_far() { render "$(cmpx compat.expression-behaviour-changed LOW modules/a/main.tf)" "" "" "$(RUX cf '.behaviour.triggers += [(.behaviour.triggers[0] | .id = "T-003" | .file = "modules/a/main.tf" | .state = "inert" | del(.unexercised))]')"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
 ordinary_case "undemonstrated: a compat finding in another module directory does not stop the clearing" t_ux_compat_far
 t_ux_one() { render "$NONE" "" "" "$(RUX o '.behaviour.triggers[1] |= del(.unexercised)')"; [ "$(rule)" = 4 ] && grep -qF 'Not demonstrated: `main.tf:266`' "$O/comment.md" && grep -qE '^- Behaviour change at `main\.tf:267`' "$O/comment.md"; }
 if ordinary_cases; then
@@ -3512,8 +3512,8 @@ mutate "any category cleared" 's/and \(\[\.category, \(\.also_categories \/\/ \[
 mutate "a literal argument change cleared" 's/def demo_categories: \["dynamic-block-change"/def demo_categories: ["literal-argument-change", "dynamic-block-change"/' t_ux_lit
 mutate "the merged categories not read" 's/\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - demo_categories/[.category] - demo_categories/' t_ux_also
 mutate "a triage run accepted" 's/\(\(\$run\.triage \| not\) and \$run\.plan_ran/(\$run.plan_ran/' t_ux_triage
-mutate "a compat finding at LOW ignored" 's/\[\.\[\] \| select\(\.rule_id \| startswith\("compat\."\)\)\n/[.[] | select(.severity != "LOW" and (.rule_id | startswith("compat.")))\n/' t_ux_compat_low
-mutate "only a compat finding at the same file read" 's/or \(\.file \| file_dir\) == \(\$t\.file \| file_dir\)/or .file == \$t.file/' t_ux_compat_low
+mutate "a compat finding at LOW ignored" 's/\[\$findings\[\] \| select\(\.rule_id \| startswith\("compat\."\)\)\n/[\$findings[] | select(.severity != "LOW" and (.rule_id | startswith("compat.")))\n/' t_ux_compat_low
+mutate "only a compat finding at the same file read" 's/\$by_dir\[\$t.file \| file_dir\] as \$compat/(\$by_dir[\$t.file | file_dir] | map(select(.file == \$t.file))) as \$compat/' t_ux_compat_low
 mutate "cleared triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or same_ok) | not)), .claims/' t_ux
 mutate "cleared triggers listed as not verified" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or same_ok) | not))/' t_ux
 mutate "rule 7 not reached by undemonstrated coverage" 's/ or \.undemonstrated > 0 or / or /' t_ux
@@ -3646,7 +3646,7 @@ pair_gap() { # run update [, findings update]
 t_pair_rule() { pair_gap . '.[0].rule_id = "compat.default-changed"'; }
 t_pair_sev() { pair_gap . '.[0].severity = "MEDIUM"'; }
 t_pair_extra() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "compat.default-changed" | .file = "main.tf")]'; }
-t_pair_file() { pair_gap . '.[0].file = "other.tf"'; }
+t_pair_file() { pair_gap . '.[0].file = "variables.tf"'; }
 t_pair_a() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "review.check-not-run" | .source = "host" | .subject = "compat.provider-floor-raised@.")]'; }
 t_pair_b() { pair_gap . '. += [(.[0] | .id = "F-002" | .rule_id = "review.check-not-run" | .source = "host" | .subject = "coverage.argument-unexposed@.")]'; }
 t_pair_scope() { pair_gap ".depth = $(dep focused '.examples_out_of_scope = []')"; }
@@ -3735,32 +3735,70 @@ ambiguous_path() {
   done
 }
 t_amb_prefix() { ambiguous_path modules/x/main.tf; }
-t_amb_dots() { ambiguous_path ././main.tf; }
-t_amb_slash() { ambiguous_path modules//other/main.tf; }
-t_amb_equal() { ambiguous_path modules/x; }
-t_amb_near() {
-  render "$(cmpx compat.default-changed LOW modules/xy/main.tf)" "$(host near '.prefix = "modules/x"')" "" "$(RID near)"
-  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$IDL" "$O/comment.md"
+ordinary_case "a repeated module prefix counts against both marks with and without a raise" t_amb_prefix
+if ordinary_cases; then refused "a compatibility path with a parent segment" "$(cmpx compat.default-changed LOW modules/../main.tf)"; fi
+
+# Read the three guards together. Each row gives the finding's file and the
+# positions of the triggers whose marks still count. A prefix rules out the
+# example floor independently, so also exercise the empty prefix.
+t_compat_paths() {
+  rjq -ne > /dev/null 'include "render-comment";
+    {status:"ran", triggers:[
+      {file:"modules/a/main.tf", identical:["examples/complete"]},
+      {file:"modules/a/sub/variables.tf", unexercised:true},
+      {file:"modules/ab/main.tf", unexercised:true},
+      {file:"examples/complete/versions.tf", example_floor:"examples/complete"},
+      {file:"modules/a/other.tf", unexercised:true}
+    ] | map(. + {state:"unverifiable", category:"unclassified-change"})} as $b
+    | {behaviour:$b, plan_ran:true, coverage:{class:"complete", planned:["examples/complete"]}} as $r
+    | all([
+        ["modules/a/main.tf", [1,2,3]], ["modules/a", [2,3]], ["modules", [3]],
+        ["examples/complete", [0,1,2,4]], ["examples", [0,1,2,4]],
+        ["Modules/a/main.tf", []], ["modules%2Fa/main.tf", []], ["modules/a /main.tf", []],
+        ["modules/a/unknown.tf", []], ["modules/a/", []], [".", []],
+        ["././main.tf", []], [".//main.tf", []], ["modules//other/main.tf", []],
+        ["modules/X/main.tf", [], "modules/x"], [" ./main.tf", [], "modules/x"],
+        ["modules/x", [], "modules/x"], ["modules/a/main.tf", [1,2], "modules/x"]
+      ][];
+      . as [$file, $want, $prefix]
+      | judge([{file:$file, rule_id:"compat.default-changed", severity:"LOW"}]; $r; {prefix:($prefix // "")}; {})
+      | [.triggers | to_entries[] | select(.value | same_ok or demo_ok or example_floor_ok) | .key] == $want)'
 }
-t_amb_floor() {
-  render "$(cmpx compat.provider-floor-raised LOW modules/x/versions.tf)" "$(host nested '.prefix = "modules/x"')" "" \
-    "$(pair_run '.behaviour.triggers[].file |= "modules/x/" + . | .floors.dirs[0].dir = "modules/x/modules/x"')"
+t_compat_floors() {
+  rjq -ne > /dev/null 'include "render-comment";
+    {prefix:"modules/x", head_sha:"h", merge_base:"m"} as $h
+    | {triggers:[{file:"main.tf"},{file:"sub/main.tf"}]} as $b
+    | all([
+        ["modules/x/sub", "sub/versions.tf", "h", "m", [0,1]],
+        ["modules/x", "versions.tf", "h", "m", [1,0]],
+        ["modules/x/sub", "modules/x/sub/versions.tf", "h", "m", [1,1]],
+        ["modules/xy/sub", "modules/xy/sub/versions.tf", "h", "m", [1,1]],
+        ["modules/x/sub", "sub/versions.tf", "other", "m", [1,1]],
+        ["modules/x/sub", "sub/versions.tf", "h", "other", [1,1]]
+      ][];
+      . as [$dir, $file, $head, $base, $want]
+      | $b | compat_by_dir([{file:$file,rule_id:"compat.default-changed"}];
+          {floors:{head_sha:$head, base_sha:$base, dirs:[{dir:$dir}]}}; $h)
+      | [(.["."] | length), (.sub | length)] == $want)'
+}
+t_compat_root() {
+  render "$(cmpx compat.default-changed LOW .)" "" "" "$(RID root '.behaviour.triggers[].file |= "modules/a/" + .')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(rg -c '^- Behaviour change at ' "$O/comment.md")" = 2 ]
 }
-ordinary_case "a repeated module prefix counts against both marks with and without a raise" t_amb_prefix
-ordinary_case "dot segments count against both marks with and without a raise" t_amb_dots
-ordinary_case "an empty segment counts against both marks with and without a raise" t_amb_slash
-ordinary_case "the module prefix alone cannot name a file" t_amb_equal
-ordinary_case "an unrelated module name starting with the same letters stays separate" t_amb_near
-ordinary_case "a repeated prefix cannot supply the finding for the exception" t_amb_floor
-ordinary_case "a dot followed by an empty segment counts everywhere" ambiguous_path .//main.tf
-if ordinary_cases; then refused "a compatibility path with a parent segment" "$(cmpx compat.default-changed LOW modules/../main.tf)"; fi
-mutate "a repeated module prefix ignored" 's/ and \(startswith\(\$prefix \+ "\/"\) \| not\)//' t_amb_prefix
-mutate "a path equal to the module prefix taken" 's/\. != \$prefix and //' t_amb_equal
-mutate "a partial segment taken as the module prefix" 's/startswith\(\$prefix \+ "\/"\)/startswith(\$prefix)/' t_amb_near
-mutate "dot segments ignored by the directory guard" 's/canon_path and \(\$prefix/plain_path and (\$prefix/' t_amb_dots
-mutate "empty segments ignored by the directory guard" 's/canon_path and \(\$prefix/(plain_path and all(split("\/")[]; . != ".")) and (\$prefix/' t_amb_slash
-mutate "ambiguous paths supply the exception" 's/then \. else \.file = null end\]/then . else . end]/' t_amb_floor
+ordinary_case "a compatibility finding at the module root keeps submodule marks open" t_compat_root
+mutate "the module root protects only root marks" 's/else \{\} end\] as \$scopes/elif \$path == "." then {file, dir:"."} else {} end] as \$scopes/' t_compat_root
+ordinary_case "only host files and their directory trees confine compatibility findings for all three marks" t_compat_paths
+ordinary_case "only bound versions files under the module root confine compatibility findings" t_compat_floors
+mutate "an unknown path confined to its apparent directory" 's/else \{\} end\] as \$scopes/else {file, dir:(.file | file_dir)} end] as \$scopes/' t_amb_prefix
+mutate "known trigger files ignored" 's/\[\$files\[\] \| select\(canon_path\)\]/[]/' t_compat_paths
+mutate "a file finding counts in every directory" 's/then \.dir == \$d\n/then true\n/' t_compat_paths
+mutate "a directory without known files trusted" 's/elif any\(\$known\[\]; startswith\(\$path \+ "\/"\)\)/elif true/' t_compat_paths
+mutate "a directory finding misses the directory itself" 's/then \$d == \$tree or /then /' t_compat_paths
+mutate "a directory finding misses descendants" 's/or \(\$d \| startswith\(\$tree \+ "\/"\)\)//' t_compat_paths
+mutate "a directory finding reaches a sibling" 's/startswith\(\$tree \+ "\/"\)/startswith(\$tree)/' t_compat_paths
+mutate "a floor from outside the module taken" 's/ select\(startswith\(\$root\)\) \| ltrimstr/ ltrimstr/' t_compat_floors
+mutate "a floor path left repository relative" 's/ \| ltrimstr\(\$root\) \]\)/ ])/' t_compat_floors
+mutate "unbound floors used to locate findings" 's/select\(floors_bound\(\.; \$h\)\)/select(. != null)/' t_compat_floors
 
 # The warning describes the comparison across the whole run, wherever the
 # floor moved and whether or not a compatibility finding names the move.
@@ -3991,7 +4029,7 @@ if ordinary_cases; then
   refused "a floors entry read with no provider" "$NONE" "" "" "$(RFL b9 ".floors = $FLR | .floors.dirs[0].provider = null")"
 fi
 t_fl_base() { t_fl_unread ".floors = $FLR | .floors.base_sha = \"$HEAD\""; }
-mutate "floors of another merge base accepted" 's/\n       and \$h\.merge_base != null and \$fl\.base_sha == \$h\.merge_base\)/)/' t_fl_base
+mutate "floors of another merge base accepted" 's/\n       and \$h\.merge_base != null and \$fl\.base_sha == \$h\.merge_base//' t_fl_base
 t_fl_read_noversion() { render "$NONE" "" "" "$(RFL b10 ".floors = $FLU | .floors.dirs[0].read = true")"; [ "$ST" = 2 ]; }
 mutate "a floors entry read with no versions accepted" 's/and \(\(\.read \| not\) or \(\.provider != null and \.floor != null and \(\.old_floor != null or has\("old_floor_none"\)\)\)\)/and true/' t_fl_read_noversion
 # A provider the base did not bound, by no entry or no lower bound, is an explicit none: read at its
@@ -4769,7 +4807,7 @@ mutate "an example both planned and not planned accepted" 's/ and all\(\.\[\]; \
 mutate "an example planned twice accepted" 's/\n              and length == \(unique \| length\) and all\(\.\[\]; \. as \$d/\n              and all(.[]; . as \$d/' t_xf_list
 mutate "an example floor that names another example accepted" 's/\.example_floor == \(\.file \| split\("\/"\) \| \.\[:-1\] \| join\("\/"\)\) and/true and/' t_xf_path
 mutate "an example floor judged with its own example out of scope" 's/ and \(\$out \| index\(\$d\) == null\)//' t_xf_scope
-mutate "an example floor judged beside a compat finding" 's/\n             and \(any\(\$findings\[\]; \(\.rule_id \| startswith\("compat\."\)\) and \(\.file \| file_dir\) == \$d\) \| not\)\n/\n/' t_xf_compat
+mutate "an example floor judged beside a compat finding" 's/and \$by_dir\[\$d\] == \[\]//' t_xf_compat
 mutate "an example floor judged under a module root prefix" 's/ or \(\$run\.plan_ran \| not\) or \$h\.prefix != ""/ or (\$run.plan_ran | not)/' t_xf_prefix
 mutate "rule 7 not reached by an example floor" 's/ or \.example_floors > 0 or / or /' t_xf
 mutate "an example floor on a provider accepted" 's/and \.constraint == "terraform" and \(\.file/and (.file/' t_xf_con

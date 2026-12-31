@@ -469,11 +469,12 @@ fdots="$(listf m-dots '.[0].file = "././main.tf"')"
 fslash="$(listf m-slash '.[0].file = "modules//main.tf"')"
 fnested="$(listf m-nested '.[0] |= (.rule_id = "compat.provider-floor-raised" | .severity = "LOW" | .file = "modules/x/main.tf")')"
 nested_advice() {
-  [ "$(rc_of checker "$fnested")" = 0 ] && rg -Fq 'note F-001 file: check that the path starts at the module root' <<< "$(said "$fnested")"
+  [ "$(rc_of checker "$fnested")" = 0 ] && rg -Fq 'note F-001 file: check that the path starts at the module root. Omit the repository path to that root, but keep a correct subdirectory' <<< "$(said "$fnested")"
 }
-nested_advice; check "a nested compatibility path gets advice to omit the repository prefix" $?
+nested_advice; check "a nested compatibility path gets advice to keep a correct subdirectory" $?
 mutate "dot segments passed" 's/any\(\. == "" or \. == "\."\)/any(. == "")/' 'rejects "$fdots"'
 mutate "empty segments passed" 's/any\(\. == "" or \. == "\."\)/any(. == ".")/' 'rejects "$fslash"'
+mutate "advice to keep a subdirectory dropped" 's/, but keep a correct subdirectory//' nested_advice
 mutate "nested path advice dropped" 's/elif \(\.file \| plain_path and contains/elif false and (.file | plain_path and contains/' nested_advice
 mutate "the path test dropped" 's/bad\(\(\.file \| plain_path \| not\)/bad(false/' \
   'rejects "$fpath"'

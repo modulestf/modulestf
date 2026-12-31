@@ -579,11 +579,13 @@ def file_dir: split("/") | .[:-1] | join("/") | if . == "" then "." else . end;
 # not say it: ">= 5.90" to ">= 5.96" is 5.90.0 to 6.0.0 when no 5.96 was published.
 def floor_in_major: .old_floor != null and .floor != null
   and ([.old_floor, .floor] | map(split(".") | map(tonumber)) | .[0][0] == .[1][0] and .[0] < .[1]);
+def floors_bound($fl; $h):
+  $fl != null and $fl.head_sha == $h.head_sha
+       and $h.merge_base != null and $fl.base_sha == $h.merge_base;
 def mark_floors($findings; $run; $h):
   if . == null or .status != "ran" then . else
     ($run.floors // null) as $fl | $h.prefix as $p
-    | ($fl != null and $fl.head_sha == $h.head_sha
-       and $h.merge_base != null and $fl.base_sha == $h.merge_base) as $bound
+    | floors_bound($fl; $h) as $bound
     # The files of the triggers not known to be on required_version, one entry per trigger.
     | [.triggers[] | select(.category == "provider-version-floor-change" and .constraint != "terraform") | .file] as $pf
     | .triggers |= map(. as $t
@@ -597,18 +599,39 @@ def mark_floors($findings; $run; $h):
           then . + {floor: true} else . end)
   end;
 
+# Index compatibility findings once for all three plan guards. Triggers and findings
+# are module-relative. Only bound floors can add repository-relative versions.tf files.
+# A directory or an unknown path can block a mark but cannot name a floor trigger.
+def compat_by_dir($findings; $run; $h):
+  (if $h.prefix == "" then "" else $h.prefix + "/" end) as $root
+  | [.triggers[]?.file] as $files
+  | ([$files[] | select(canon_path)] +
+     [ $run.floors | select(floors_bound(.; $h)) | .dirs[].dir
+       | if . == "." then "versions.tf" else . + "/versions.tf" end
+       | select(startswith($root)) | ltrimstr($root) ]) as $known
+  | [$findings[] | select(.rule_id | startswith("compat."))
+     | .file as $path
+     | if ($path | IN($known[])) then {file, rule_id, severity, dir: ($path | file_dir)}
+       elif any($known[]; startswith($path + "/")) then {tree: $path}
+       else {} end] as $scopes
+  | reduce ($files | map(file_dir) | unique[]) as $d ({};
+      .[$d] = [$scopes[] | .tree as $tree
+               | select(if .file != null then .dir == $d
+                        elif $tree != null then $d == $tree or ($d | startswith($tree + "/"))
+                        else true end)]);
+
 # A Terraform floor in an example (verdict.md, Terraform floors in examples): behaviour-pass.sh marked
 # the trigger from the engine's output and the plan coverage. The run file is held to the same again:
 # the plan pass ran, its coverage names that very example as planned, which no example that failed as it
 # did at the base or was never selected is, the example is not out of scope, there is no module root
 # prefix, and no compat.* finding, at any severity, sits in its directory. mark_floors never clears
 # such a trigger: it is on required_version.
-def mark_example_floors($findings; $run; $h):
+def mark_example_floors($by_dir; $run; $h):
   if . == null or .status != "ran" or $run.triage or ($run.plan_ran | not) or $h.prefix != "" then . else
     ($run.coverage.planned // []) as $planned | ($run.depth.examples_out_of_scope // []) as $out
     | .triggers |= map((.example_floor // null) as $d
         | if $d != null and ($planned | index($d) != null) and ($out | index($d) == null)
-             and (any($findings[]; (.rule_id | startswith("compat.")) and (.file | file_dir) == $d) | not)
+             and $by_dir[$d] == []
           then . + {example_floor_judged: true} else . end)
   end;
 def example_floor_count: if . == null then 0 else [.triggers[] | select(example_floor_ok)] | length end;
@@ -627,25 +650,17 @@ def beside_raise($compat; $findings; $run; $h; $dir; $triggers):
          and all($run.floors.dirs[] | select(.dir == ($dir | repo_path($h.prefix)));
                  .read and (.provider | IN($moves[].constraint))));
 
-# Only a canonical module-relative file can confine a compatibility finding
-# to one directory or name the floor trigger. Keep the original for the body.
-def compat_files($prefix):
-  [.[] | select(.rule_id | startswith("compat."))
-   | if (.file | canon_path and ($prefix == "" or (. != $prefix and (startswith($prefix + "/") | not))))
-     then . else .file = null end];
-
 # Both marks require the whole selection and the same compatibility check. Only
 # identical can also cover an added resource, and only on its own.
 def demo_categories: ["dynamic-block-change", "unclassified-change"];
 def same_categories: ["dynamic-block-change", "unclassified-change"];
-def mark_undemonstrated($findings; $run; $h):
+def mark_undemonstrated($by_dir; $findings; $run; $h):
   if . == null or .status != "ran" then . else
     (($run.triage | not) and $run.plan_ran and $run.coverage.class == "complete"
      and (($run.depth.examples_out_of_scope // []) == [])) as $whole
-    | ($findings | compat_files($h.prefix)) as $files
     | .triggers as $triggers
     | .triggers |= map(. as $t
-        | [$files[] | select(.file == null or (.file | file_dir) == ($t.file | file_dir))] as $compat
+        | $by_dir[$t.file | file_dir] as $compat
         | if $whole and .state == "unverifiable" and .unexercised == true
              and ([.category, (.also_categories // [])[]] - demo_categories == [])
           then {demo: true}
@@ -661,7 +676,9 @@ def mark_undemonstrated($findings; $run; $h):
 # Every reading that clears or refutes a trigger, in the render's order, on the module-relative findings.
 def judge($findings; $run; $h; $checks):
   behaviour_of($run) | with_reported($findings) | mark_tests($run.tests) | mark_ci($checks)
-  | mark_floors($findings; $run; $h) | mark_example_floors($findings; $run; $h) | mark_undemonstrated($findings; $run; $h);
+  | compat_by_dir($findings; $run; $h) as $by_dir
+  | mark_floors($findings; $run; $h) | mark_example_floors($by_dir; $run; $h)
+  | mark_undemonstrated($by_dir; $findings; $run; $h);
 def demo_count: if . == null then 0 else [.triggers[] | select(demo_ok)] | length end;
 def same_count: if . == null then 0 else [.triggers[] | select(same_ok)] | length end;
 # A covered trigger that adds or removes a resource (verdict.md, Added resources): the plan shows the
