@@ -4118,7 +4118,7 @@ mutate "the conflict rationale under a confirmed REQUEST_CHANGES" 's/conflict_on
 mutate "the rule 3 guard of a conflict alone dropped" 's/ and ladder\.rule == 3\n/\n/' t_mc_hold
 mutate "a conflict beside a reviewer's request for changes read as a conflict alone" 's/def conflict_only: \.signals\.mergeability == "fail" and ladder\.rule == 3\n  and \(\(\.signals\.mergeability = "pass" \| ladder\)\.verdict != "block"\)/def conflict_only: .signals.mergeability == "fail" and ladder.rule == 3 and (.findings | known_medium | not)/' t_mc_review
 mutate "the rebase item dropped" 's/then "todo-rebase" else/then "todo-mergeability" else/' t_mc_alone
-mutate "the conflict verdict line dropped" 's/if \$conflict then tx\("verdict-conflict"\) else //; s/ \| verdict_line end\) \+ "\*\*"\]/ | verdict_line) + "**"]/' t_mc_alone
+mutate "the conflict verdict line dropped" 's/if \$conflict then tx\("verdict-conflict"\) elif \$dc then/if \$dc then/' t_mc_alone
 
 # --- Binary resolution of rule 4 (verdict.md, Binary Resolution): every unknown left at rule 4 is
 # yes or no. All yes is approve with nits, proposing COMMENT; one no is not approved, proposing
