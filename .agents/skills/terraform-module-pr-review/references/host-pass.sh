@@ -39,6 +39,16 @@
 #       files.json, by the same rules. Prints "plan accepted" and exits 0, or
 #       "plan rejected: <reason>" and exits 1. Exit 2 is a usage error.
 #
+#   host-pass.sh accept --prior <dir> --findings <file> --host <host.json> --checks <dir> --run <file>
+#       --assessment <file> --repo <owner/name> --pr <number> --head <sha> --base <sha> --out <dir>
+#       Renders the review to post from the host's inputs with render-comment.sh, into a new
+#       directory --out: comment.md, findings.json and result.json. --findings is the merged list
+#       the render takes, module-relative and with explains. Before it renders it checks what the
+#       render cannot: the host record is of this request, the prior passes its check, and after
+#       an incremental one the carried findings, which it adds itself, and the scope (host-pass.md,
+#       Incremental Review). Prints "findings accepted: full|incremental" last and exits 0, or
+#       "findings rejected: <reason>" and exits 1 with no --out.
+#
 # Environment: GH_TOKEN, a read-only token. run also needs openssl for the block suffix. Exit 2 is a usage error or a refused
 # input; nothing is written. No check name or status context reaches the output.
 set -uo pipefail
@@ -1027,69 +1037,62 @@ cmd_record() {
   echo "record: $(wc -c < "$out" | tr -d ' ') characters, $(jq 'length' "$findings") findings"
 }
 
-cmd_accept() {
-  local prior="" findings="" result="" rules="" run=""
+cmd_accept() { # the review to post, rendered from the host's inputs; a full prior adds and checks nothing more
+  local prior="" findings="" host="" checks="" run="" assessment="" out="" repo="" pr="" head="" base="" k
   while [ $# -gt 0 ]; do
     case "$1" in
-      --prior) prior="${2-}"; shift 2 || die "--prior needs a value" ;;
-      --run) run="${2-}"; shift 2 || die "--run needs a value"; [ -n "$run" ] || die "--run needs a value" ;;
-      --findings) findings="${2-}"; shift 2 || die "--findings needs a value" ;;
-      --result) result="${2-}"; shift 2 || die "--result needs a value" ;;
-      --rules) rules="${2-}"; shift 2 || die "--rules needs a value" ;;
+      --prior | --findings | --host | --checks | --run | --assessment | --out | --repo | --pr | --head | --base)
+        [ $# -ge 2 ] || die "$1 needs a value"; printf -v "${1#--}" '%s' "$2"; shift 2 ;;
       *) die "unexpected argument" ;;
     esac
   done
-  [ -f "$rules" ] && [ ! -L "$rules" ] || die "--rules must be the rule facts file"
+  for k in prior findings host checks run assessment out repo pr head base; do [ -n "${!k}" ] || die "--$k is required"; done
+  [[ "$repo" =~ $repo_re ]] || die "--repo must be owner/name"
+  [[ "$pr" =~ ^[1-9][0-9]{0,9}$ ]] || die "--pr must be a number"
+  [[ "$head" =~ $sha_re ]] && [[ "$base" =~ $sha_re ]] || die "--head and --base must be 40 lowercase hex characters"
+  case "$out" in /?*) ;; *) die "--out must be an absolute path" ;; esac
+  [ ! -e "$out" ] && [ ! -L "$out" ] || die "the output directory already exists"
   reject() { echo "findings rejected: $1"; exit 1; }
-  [ -f "$findings" ] && [ ! -L "$findings" ] || reject "no findings file"
-  [ "$(wc -c < "$findings")" -le "$CAP" ] || reject "over the size cap"
-  IJ -e 'include "incremental"; findings_list(true)' "$findings" > /dev/null 2>&1 || reject "the findings do not match the contract"
-  local head
-  head="$(jq -r '.head_sha' "$result" 2> /dev/null)"
+  local rules="$HERE/../../terraform-module-reviewer/references/rule-facts.md" w stage mode carry msg
+  ACC_W="" ACC_STAGE="" # read by the trap, which runs when this function's own variables are gone
+  # The host record is the one of the request; the render holds it to the head alone.
+  for k in "$host" "$findings"; do
+    [ -f "$k" ] && [ ! -L "$k" ] && [ "$(wc -c < "$k")" -le "$CAP" ] || reject "the host record or the findings are not a regular file within the size cap"
+  done
+  IJ -e -s --arg head "$head" 'include "host-records"; length == 1 and (.[0] | valid_host($head))' "$host" > /dev/null 2>&1 ||
+    reject "the host record is not valid for this head"
+  jq -e --arg repo "$repo" --argjson pr "$pr" --arg base "$base" '.repo == $repo and .number == $pr and .base_sha == $base' "$host" > /dev/null ||
+    reject "the host record is of another repository, pull request or base"
   # A subshell: check_prior defines its own reject, which returns where this one exits.
   ( check_prior "$prior" "$head" ) > /dev/null || reject "the prior directory did not pass its check"
-  local verdict reg nr=false r7=false
-  verdict="$(jq -r '.verdict' "$result")"
-  # The render's run file, when given: a plan or ladder step recorded as not run (host-pass.md).
-  if [ -n "$run" ]; then
-    [ -f "$run" ] && [ ! -L "$run" ] && [ "$(wc -c < "$run")" -le "$CAP" ] || reject "the run file is not a regular file within its cap"
-    nr="$(IJ 'include "incremental"; if type == "object" then step_not_run else error("no object") end' "$run" 2> /dev/null)" &&
-      case "$nr" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
-    # The render's own grammar, so no key it would refuse, such as a mark of its own, is read here.
-    jq -e -L "$HERE" 'include "render-comment"; valid_run' "$run" > /dev/null 2>&1 || reject "the run file does not fit its grammar"
-    # A rule 7 cause of the run file: the render never approves beside one (verdict.md, The Ladder).
-    r7="$(jq -L "$HERE" 'include "render-comment"; run_rule7_cause' "$run" 2> /dev/null)" &&
-      case "$r7" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
-    # A rule 4 unknown in no yes class (verdict.md, Binary Resolution), read by the render's own def.
-    if [ "$nr" = false ]; then
-      nr="$(jq -L "$HERE" --slurpfile f "$findings" --arg head "$head" 'include "render-comment"; accept_no_unknown($f[0]; $head)' "$run" 2> /dev/null)" &&
-        case "$nr" in true | false) ;; *) false ;; esac || reject "the run file could not be read for rule 4"
-    fi
+  w="$(mktemp -d "${TMPDIR:-/tmp}/host-pass.XXXXXX")" || die "no work directory"
+  ACC_W="$w"; trap 'rm -rf -- "$ACC_W" ${ACC_STAGE:+"$ACC_STAGE"}' EXIT
+  mode="$(jq -r '.mode' "$prior/meta.json")"
+  if [ "$mode" = incremental ]; then
+    carry="$(carry_map "$rules")" && [ "$carry" != "{}" ] || reject "no carry column"
+    IJ -e --argjson carry "$carry" 'include "incremental"; carried_ok($carry)' "$prior/carried.json" > /dev/null 2>&1 ||
+      reject "a carried finding is not of a file rule"
+    IJ -e -s 'include "render-comment"; length == 1 and (.[0] | valid_findings)' "$findings" > /dev/null 2>&1 ||
+      reject "the findings do not fit the merged findings schema"
+    IJ --argjson carry "$carry" --slurpfile c "$prior/carried.json" --slurpfile m "$prior/meta.json" --slurpfile h "$host" '
+      include "incremental";
+      $h[0].prefix as $p | if $h[0].merge_base != $m[0].previous_merge_base then error("merge base") else . end
+      | ($c[0] | map(.file |= rel($p))) as $carried | [$m[0].scope[] | rel($p)] as $scope
+      | if any($carried[].file, $scope[]; . == null) then error("prefix") else . end
+      | with_carried($carried; $carry; $scope)' "$findings" > "$w/merged.json" 2> /dev/null || reject "the prior does not fit the host record"
+    jq -e '.outside | not' "$w/merged.json" > /dev/null || reject "a finding outside the scope of an incremental review"
+    jq '.findings' "$w/merged.json" > "$w/findings.json" || die "cannot write the findings"
+    findings="$w/findings.json"
   fi
-  # The registry as render-comment.sh reads it, from the same rule-facts.md (verdict.md).
-  reg="$(jq -c -R -s -L "$HERE" 'include "render-comment"; registry_ids | select(length > 0)' "$rules" 2> /dev/null)" &&
-    [ -n "$reg" ] || reject "the rule facts file holds no rule"
-  IJ -e --arg v "$verdict" --argjson reg "$reg" --argjson nr "$nr" --argjson r7 "$r7" 'include "incremental"; host_verdict_run($v; $reg; $nr; $r7) == $v' "$findings" > /dev/null 2>&1 ||
-    reject "the verdict does not follow from the findings"
-  if [ "$(jq -r '.mode' "$prior/meta.json")" = full ]; then echo "findings accepted: full"; return 0; fi
-  local carry
-  carry="$(carry_map "$rules")" || reject "no carry column"
-  IJ -e --slurpfile c "$prior/carried.json" --slurpfile m "$prior/meta.json" --argjson carry "$carry" '
-    include "incremental";
-    (map(canon)) as $all
-    | all($c[0][]; canon as $x | ([$all[] | select(. == $x)] | length) == 1)' "$findings" > /dev/null 2>&1 ||
-    reject "a carried finding is missing, changed or repeated"
-  IJ -e --argjson carry "$carry" 'include "incremental"; carried_ok($carry)' "$prior/carried.json" > /dev/null 2>&1 ||
-    reject "a carried finding is not of a file rule"
-  IJ -e --slurpfile c "$prior/carried.json" --slurpfile m "$prior/meta.json" --argjson carry "$carry" '
-    include "incremental";
-    ($c[0] | map(canon)) as $carried
-    | all(.[] | select((canon | IN($carried[])) | not);
-          # A rule the table does not name is never, as prior takes it (host-pass.md).
-          carry_kind($carry) as $k
-          | $k == "never" or ($k == "file" and (.file | IN($m[0].scope[]))))' "$findings" > /dev/null 2>&1 ||
-    reject "a finding outside the scope of an incremental review"
-  echo "findings accepted: incremental"
+  # The verdict, the body and the findings are the render's alone. They appear at --out together or not at all.
+  stage="$out.tmp"; mkdir -- "$stage" 2> /dev/null || die "the output directory cannot be made"
+  ACC_STAGE="$stage"; mkdir "$w/run"
+  msg="$(bash "$HERE/render-comment.sh" --head "$head" --findings "$findings" --host "$host" --checks "$checks" --run "$run" \
+    --assessment "$assessment" --run-dir "$w/run" --out "$stage" 2>&1)" ||
+    reject "the render refused the input: $(printf '%s\n' "$msg" | tail -n 1 | tr -cd '[:print:]' | cut -c1-300)"
+  mv -- "$stage" "$out" || die "the output directory cannot be made"
+  printf '%s\n' "$msg"
+  echo "findings accepted: $mode"
 }
 
 cmd_incremental() { # --records <dir> --prior <dir>: the incremental lines into task.md

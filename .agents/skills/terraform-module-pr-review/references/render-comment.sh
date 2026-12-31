@@ -118,8 +118,7 @@
 #   Its section 5 line names the limit; it is still a rule 4 unknown. A version floor trigger may carry
 #   "constraint": "terraform", "<namespace>/<name>" or "provider" (behaviour-pass.md, The Run Object);
 #   without it Check A's reading clears nothing. One on a provider carries "floor_move", "raised" or
-#   "other", and only "raised" is cleared. The run file may carry "prefix", the module root prefix of
-#   host.json, any other refused: host-pass.sh accept --run reads it, since it has no host.json.
+#   "other", and only "raised" is cleared.
 #   A Terraform floor in an example may carry "example_floor", the example's directory, when that
 #   example planned at the head. The run file's coverage must name it too, in the optional "planned", the
 #   examples whose own plan succeeded (verdict.md, Terraform floors in examples): then it is no rule 4
@@ -209,8 +208,6 @@ one "$run" render-comment valid_run || die "the run file does not fit its gramma
 RJ -e -n --slurpfile r "$run" --slurpfile h "$host" \
   'include "render-comment"; ($r[0] | has("depth") | not) or ($r[0].depth | depth_bound($h[0]))' > /dev/null 2>&1 \
   || die "the run file's depth is not bound to this head and host.json's merge base"
-RJ -e -n --slurpfile r "$run" --slurpfile h "$host" '($r[0] | has("prefix") | not) or $r[0].prefix == $h[0].prefix' \
-  > /dev/null 2>&1 || die "the run file's prefix is not host.json's"
 RJ -e -n --slurpfile f "$findings" --slurpfile r "$run" 'include "render-comment"; claims_consistent($f[0]; $r[0])' \
   > /dev/null 2>&1 || die "a claim.* finding with no refuted state in the behaviour object"
 one "$findings" render-comment band_ok || die "$(RJ -n -r 'include "render-comment"; tx("refuse-band")')"

@@ -268,8 +268,7 @@ def cnr_count: ([.[] | select(.kind != "prose-truncated")] | length) + (if any(.
 # finding is eligible when its rule may explain, it sits at the trigger's file and line, every id
 # it explains is of this one trigger, and its digest is the trigger's. Out-of-set ids and
 # ineligible findings are ignored; partial or stale coverage leaves the trigger unverifiable.
-def explains_at($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line;
-def eligible($t): explains_at($t)
+def eligible($t): (.rule_id | explaining_rule) and .file == $t.file and .line == $t.line
   and (.explains // []) != [] and ([.explains[] | split("|")[0]] | unique) == [$t.id]
   and .evidence_digest == $t.evidence_digest;
 
@@ -478,9 +477,7 @@ def decided($findings; $ds):
 
 def valid_run:
   type == "object"
-  # The module root prefix, as host.json has it; render-comment.sh refuses another one.
-  and ((has("prefix") | not) or .prefix == "" or (.prefix | type == "string" and canon_path and . != "."))
-  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "prefix", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
+  and ((keys - ["behaviour", "depth", "earlier", "examples", "floors", "nonhcl", "owner_decisions", "plan_mode", "profile", "skipped_files", "tests"]) == ["counts", "coverage", "format", "plan_ran", "triage", "verify_gaps"])
   and ((has("earlier") | not) or (.earlier | valid_earlier))
   and ((has("owner_decisions") | not) or (.owner_decisions | valid_owner_decisions))
   # The reviewer's profile line, as the run checked it against its handover.
@@ -614,9 +611,7 @@ def mark_undemonstrated($findings; $run):
              and $nocompat
           then . + {same: true} else . end)
   end;
-# Every reading that clears or refutes a trigger, in the render's order, on the module-relative
-# findings. The render calls it with the host file and the checks; host-pass.sh accept, through
-# run_no_unknown, with what the run file says of them, so the two never read a trigger by two rules.
+# Every reading that clears or refutes a trigger, in the render's order, on the module-relative findings.
 def judge($findings; $run; $h; $checks):
   behaviour_of($run) | with_reported($findings) | mark_tests($run.tests) | mark_ci($checks)
   | mark_floors($findings; $run; $h) | mark_example_floors($findings; $run; $h) | mark_undemonstrated($findings; $run);
@@ -626,18 +621,6 @@ def same_count: if . == null then 0 else [.triggers[] | select(same_ok)] | lengt
 # resource plans, not that existing callers get what they had, so it keeps the verdict off rule 8.
 def added_ok: .state == "covered" and any(.category, (.also_categories // [])[]; . == "resource-added-or-removed");
 def added_count: if . == null then 0 else [.triggers[] | select(added_ok)] | length end;
-# A rule 7 cause the render reads from the run file alone (verdict.md, The Ladder): a covered
-# trigger that adds or removes a resource, an unexercised, identical or example floor trigger, a trigger outside
-# Terraform that is not inert (nonhcl_cap), or covered skips of a change that is not inert. With
-# any of them the render never approves; host-pass.sh accept --run refuses an approve beside one. Input: the run file. It may be true where the render reads the cause
-# as an unknown instead, which is no approval either.
-# One trigger that is such a cause.
-def rule7_trigger: added_ok or .unexercised == true or (.identical | type == "array")
-  or has("example_floor")
-  or (.state != "inert" and any(.category, (.also_categories // [])[]; . == "non-hcl-dependency"));
-def run_rule7_cause: behaviour_of(.) as $b
-  | ($b != null and $b.status == "ran" and any($b.triggers[]; rule7_trigger))
-    or (((.coverage.covered_skips // []) != []) and (.coverage.inert | not) and ($b | triggers_inert | not));
 # A location is a code span; under --links (link_base set) a link to the file at the head when
 # the path is in the allowed set, and is not the module root `.`, so the URL holds no character the pull request could choose.
 def link_base: $ARGS.named.link_base // "";
@@ -1209,7 +1192,7 @@ def profile_lines($run): if $run | has("profile") then [tx("profile-line"; $run.
 # Rule 4 per depth (verdict.md): an example out of scope by the run's depth is no verification gap
 # and no example not planned, and at light the plan pass is out of scope, so no example is
 # unplanned; the depth lines list them instead. A plan step recorded as not run stays, whatever
-# the scope, as host-pass.sh accept --run reads it: it fails closed.
+# the scope: it fails closed.
 def scoped_run: if has("depth") | not then . else .depth.examples_out_of_scope as $o
   | .verify_gaps |= map(select(.dir | IN($o[]) | not))
   | .coverage.unplanned |= map(select((.dir | IN($o[]) | not) or (.reason | IN(plan_not_run_reasons[]))))
@@ -1658,48 +1641,13 @@ def nonhcl_lines($nh):
 # under examples/ is no class of its own: the module can load it, and a literal of example code the
 # classifier seals as caller code is already inert outside a module root prefix.
 
-# The unknowns the run file alone shows to be no, on the scoped run file and the findings. The render
-# and host-pass.sh accept read this one def, and it clears a trigger by judge, as the render does. $h
-# holds head_sha, merge_base and prefix. Two readings need what accept does not have, and are taken at
-# their best, so the def is never stricter than the render: the check runs that gate a change outside
-# Terraform, and what a finding explains, which findings.json does not carry (could_report).
-def could_report($findings): . as $t | .complete == true and (.outstanding // []) != [] and has("evidence_digest")
-  and any($findings[]; explains_at($t) and (has("explains") | not));
-def run_no_unknown($findings; $h):
-  . as $run | judge($findings; $run; $h; {runs: 1, jobless: []}) as $b | ($run.coverage.covered_skips // []) as $cs
-  | $run.triage or skipped_gap > 0 or plan_not_run_gap > 0 or $run.verify_gaps != []
-  or any($findings[]; .rule_id | IN(gap_rules[]))
-  or ($b != null and ($b.status != "ran" or $b.capped > 0
-       or any($b.claims[]; .state == "unverifiable")
-       or ($b | behaviour_refuted) > 0
-       or any($b.triggers[]; .state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)
-            and (could_report($findings) | not))))
-  # an example not planned, where the render needs plan coverage, that the module profile does not
-  # clear (nonhcl_of), with no witness entry or a witness list whose shape the render refuses
-  or (($run.coverage.inert | not) and ($b | triggers_inert | not)
-      and ([nonhcl_of({run: $run, host: $h}; {findings: $findings, signals: {}, triage: false, gaps: 0}; $b; [])[].dir] as $nh
-      | [$run.coverage.unplanned[] | select(.dir as $d | $nh | index($d) == null)] as $open
-      | $open != [] and ((skips_shape($run; $h) | not)
-           or any($open[]; . as $x | any($cs[]; .dir == $x.dir and entry_reason == $x.reason) | not))));
-
-# host-pass.sh accept: the run file as it came, the findings of findings.json, whose files are
-# repository-relative, and the head of result.json. The run file says the rest: the merge base its
-# depth is bound to, else the one its evidence names, and the module root prefix. A run file under a
-# prefix that does not say so clears no floor here.
-def module_path($p): if $p == "" then . elif . == $p then "." elif startswith($p + "/") then .[($p | length) + 1:] else . end;
-def accept_no_unknown($findings; $head):
-  scoped_run
-  | {head_sha: $head, merge_base: (.depth.binding.merge_base? // .floors.base_sha? // .nonhcl.base_sha? // .coverage.skip_base_sha?), prefix: (.prefix // "")} as $h
-  | run_no_unknown($findings | map(.file |= module_path($h.prefix)); $h);
-
 def binary_yes($in; $l; $b; $cov; $nh):
   $in.run as $run | $in.host as $h | $run.coverage as $c
   | ([$cov[].dir] + [$nh[].dir]) as $gone
   | (if $c.inert then [] else [$c.unplanned[] | select(.dir as $d | $gone | index($d) | not)] end) as $open
   | ($c.covered_skips // []) as $cs
   | skips_shape($run; $h) as $bound
-  | ($run | run_no_unknown($l.findings; $h) | not)
-  and ($run.triage | not) and $run.plan_ran
+  | ($run.triage | not) and $run.plan_ran
   and (any($l.signals[]; . == "unknown") | not)
   and (any($l.findings[]; .rule_id | IN(gap_rules[])) | not)
   and $l.unregistered == [] and $l.skipped == 0 and ($run | plan_not_run_gap) == 0

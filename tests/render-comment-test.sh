@@ -292,53 +292,6 @@ t_bad_fenced() { t_bad_registry fenced; }
 t_bad_link; check "unregistered rule: a registry that is a symbolic link is refused" $?
 t_bad_empty; check "unregistered rule: an empty registry is refused" $?
 t_bad_fenced; check "unregistered rule: rows outside the registry table register nothing, so the render is refused" $?
-# host-pass.sh accept checks the rendered verdict with host_verdict after any prior: the same
-# registry rule, read from the same rule-facts.md, so an unregistered HIGH or CRITICAL passes.
-PRIOR="$TMP/prior-full"; mkdir -p "$PRIOR"
-jq -n --arg h "$HEAD" '{format: 1, mode: "full", reason: "no-record", head: $h, previous_head: null,
-  previous_merge_base: null, depth: 0, last_full: "2026-11-14T00:00:00Z", scope: [],
-  metrics: {changed_since: 0, changed_total: 0, commits: 0, pages: 0}}' > "$PRIOR/meta.json"
-for x in carried carried-task scope-task; do echo '[]' > "$PRIOR/$x.json"; done
-HPA="$REF/host-pass.sh"
-accept() { bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$1" --rules "${2:-$RF}"; }
-t_accept() { # severity [rule] -> the render accepted by host-pass.sh accept
-  render "$(one "${2:-structure.third-party-promotion}" "$1" a.tf 3 "S." "F.")"
-  [ "$ST" = 0 ] && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
-}
-t_accept_high() { t_accept HIGH; }
-t_accept_crit() { t_accept CRITICAL compat.made-up-break; }
-t_accept_high; check "accept: a render with an unregistered HIGH is accepted after a prior" $?
-t_accept_crit; check "accept: a render with an unregistered compat CRITICAL is accepted after a prior" $?
-t_accept MEDIUM structure.grouping; check "accept: a render with a registry MEDIUM is still accepted" $?
-t_accept_low() { t_accept LOW && [ "$(jq -r .verdict "$O/result.json")" = "approve with nits" ]; }
-t_accept_low; check "accept: a render with an unregistered LOW, approve with nits, is accepted after a prior" $?
-t_accept_forged() { # an approval beside an unregistered HIGH does not follow from the findings
-  render "$(one structure.third-party-promotion HIGH a.tf 3 "S." "F.")"
-  jq '.verdict = "approve"' "$O/result.json" > "$TMP/forged.json" &&
-    [ "$(accept "$TMP/forged.json")" = "findings rejected: the verdict does not follow from the findings" ]
-}
-t_accept_forged; check "accept: approve beside an unregistered HIGH is rejected" $?
-t_accept_norules() {
-  render "$NONE"; printf 'no table\n' > "$TMP/norules.md"
-  [ "$(accept "$O/result.json" "$TMP/norules.md")" = "findings rejected: the rule facts file holds no rule" ]
-}
-t_accept_norules; check "accept: a rules file with no registry row is rejected" $?
-# After an incremental prior accept checks the verdict first (host-pass.md, Incremental Review).
-IPRIOR="$TMP/prior-inc"; mkdir -p "$IPRIOR"
-jq -n --arg h "$HEAD" --arg b "$BASE" '{format: 1, mode: "incremental", reason: "ok", head: $h,
-  previous_head: $b, previous_merge_base: $b, depth: 1, last_full: "2026-11-14T00:00:00Z", scope: ["main.tf"],
-  metrics: {changed_since: 1, changed_total: 1, commits: 1, pages: 1}}' > "$IPRIOR/meta.json"
-CARRIED='{"file": "outside.tf", "line": 1, "rule_id": "structure.missing-description", "severity": "LOW", "summary": "S.", "suggested_fix": "F."}'
-printf '[%s]\n' "$CARRIED" > "$IPRIOR/carried.json"; cp "$IPRIOR/carried.json" "$IPRIOR/carried-task.json"
-echo '["main.tf"]' > "$IPRIOR/scope-task.json"
-inc() { # verdict, findings as JSON objects without id -> the accept line
-  printf '%s\n' "${@:2}" | jq -s 'to_entries | map(.value + {id: ("F-00\(.key + 1)")})' > "$TMP/inc-f.json"
-  jq -n --arg h "$HEAD" --arg v "$1" '{head_sha: $h, verdict: $v}' > "$TMP/inc-r.json"
-  bash "$HPA" accept --prior "$IPRIOR" --findings "$TMP/inc-f.json" --result "$TMP/inc-r.json" --rules "$RF"
-}
-INSCOPE='{"file": "main.tf", "line": 2, "rule_id": "structure.missing-description", "severity": "LOW", "summary": "T.", "suggested_fix": "G."}'
-t_inc_verdict() { [ "$(inc approve "$CARRIED" "$INSCOPE")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_inc_verdict; check "accept incremental: an approval beside LOW findings is rejected" $?
 ladder "a patch unavailable" "not approved COMMENT" 4 "$NONE" "$(host pu '.could_not_run = [{kind: "patch-unavailable", path: "main.tf"}]')"
 ladder "an example not verified" "not approved COMMENT" 4 "$NONE" "" "" "$(runf gap '.verify_gaps = [{dir: "examples/complete", reason: "not run: environment"}]')"
 grep -qxF -- '- Verification of `examples/complete`: not run: environment.' "$O/comment.md"; check "ladder: the unverified example is listed in section 5" $?
@@ -1143,21 +1096,6 @@ mutate "the classifier cap counted among the changes not verified" 's/unverifiab
 mutate "skipped files no cause outside the COMPACT table" 's/ or \$l\.skipped > 0 or / or /' t_skipped_clean
 mutate "unregistered rules not counted as gaps" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run/ + (\$in.run/' t_unreg
 mutate "the registry read from every table row" 's/\| if \$h == null then \[\] else/| if true then [\$l[] | capture("^\\\\| `(?<id>" + rule_pat + ")` \\\\|") | .id] else/' t_bad_fenced
-mutate_hp() { # name, perl substitution on host-pass.sh, incremental.jq and render-comment.jq, case function
-  local d="$TMP/muthp-$oc/terraform-module-pr-review/references" keep="$HPA" before="$fails"; mkdir -p "$d"
-  cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$REF/host-records.jq" "$d/"
-  perl -0pi -e "$2" "$d/host-pass.sh" "$d/incremental.jq" "$d/render-comment.jq"
-  if cmp -s "$d/host-pass.sh" "$REF/host-pass.sh" && cmp -s "$d/incremental.jq" "$REF/incremental.jq" && cmp -s "$d/render-comment.jq" "$REF/render-comment.jq"; then
-    check "self-check: $1 (the mutation changed nothing)" 1; return
-  fi
-  HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$keep"; fails="$before"
-  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
-}
-mutate_hp "accept without the registry" 's/host_verdict_run\(\$v; \$reg; \$nr; \$r7\)/host_verdict_known(\$v)/' t_accept_high
-mutate_hp "host_verdict reading unregistered rules" 's/map\(select\(\(\.rule_id \| IN\(\$reg\[\]\)\) or \.severity == "LOW"\)\) as \$k/. as \$k/' t_accept_crit
-mutate_hp "host_verdict holding an unregistered LOW as an unknown" 's/ or \.severity == "LOW"\)\) as \$k/)) as \$k/' t_accept_low
-mutate_hp "the verdict check skipped" 's/\|\|\n    reject "the verdict does not follow from the findings"/|| true/' t_inc_verdict
-mutate_hp "the prior check run in the same shell" 's/\( check_prior "\$prior" "\$head" \)/check_prior "\$prior" "\$head"/' t_accept_forged
 mutate "unplanned examples left out of the ladder" 's/ or \.unplanned_open > 0//' t_cov_rule
 mutate "unplanned example names left out of section 5" 's/\| tx\("unplanned-name"; \{dir\}\)\]/| empty]/' t_cov_rule
 t_rule0() { render "$(pair compat.type-narrowed CRITICAL structure.docs-contradict-code HIGH)"; [ "$(rule)" = 1 ]; }
@@ -2714,42 +2652,18 @@ t_nr_ladder() {
 t_nr_ladder; check "not run: a ladder step not run is a step that did not run, rule 4, even for an inert change" $?
 refused "a plan step not run for a token outside the list" "$NONE" "" "" "$(runf nrp-bad '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: lunch"}]}')"
 refused "a ladder step not run for a token outside the list" "$NONE" "" "" "$(runf nrl-bad '.behaviour = {status: "not-run", reason: "ladder not run: lunch", triggers: [], claims: [], capped: 0}')"
-t_nr_accept() { # accept --run: an approval over a not-run step does not follow; inconclusive does
-  render "$NONE" "" "" "$(runf nra ".coverage = {class: \"none\", inert: true, unplanned: $NRP}")" &&
-    [ "$(accept "$O/result.json")" = "findings accepted: full" ] || return 1
-  local r="$TMP/run-nra.json" ok
-  ok="$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$r")"
-  jq '.verdict = "approve"' "$O/result.json" > "$TMP/nra-forged.json"
-  [ "$ok" = "findings accepted: full" ] &&
-    [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$TMP/nra-forged.json" --rules "$RF" --run "$r")" = "findings rejected: the verdict does not follow from the findings" ] &&
-    [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$TMP/nra-forged.json" --rules "$RF" --run "$RUNF")" = "findings accepted: full" ] &&
-    printf '{}{}' > "$TMP/nra-two.json" &&
-    [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$TMP/nra-two.json")" = "findings rejected: the run file is not a JSON object" ]
-}
-t_nr_accept; check "not run: accept --run takes the inconclusive render and refuses an approval over a step not run" $?
 mutate "a plan step not run not counted as a gap" 's/\(\$in\.run \| skipped_gap\) \+ \(\$in\.run \| plan_not_run_gap\) \+ /(\$in.run | skipped_gap) + /' t_nr_plan_inert
 mutate "the inert line kept beside a plan step not run" 's/\$run\.coverage\.inert and \(\$run \| plan_not_run_gap\) == 0 and/\$run.coverage.inert and/' t_nr_plan_inert
 mutate "the plan not run reasons dropped" 's/\] \+ plan_not_run_reasons \+ \["plan pass skipped/, "plan pass skipped/' t_nr_plan
 mutate "the ladder not run reasons dropped" 's/ \+ \(not_run_tokens \| map\("ladder not run: " \+ \.\)\);/;/' t_nr_ladder
-mutate_hp "accept --run not read" 's/host_verdict_run\(\$v; \$reg; \$nr; \$r7\)/host_verdict(\$v; \$reg)/' t_nr_accept
-mutate_hp "accept --run not reading a plan step not run" 's/startswith\("plan pass not run: "\)/startswith("plan pass never: ")/; s/    if \[ "\$nr" = false \]; then\n.*?\n    fi\n//s;' t_nr_accept
-# The ladder reason read by accept --run, a plan step not run kept whatever the depth's scope and
-# read the same by accept, a cause outside the COMPACT table beside a truncated description alone,
+# A plan step not run kept whatever the depth's scope, a cause outside the COMPACT table beside a
+# truncated description alone,
 # and the What to do count: one gap for an inert change, the examples alone for one that is not.
-t_nr_accept_ladder() {
-  render "$NONE" "" "" "$(runf nral '.coverage = {class: "none", inert: true, unplanned: [{dir: "examples/a", reason: "no AWS profile named"}]}
-    | .behaviour = {status: "not-run", reason: "ladder not run: sandbox", triggers: [], claims: [], capped: 0}')"
-  [ "$(rule)" = 4 ] || return 1
-  jq '.verdict = "approve"' "$O/result.json" > "$TMP/nral-forged.json"
-  [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$TMP/nral-forged.json" --rules "$RF" --run "$TMP/run-nral.json")" = "findings rejected: the verdict does not follow from the findings" ]
-}
-t_nr_accept_ladder; check "not run: accept --run refuses an approval over a ladder step not run" $?
-t_nr_scope() { # focused, the one not-run example out of scope: still rule 4, and accept --run agrees
+t_nr_scope() { # focused, the one not-run example out of scope: still rule 4
   render "$NONE" "" "" "$(rund nrsc focused '.examples_out_of_scope = ["examples/a"]' '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: disk"}]}')"
-  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF -- '- 1 example was not planned: plan pass not run: disk.' "$O/comment.md" &&
-    [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$TMP/run-nrsc.json")" = "findings accepted: full" ]
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF -- '- 1 example was not planned: plan pass not run: disk.' "$O/comment.md"
 }
-t_nr_scope; check "not run: a plan step not run stays an unknown when its examples are out of scope, and accept --run agrees" $?
+t_nr_scope; check "not run: a plan step not run stays an unknown when its examples are out of scope" $?
 t_nr_light() { render "$NONE" "" "" "$(rund nrli light . '.coverage = {class: "none", inert: false, unplanned: [{dir: "examples/a", reason: "plan pass not run: time"}]}')"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ]; }
 t_nr_light; check "not run: a plan step not run stays an unknown at light" $?
 t_nr_cut() { # inert change, plan step not run, description cut: the cut alone would be COMPACT
@@ -2769,15 +2683,11 @@ t_nr_todo() {
   [ "$(rule)" = 4 ] && grep -qxF -- '- 2 checks could not run; see Checks that could not run.' "$O/comment.md"
 }
 t_nr_todo; check "not run: What to do counts the examples alone for a change that is not inert" $?
-t_nr_run_empty() { render "$NONE"; bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "" > /dev/null 2>&1; [ $? = 2 ]; }
-t_nr_run_empty; check "not run: accept --run with an empty value is a usage error" $?
 mutate "a plan step not run dropped by the scope" 's/ or \(\.reason \| IN\(plan_not_run_reasons\[\]\)\)//' t_nr_scope
 mutate "a plan step not run dropped at light" 's/then \.coverage\.unplanned \|= map\(select\(\.reason \| IN\(plan_not_run_reasons\[\]\)\)\) else/then .coverage.unplanned = [] else/' t_nr_light
 mutate "a plan step not run admitted to COMPACT" 's/ or \$l\.skipped > 0 or \(\$run \| plan_not_run_gap\) > 0\)\}/ or \$l.skipped > 0)}/' t_nr_cut
 mutate "a plan step not run left out of the What to do count" 's/ \+ \(if \$l\.unplanned_open == 0 then \$in\.run \| plan_not_run_gap else 0 end\)//' t_nr_todo_inert
 mutate "a plan step not run counted beside its examples" 's/\(if \$l\.unplanned_open == 0 then \$in\.run \| plan_not_run_gap else 0 end\)/(\$in.run | plan_not_run_gap)/' t_nr_todo
-mutate_hp "accept --run not reading a ladder step not run" 's/\n  or \(\(\.behaviour\.reason\? \/\/ ""\) \| type == "string" and startswith\("ladder not run: "\)\);/;/; s/    if \[ "\$nr" = false \]; then\n.*?\n    fi\n//s;' t_nr_accept_ladder
-mutate_hp "accept --run taking an empty value" 's/; \[ -n "\$run" \] \|\| die "--run needs a value" ;;/ ;;/' t_nr_run_empty
 
 # --- At light the host writes "plan pass skipped at light depth": no unknown, no advice; at any
 # other depth, or with no depth, a refused input.
@@ -3203,11 +3113,10 @@ t_ux() {
   render "$NONE" "" "" "$(RUX f)"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
     && grep -qxF "$UNDEMO" "$O/comment.md" && grep -qxF "$UXRAT" "$O/comment.md" && uxsec | cmp -s - "$TMP/want-ux.txt" \
-    && ! grep -qF '### Checks that could not run' "$O/comment.md" && ! grep -qxF '### What to do' "$O/comment.md" \
-    && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+    && ! grep -qF '### Checks that could not run' "$O/comment.md" && ! grep -qxF '### What to do' "$O/comment.md"
 }
-t_ux; check "undemonstrated: unexercised triggers alone are approve with nits, STANDARD, listed as information byte for byte, accepted by host-pass.sh" $?
-t_ux_low() { render "$UXL" "" "" "$(RUX l)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]; }
+t_ux; check "undemonstrated: unexercised triggers alone are approve with nits, STANDARD, listed as information byte for byte" $?
+t_ux_low() { render "$UXL" "" "" "$(RUX l)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt"; }
 t_ux_low; check "undemonstrated: an examples.feature-undemonstrated LOW anywhere is an ordinary LOW beside them" $?
 t_ux_keep() { # run update [findings] -> rule 4, the triggers in section 5, nothing cleared
   render "${2:-$NONE}" "" "" "$(RUX "k$oc" "$1")"
@@ -3281,10 +3190,9 @@ t_id() {
   render "$NONE" "" "" "$(RID f)"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
     && grep -qxF "$IDL" "$O/comment.md" && grep -qxF "$IDRAT" "$O/comment.md" && idsec | cmp -s - "$TMP/want-id.txt" \
-    && ! grep -qF '### Checks that could not run' "$O/comment.md" && ! grep -qxF '### What to do' "$O/comment.md" \
-    && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+    && ! grep -qF '### Checks that could not run' "$O/comment.md" && ! grep -qxF '### What to do' "$O/comment.md"
 }
-t_id; check "identical: identical triggers alone are approve with nits, STANDARD, listed with their examples byte for byte, accepted by host-pass.sh" $?
+t_id; check "identical: identical triggers alone are approve with nits, STANDARD, listed with their examples byte for byte" $?
 t_id_keep() { # run update [findings] -> rule 4, the trigger in section 5, nothing cleared
   render "${2:-$NONE}" "" "" "$(RID "k$oc" "$1")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qE '^- Behaviour change at `variables\.tf:40` \([a-z-]+\): not verified\.$' "$O/comment.md" \
@@ -3319,10 +3227,9 @@ WANT
 t_id_res() {
   render "$NONE" "" "" "$(RID res '.behaviour.triggers[1].category = "resource-added-or-removed"')"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
-    && grep -qxF "$IDL" "$O/comment.md" && idsec | cmp -s - "$TMP/want-id-res.txt" \
-    && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+    && grep -qxF "$IDL" "$O/comment.md" && idsec | cmp -s - "$TMP/want-id-res.txt"
 }
-t_id_res; check "identical: a new resource marked identical is approve with nits, STANDARD, listed with its examples, accepted by host-pass.sh" $?
+t_id_res; check "identical: a new resource marked identical is approve with nits, STANDARD, listed with its examples" $?
 t_id_resalso() {
   render "$NONE" "" "" "$(RID resa '.behaviour.triggers[1] |= (.category = "resource-added-or-removed" | .also_categories = ["unclassified-change"])')"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qE '^- Behaviour change at `main\.tf:9` \([a-z-]+\): not verified\.$' "$O/comment.md" \
@@ -3367,9 +3274,9 @@ WANT
 t_ad() {
   render "$NONE" "" "" "$(RAD f)"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
-    && cmp -s "$O/comment.md" "$TMP/want-ad.md" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+    && cmp -s "$O/comment.md" "$TMP/want-ad.md"
 }
-t_ad; check "added resources: a covered resource-added-or-removed trigger alone is approve with nits, COMMENT, STANDARD, byte for byte, accepted by host-pass.sh" $?
+t_ad; check "added resources: a covered resource-added-or-removed trigger alone is approve with nits, COMMENT, STANDARD, byte for byte" $?
 t_ad_also() { render "$NONE" "" "" "$(RAD a '.behaviour.triggers[0] |= (.category = "unclassified-change" | .also_categories = ["resource-added-or-removed"])')"; [ "$(rule)" = 7 ] && grep -qxF "$ADRAT" "$O/comment.md"; }
 t_ad_also; check "added resources: a covered trigger with the category merged in reads the same way" $?
 t_ad_other() { render "$NONE" "" "" "$(RAD o '.behaviour.triggers[0].category = "dynamic-block-change"')"; [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] && ! grep -qF 'Added or removed:' "$O/comment.md"; }
@@ -3388,47 +3295,6 @@ mutate "the added rationale dropped" 's/\n    elif \$r == 7 and \(any\(\$f\[\]; 
 mutate "the added section dropped" 's/     \+ section\("Resources added or removed"/     + [] + section("dropped"/' t_ad
 mutate "the What to do section kept for added resources" 's/ or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/ or \$l.identical > 0 or \$l.nonhcl_cap) and \$items == []/' t_ad
 mutate "COMPACT taken beside added resources" 's/\n  and \$l\.added == 0\n/\n/' t_ad_tier
-
-# --- accept --run and the rule 7 causes of the run file (render-comment.jq run_rule7_cause): the
-# render never approves beside a covered added or removed resource, an unexercised or identical
-# trigger, or covered skips of a change that is not inert, so accept refuses a forged approve.
-acc7() { # run file, verdict -> ACC, the accept line for no finding and that verdict; renders in this shell so oc counts
-  render "$NONE"; jq --arg v "$2" '.verdict = $v' "$O/result.json" > "$TMP/acc7-$oc.json"
-  ACC="$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$TMP/acc7-$oc.json" --rules "$RF" --run "$1")"
-}
-REJ='findings rejected: the verdict does not follow from the findings'
-acc7_caps() { acc7 "$1" approve; [ "$ACC" = "$REJ" ] || return 1; acc7 "$1" "approve with nits"; [ "$ACC" = "findings accepted: full" ]; }
-ACS='.coverage += {covered_skips: [{dir: "examples/x", gate: "G1", path: "main.tf", witnesses: [{attribute: "x", example: "examples/y", address: "aws_x.this"}]}],
-  skip_head_sha: "'"$HEAD"'", skip_base_sha: "'"$BASE"'"}'
-t_acc7_added() { acc7_caps "$(RAD acc)"; }
-t_acc7_added; check "accept --run: a forged approve over a covered added resource is refused, approve with nits taken" $?
-t_acc7_ux() { acc7_caps "$(RUX acc)"; }
-t_acc7_ux; check "accept --run: a forged approve over unexercised triggers is refused" $?
-t_acc7_id() { acc7_caps "$(RID acc)"; }
-t_acc7_id; check "accept --run: a forged approve over identical triggers is refused" $?
-t_acc7_skip() { acc7_caps "$(runf acs "$ACS")"; }
-t_acc7_skip; check "accept --run: a forged approve over covered skips is refused" $?
-t_acc7_inert() { acc7 "$(runf acsi "$ACS | .coverage.inert = true")" approve; [ "$ACC" = "findings accepted: full" ]; }
-t_acc7_inert; check "accept --run: covered skips of an inert change do not refuse an approve" $?
-t_acc7_tinert() { acc7 "$(runf acst "$ACS"' | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "wrapper-change", state: "inert"}]')" approve; [ "$ACC" = "findings accepted: full" ]; }
-t_acc7_tinert; check "accept --run: covered skips beside triggers all inert do not refuse an approve" $?
-t_acc7_plain() { acc7 "$(runf acsp '.behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", state: "covered"}]')" approve; [ "$ACC" = "findings accepted: full" ]; }
-t_acc7_plain; check "accept --run: a covered trigger of another category does not refuse an approve" $?
-t_acc7_nonhcl() { acc7_caps "$(runf acsn '.behaviour.triggers = [{id: "T-001", file: "lambda/app.py", line: 1, category: "non-hcl-dependency", state: "unverifiable"}]')"; }
-t_acc7_nonhcl; check "accept --run: a forged approve over a trigger outside Terraform is refused" $?
-t_acc7_nonhcl_also() { acc7_caps "$(runf acsna '.behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "covered"}]')"; }
-t_acc7_nonhcl_also; check "accept --run: a forged approve over a trigger merged with one outside Terraform is refused" $?
-mutate_hp "accept --run not reading the rule 7 causes" 's/host_verdict_run\(\$v; \$reg; \$nr; \$r7\)/host_verdict_run(\$v; \$reg; \$nr)/' t_acc7_added
-mutate_hp "the rule 7 cause not capping an approve" 's/if \$cause and \. == "approve" then/if false then/' t_acc7_added
-mutate_hp "a covered added resource not a rule 7 cause" 's/def rule7_trigger: added_ok or \.unexercised/def rule7_trigger: .unexercised/' t_acc7_added
-mutate_hp "an unexercised trigger not a rule 7 cause" 's/ or \.unexercised == true or \(\.identical/ or (.identical/' t_acc7_ux
-mutate_hp "an identical trigger not a rule 7 cause" 's/ or \(\.identical \| type == "array"\)\n/\n/' t_acc7_id
-mutate_hp "covered skips not a rule 7 cause" 's/\(\(\(\.coverage\.covered_skips \/\/ \[\]\) != \[\]\)/((false)/' t_acc7_skip
-mutate_hp "covered skips of an inert change a rule 7 cause" 's/ and \(\.coverage\.inert \| not\) and \(\$b \| triggers_inert/ and (\$b | triggers_inert/' t_acc7_inert
-mutate_hp "covered skips beside inert triggers a rule 7 cause" 's/ and \(\$b \| triggers_inert \| not\)\);/);/' t_acc7_tinert
-mutate_hp "a trigger outside Terraform not a rule 7 cause" 's/\n  or \(\.state != "inert" and any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "non-hcl-dependency"\)\);/;/' t_acc7_nonhcl
-mutate_hp "a merged trigger outside Terraform not a rule 7 cause" 's/any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "non-hcl-dependency"\)/any(.category; . == "non-hcl-dependency")/' t_acc7_nonhcl_also
-mutate_hp "any covered trigger a rule 7 cause" 's/def added_ok: \.state == "covered" and any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "resource-added-or-removed"\);/def added_ok: .state == "covered";/' t_acc7_plain
 
 # --- Recorded exceptions join the covered skips (verdict.md, Covered safety-gate skips): a
 # runner-mode run whose every unplanned example is a recorded exception witnessed by a planned
@@ -3613,93 +3479,6 @@ t_unreg_beside; check "known MEDIUM: an unregistered MEDIUM beside a registered 
 mutate "an unregistered MEDIUM counted as a known blocker" 's/def ladder_read\(\$reg\): registered\(\$reg\) or \.severity == "LOW";/def ladder_read(\$reg): true;/' t_unreg_alone
 mutate "an unregistered MEDIUM not counted as an unknown" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run\.verify_gaps/ + (\$in.run.verify_gaps/' t_unreg_alone
 mutate "a review.* MEDIUM counted as a known blocker" 's/and \(\.rule_id \| startswith\("review\."\) \| not\)\);/);/' t_pm_unknown
-
-# --- host-pass.sh accept after a prior review: its host_verdict (incremental.jq) must agree with
-# the render's ladder on every new rung, or the rendered review is rejected and never posted.
-# The prior is a full one, so accept reaches the verdict check and stops there.
-ACCP="$TMP/prior-full"; mkdir -p "$ACCP"
-for x in carried carried-task scope-task; do echo '[]' > "$ACCP/$x.json"; done
-jq -n --arg h "$HEAD" '{format: 1, mode: "full", reason: "first-review", head: $h, previous_head: null,
-  previous_merge_base: null, depth: 0, last_full: "2026-01-01T00:00:00Z", scope: [],
-  metrics: {changed_since: 0, changed_total: 0, commits: 0, pages: 0}}' > "$ACCP/meta.json"
-RULESF="$SRC/.agents/skills/terraform-module-reviewer/references/rule-facts.md"
-HPA="$REF/host-pass.sh" # swapped for a mutated copy by acc_mutate
-acc() { # the last render's findings and verdict -> accept's status
-  bash "$HPA" accept --prior "$ACCP" --findings "$O/findings.json" --result "$O/result.json" --rules "$RULESF" 2>&1 | grep -qx 'findings accepted: full'
-}
-acc_case() { # name, case function: the case renders, then accept takes its verdict
-  "$2" > /dev/null 2>&1; local s=$?
-  check "accept: $1" "$([ "$s" = 0 ] && acc; echo $?)"
-}
-acc_case "a known MEDIUM over unknowns, block at rule 6" t_km
-acc_case "a known MEDIUM over unresolved threads, block at rule 6" t_km_threads
-acc_case "a jobless Checks signal alone, approve with nits" t_jobless
-acc_case "a jobless Checks signal with a LOW, approve with nits" t_jobless_low
-acc_case "a floor trigger cleared by its finding, approve with nits" t_fl_finding
-acc_case "a floor trigger cleared by the floors read, approve" t_fl_read
-acc_case "covered gate skips with no finding, approve with nits" t_cov_rule8
-acc_case "a covered recorded exception, approve with nits" t_cov_exc
-acc_case "a covered design skip, approve with nits" t_cov_des
-acc_case "a covered design skip beside a covered gate skip, approve with nits" t_cov_des_mixed
-acc_case "a covered design skip beside a covered recorded exception, approve with nits" t_cov_des_exc
-acc_case "a covered refused-host design skip, approve with nits" t_cov_ref
-acc_case "a MEDIUM review.path-missing beside an unknown, inconclusive" t_pm_unknown
-acc_case "a MEDIUM review.verification-incomplete, inconclusive" t_bvi
-acc_case "an unregistered MEDIUM alone, inconclusive" t_unreg_alone
-acc_case "an unregistered MEDIUM beside a registered MEDIUM, block at rule 6" t_unreg_beside
-t_acc_disputed() { render "$(f review.tool-disputed LOW a.tf 1 "S." "F." | list accdisp)"; [ "$(verdict)" = "approve APPROVE" ]; }
-acc_case "a disputed note alone, approve" t_acc_disputed
-t_acc_low_disputed() { render "$(pair structure.grouping LOW review.tool-disputed LOW)"; [ "$(rule)" = 7 ]; }
-acc_case "a LOW and a note disputing it, approve with nits" t_acc_low_disputed
-t_acc_crit_ref() { render "$(f compat.expression-behaviour-changed CRITICAL main.tf 2 "S." "F." | list acccr)" "" "" "$BREF"; [ "$(rule)" = 1 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
-acc_case "a CRITICAL compat finding beside a refuted state, block at rule 1" t_acc_crit_ref
-t_acc_hold() { render "$(f compat.type-narrowed CRITICAL a.tf 1 "S." "F." | list acchold)"; [ "$(rule)" = 0 ]; }
-acc_case "a CRITICAL compat finding alone, hold for the next major" t_acc_hold
-t_acc_vi() { # a verification-incomplete finding alone: inconclusive, and a forged changes suggested refused
-  t_bvi > /dev/null 2>&1 && acc || return 1
-  jq '.verdict = "changes suggested"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; ! acc
-}
-t_acc_vi; check "accept: a forged changes suggested over review.verification-incomplete is refused" $?
-t_acc_hold_forged() { t_acc_hold > /dev/null 2>&1 || return 1; jq '.verdict = "approve"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; ! acc; }
-t_acc_hold_forged; check "accept: a forged approve over a CRITICAL compat finding is refused" $?
-# Toward stricter only: a forged lenient verdict over a known MEDIUM is refused.
-t_acc_forged() { t_km > /dev/null 2>&1 || return 1; jq '.verdict = "not approved"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; ! acc; }
-t_acc_forged; check "accept: an inconclusive verdict over a known MEDIUM is refused" $?
-t_acc_approve() { t_jobless > /dev/null 2>&1 || return 1; jq '.verdict = "approve"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"; acc; }
-t_acc_approve; check "accept: approve with no finding still follows from the findings" $?
-# A prior that fails its check, and a verdict that does not follow, end accept with status 1.
-t_acc_badprior() {
-  local p="$TMP/prior-bad"; rm -rf "$p"; cp -R "$ACCP" "$p"; echo x > "$p/extra"
-  t_km > /dev/null 2>&1 || return 1
-  local out; out="$(bash "$HPA" accept --prior "$p" --findings "$O/findings.json" --result "$O/result.json" --rules "$RULESF" 2>&1)"
-  [ $? = 1 ] && [ "$out" = "findings rejected: the prior directory did not pass its check" ]
-}
-t_acc_badprior; check "accept: a prior that fails its check ends accept with status 1" $?
-t_acc_exit() {
-  t_km > /dev/null 2>&1 || return 1; jq '.verdict = "approve"' "$O/result.json" > "$O/r2.json" && mv "$O/r2.json" "$O/result.json"
-  local out; out="$(bash "$HPA" accept --prior "$ACCP" --findings "$O/findings.json" --result "$O/result.json" --rules "$RULESF" 2>&1)"
-  [ $? = 1 ] && [ "$out" = "findings rejected: the verdict does not follow from the findings" ]
-}
-t_acc_exit; check "accept: a verdict that does not follow ends accept with status 1" $?
-t_acc_pm() { t_pm_unknown > /dev/null 2>&1 && acc; }
-t_acc_jl() { t_jobless > /dev/null 2>&1 && acc; }
-acc_mutate() { # name, perl substitution on incremental.jq, case function that holds -> caught when it fails
-  local d="$TMP/hp-mut-$oc"; mkdir -p "$d"; cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$d/"
-  perl -0pi -e "$2" "$d/incremental.jq"
-  if cmp -s "$d/incremental.jq" "$REF/incremental.jq"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
-  HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$REF/host-pass.sh"
-  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
-}
-acc_mutate "accept without the known MEDIUM rung" 's/\n    elif \$m then "block"//' t_acc_forged
-acc_mutate "accept counting a review.* MEDIUM as a known blocker" 's/ and \(\.rule_id \| startswith\("review\."\) \| not\)\) as \$m/) as \$m/' t_acc_pm
-t_acc_unreg() { t_unreg_alone > /dev/null 2>&1 && acc; }
-acc_mutate "accept counting an unregistered MEDIUM as a known blocker" 's/map\(select\(\(\.rule_id \| IN\(\$reg\[\]\)\) or \.severity == "LOW"\)\) as \$k/. as \$k/' t_acc_unreg
-acc_mutate "accept refusing approve with nits with no LOW" 's/ or \$model == "approve with nits" then/ then/' t_acc_jl
-t_acc_d() { t_acc_disputed > /dev/null 2>&1 && acc; }
-t_acc_cr() { t_acc_crit_ref > /dev/null 2>&1 && acc; }
-acc_mutate "accept reading the disputed note" 's/map\(select\(\.rule_id != "review\.tool-disputed"\)\) as \$f/. as \$f/' t_acc_d
-acc_mutate "accept holding over a model's block" 's/then \(if \$model == "block" then "block" else "hold for the next major" end\)/then "hold for the next major"/' t_acc_cr
-acc_mutate "accept without review.verification-incomplete" 's/, "review\.verification-incomplete"\)\)/))/' t_acc_vi
 
 # --- Our earlier review (verdict.md, Our Earlier Block; comment-format.md, section 6): the posting
 # login's own CHANGES_REQUESTED, the record of it the run read back and the reviewer's judgment of
@@ -3994,77 +3773,35 @@ t_bx_monotone; check "binary: a yes unknown never improves the verdict of any le
 t_bx_pathmissing() { render "$(one review.path-missing MEDIUM main.tf 2 "S." "F.")" "" "$BXCHK" "$(brx pm "[$BXCI]" "$BXWIT")"
   [ "$ST" = 0 ] && [ "$(rule)" = 6 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ]; }
 t_bx_pathmissing; check "binary: a review.path-missing MEDIUM beside a witnessed example still blocks at rule 6" $?
-t_bx_accept() { # incremental.jq host_verdict: the rule 4 outcomes follow from the findings
-  jq -L "$REF" -e -n --argjson reg "$REGISTRY" 'include "incremental"; ([] | host_verdict("not approved"; $reg)) == "not approved"
-    and ([] | host_verdict("approve with nits"; $reg)) == "approve with nits"
-    and ([{rule_id: "review.check-not-run", severity: "MEDIUM"}] | host_verdict("approve with nits"; $reg)) == "not approved"
-    and ([] | host_verdict_run("approve with nits"; $reg; true)) == "not approved"' > /dev/null; }
-t_bx_accept; check "binary: the host verdict reads not approved for a verification gap and takes a rule 4 approve with nits" $?
-# host-pass.sh accept --run recomputes the no class from the run file with the render's own def.
-t_bx_run_accept() {
-  render "$NONE" "" "$BXCHK" "$(brx racc "[$BXCI]" "$BXWIT")"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] || return 1
-  local r="$TMP/run-bx-racc.json" bad="$TMP/run-bx-racc-no.json"
-  jq '.behaviour.triggers += [{id: "T-002", file: "examples/helper/main.tf", line: 3, category: "literal-argument-change", state: "unverifiable"}]' "$r" > "$bad"
-  [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$r")" = "findings accepted: full" ] &&
-  [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$bad")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_run_accept; check "binary: accept --run takes a witnessed approve with nits and refuses it beside a no-class trigger in the run file" $?
-# accept --run applies the host-free shape of the witness list as the render does: a self-witness and
-# a validate count short of the selection are refused beside an approve with nits.
-t_bx_run_shape() {
-  render "$NONE" "" "$BXCHK" "$(brx rsh "[$BXCI]" "$BXWIT")"; [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] || return 1
-  local r="$TMP/run-bx-rsh.json" sw="$TMP/run-bx-rsh-sw.json" vc="$TMP/run-bx-rsh-vc.json"
-  jq '.coverage.unplanned += [{dir: "examples/complete", reason: "environment (refused-host)"}]
-    | .coverage.covered_skips += [{dir: "examples/complete", gate: "design", reason: "refused-host", witnesses: [{attribute: "x", example: "examples/eks", address: "aws_x.this"}]}]' "$r" > "$sw"
-  jq '.examples.validated = 1' "$r" > "$vc"
-  [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$sw")" = "findings rejected: the verdict does not follow from the findings" ] &&
-  [ "$(bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$O/result.json" --rules "$RF" --run "$vc")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_run_shape; check "binary: accept --run refuses an approve with nits over a self-witness or a short validate count" $?
-mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
-mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^examples\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
-mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
-mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and (.file | test("^tests\/") | not)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
-mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/  or \(\$b != null and \(\$b\.status != "ran"/  or (false and ($b.status != "ran"/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module
-mutate "the plan pass run dropped from the yes class" 's/  and \(\$run\.triage \| not\) and \$run\.plan_ran\n/  and ($run.triage | not)\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan
+mutate "a trigger in example code read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_helper
+mutate "a trigger under a module root prefix read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^examples\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_prefix
+mutate "a trigger in tests/ read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tsetup
+mutate "a .tftest.json file read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .file | test("^tests\/"))/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_tfjson
+mutate "a module trigger read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); true)/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_module
+mutate "the plan pass run dropped from the yes class" 's/  \| \(\$run\.triage \| not\) and \$run\.plan_ran\n/  | (\$run.triage | not)\n/; s/\$cs != \[\] and \$run\.plan_ran and/\$cs != [] and/' t_bx_noplan
 mutate "an unknown host signal read as yes" 's/\n  and \(any\(\$l\.signals\[\]; \. == "unknown"\) \| not\)//' t_bx_signal
-mutate "an unverified claim read as yes" 's/\n  and all\(\$b\.claims\[\]; \.state != "unverifiable"\)//; s/\n       or any\(\$b\.claims\[\]; \.state == "unverifiable"\)//; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_claim
-mutate "a verification gap finding read as yes" 's/\n  and \(any\(\$l\.findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\) \| not\)//; s/\n  or any\(\$findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\)//' t_bx_cnr
+mutate "an unverified claim read as yes" 's/\n  and all\(\$b\.claims\[\]; \.state != "unverifiable"\)//; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_claim
+mutate "a verification gap finding read as yes" 's/\n  and \(any\(\$l\.findings\[\]; \.rule_id \| IN\(gap_rules\[\]\)\) \| not\)//' t_bx_cnr
 mutate "the witness list read unbound" 's/\$cv\.skip_head_sha == \$h\.head_sha and \$h\.merge_base != null and \$cv\.skip_base_sha == \$h\.merge_base\n    and/true\n    and/' t_bx_unbound
-mutate "an environment skip read as yes without a witness" 's/all\(\$open\[\]; \. as \$x \| \$bound\n      and any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)\)/true/; s/\n  or \(\(\$run\.coverage\.inert \| not\).*?\n\n/\n  ;\n\n/s' t_bx_env
+mutate "an environment skip read as yes without a witness" 's/all\(\$open\[\]; \. as \$x \| \$bound\n      and any\(\$cs\[\]; \.dir == \$x\.dir and entry_reason == \$x\.reason\)\)/true/' t_bx_env
 mutate "a witness that was not planned taken" 's/\n       and all\(\$cs\[\]\.witnesses\[\]; \.example as \$e \| all\(\$u\[\]; \.dir != \$e\)\)//' t_bx_selfwit
 mutate "a yes outcome over unresolved threads" 's/\n       and \(\(\.binary_yes == true and .*?\| not\)\) \| not\)//s' t_bx_thread
 mutate "a yes outcome over a registered review MEDIUM" 's/\n       and \(\(\.binary_yes == true and .*?\| not\)\) \| not\)//s' t_bx_pathmissing
-mutate_hp "accept without the witness list shape" 's/\(skips_shape\(\$run; \$h\) \| not\)/false/' t_bx_run_shape
 mutate "the yes outcome of rule 4 dropped" 's/if \.binary_yes == true then "approve with nits" else "not approved" end/"not approved"/' t_bx_wit
 mutate "the yes rationale dropped" 's/    elif \$r == 4 and \$in\.binary_yes == true then tx\("rationale-4-yes"\)\n//' t_bx_wit
-mutate_hp "accept without the run file's no class" 's/    if \[ "\$nr" = false \]; then\n.*?\n    fi\n//s' t_bx_run_accept
 # The yes outcome beside the rule 7 causes the run file holds: a covered trigger that adds or
 # removes a resource and a change outside Terraform keep it at approve with nits, never rule 8, an
-# unverifiable added resource is no class, and accept --run agrees with the render on each.
+# unverifiable added resource is no class.
 BXADDC="$(jq -nc '{id: "T-003", file: "main.tf", line: 9, category: "resource-added-or-removed", state: "covered"}')"
 BXADDU="$(jq -nc '{id: "T-003", file: "main.tf", line: 9, category: "resource-added-or-removed", state: "unverifiable"}')"
-bx_acc() { # result file, run file -> accept's line
-  bash "$HPA" accept --prior "$PRIOR" --findings "$O/findings.json" --result "$1" --rules "$RF" --run "$2"; }
 t_bx_added() {
   render "$NONE" "" "$BXCHK" "$(brx addc "[$BXCI, $BXADDC]" "$BXWIT")"
-  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "approve with nits COMMENT" ] || return 1
-  local r="$TMP/run-bx-addc.json"; jq '.verdict = "approve" | .proposed_event = "APPROVE"' "$O/result.json" > "$O/forged.json"
-  [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] &&
-  [ "$(bx_acc "$O/forged.json" "$r")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_added; check "binary: a witnessed example beside a covered added resource is approve with nits at rule 4, never approve, and accept agrees" $?
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "approve with nits COMMENT" ]; }
+t_bx_added; check "binary: a witnessed example beside a covered added resource is approve with nits at rule 4, never approve" $?
 t_bx_added_u() {
   render "$NONE" "" "$BXCHK" "$(brx addu "[$BXCI, $BXADDU]" "$BXWIT")"
-  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ] || return 1
-  local r="$TMP/run-bx-addu.json"; jq '.verdict = "approve with nits"' "$O/result.json" > "$O/forged.json"
-  [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] &&
-  [ "$(bx_acc "$O/forged.json" "$r")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_added_u; check "binary: an unverifiable added resource beside a witnessed example is not approved, and accept agrees" $?
-t_bx_nonhcl_acc() {
-  render "$NONE" "" "$BXCHK" "$(brx nha "[$BXCI]" "$BXWIT")"
-  [ "$ST" = 0 ] && [ "$(verdict)" = "approve with nits COMMENT" ] || return 1
-  local r="$TMP/run-bx-nha.json"; jq '.verdict = "approve" | .proposed_event = "APPROVE"' "$O/result.json" > "$O/forged.json"
-  [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] &&
-  [ "$(bx_acc "$O/forged.json" "$r")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_bx_nonhcl_acc; check "binary: accept takes the approve with nits and refuses an approve over a witnessed example beside a change outside Terraform" $?
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ]; }
+t_bx_added_u; check "binary: an unverifiable added resource beside a witnessed example is not approved" $?
 t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever rule 7 or 8 cause the ledger holds
   jq -L "$REF" -e -n 'include "render-comment";
     [ ([], [{rule_id: "structure.wrong-file", severity: "LOW"}]) as $f | (0, 1) as $a | (false, true) as $cap
@@ -4073,8 +3810,7 @@ t_bx_never8() { # every yes outcome of the ladder is approve with nits, whatever
          undemonstrated: 0, identical: 0, added: $a, nonhcl_cap: $cap} | ladder | .rule == 4 and .verdict == "approve with nits" ]
     | all' > /dev/null; }
 t_bx_never8; check "binary: the yes outcome is approve with nits at rule 4 with or without a rule 7 cause, never rule 8" $?
-mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/; s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and .category != "resource-added-or-removed"/' t_bx_added_u
-mutate_hp "accept reading a change outside Terraform as no class" 's/\{runs: 1, jobless: \[\]\}/{runs: 0, jobless: []}/' t_bx_nonhcl_acc
+mutate "an unverifiable added resource read as yes" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\); false\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or demo_ok or same_ok) | not)); .category == "resource-added-or-removed")/; s/\n  and \$l\.gaps == 0 and \$open != \[\]/\n  and \$open != []/' t_bx_added_u
 
 # --- Owner decisions (verdict.md, Owner Decisions; stage-contract.md, Owner decisions): the run
 # file's owner_decisions, what the owner decided in the fix the head carries. A finding a decision
@@ -4117,10 +3853,6 @@ t_od_match; check "owner decisions: a decided finding alone blocks, the verdict 
 t_od_nofile() { render "$FB"; [ "$ST" = 0 ] && [ "$(rule)" = 2 ] && [ "$(verdict)" = "block REQUEST_CHANGES" ] && ! has_decided &&
   ! printf '%s\n' "$MSG" | grep -q '^owner decisions:' && grep -qxF -- '- [ ] `scope.boundary`: apply the Fix at `main.tf:12`.' "$O/comment.md"; }
 t_od_nofile; check "owner decisions: the same finding with no decisions blocks with REQUEST_CHANGES and its checklist item" $?
-t_od_accept() { render "$FB" "" "" "$(od accept "$D1")"; [ "$ST" = 0 ] && [ "$(accept "$O/result.json")" = "findings accepted: full" ] &&
-  jq '.verdict = "approve with nits"' "$O/result.json" > "$O/forged.json" &&
-  [ "$(accept "$O/forged.json")" = "findings rejected: the verdict does not follow from the findings" ]; }
-t_od_accept; check "owner decisions: host-pass.sh accept takes the block and refuses an approval over the decided finding" $?
 # A near miss of each kind renders as the run with no decisions does.
 od_miss() { # name, findings file, decisions JSON -> 0 when nothing matched and the event is REQUEST_CHANGES
   render "$2" "" "" "$(od "$1" "$3")"
@@ -4403,7 +4135,7 @@ WANT
 t_xf() {
   render "$NONE" "" "" "$(RXF f)"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(tier)" = STANDARD ] \
-    && cmp -s "$O/comment.md" "$TMP/want-xf.md" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
+    && cmp -s "$O/comment.md" "$TMP/want-xf.md"
 }
 t_xf_keep() { # run update [findings] [host] -> rule 4, the trigger in section 5, nothing judged
   render "${2:-$NONE}" "${3:-}" "" "$(RXF "k$oc" "$1")"
@@ -4445,8 +4177,7 @@ t_xf_covered() { # beside covered skips, as a provider floor Check A judged
   rc "$(F556C)" "$(R556K xf '.coverage.planned = ["examples/complete"] | .behaviour.triggers += ['"$XF"' | .id = "T-002"]')" "$H556N"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(tier)" = STANDARD ] && grep -qF '### Examples not planned' "$O/comment.md" && grep -qxF -- "$XFROW" "$O/comment.md"
 }
-t_xf_acc() { acc7_caps "$(RXF acc)"; }
-t_xf; check "example floor: alone it is approve with nits, COMMENT, STANDARD, byte for byte, accepted by host-pass.sh" $?
+t_xf; check "example floor: alone it is approve with nits, COMMENT, STANDARD, byte for byte" $?
 t_xf_mark; check "example floor: a trigger with no mark stays an unknown" $?
 t_xf_noplan; check "example floor: no plan pass leaves it an unknown" $?
 t_xf_own; check "example floor: its own example not planned leaves it an unknown" $?
@@ -4461,7 +4192,6 @@ t_xf_med; check "example floor: a MEDIUM finding still blocks" $?
 t_xf_floors; check "example floor: provider floors read in the same directory do not lift the cap" $?
 t_xf_own_block; check "example floor: over a cleared block of ours it proposes COMMENT and says the block stands" $?
 t_xf_covered; check "example floor: beside covered skips the skips stay covered" $?
-t_xf_acc; check "accept --run: a forged approve over an example floor is refused" $?
 xf_bad() { render "$NONE" "" "" "$(RXF "b$oc" ".behaviour.triggers[0] |= ($1)")"; [ "$ST" = 2 ] && empty_out; }
 t_xf_state() { xf_bad '.state = "covered"'; }
 t_xf_false() { xf_bad '.example_floor = false'; }
@@ -4501,112 +4231,29 @@ mutate "an example floor counted as a gap" 's/def floor_ok: \.floor == true or e
 mutate "an example floor on a trigger that passed accepted" 's/(join\("\/"\)\)) and \.state == "unverifiable"\n/$1\n/' t_xf_state
 mutate "an example floor outside examples/ accepted" 's/ and \(\.file \| test\("\^examples\/\[A-Za-z0-9\._-\]\+\/\[\^\/\]\+\\\\\.tf\$"\)\)\n              and \(has\("also_categories"\)/\n              and (has("also_categories")/' t_xf_file
 mutate "an example floor with a merged category accepted" 's/and \(has\("also_categories"\) or has\("complete"\)/and (has("complete")/' t_xf_also
-mutate_hp "an example floor not a rule 7 cause" 's/\n  or has\("example_floor"\)\n/\n/' t_xf_acc
 
-# --- accept --run and the render read a trigger by one function, judge (render-comment.jq): on each
-# run file below accept takes the render's own verdict and, where the render does not approve, refuses
-# a saved approval, with nits or without, over the same run file.
-ag() { # want (yes or no), findings, host, run [, checks] -> 0 when accept agrees with the render
-  local v; render "$2" "$3" "${5-}" "$4"; [ "$ST" = 0 ] && [ "$(bx_acc "$O/result.json" "$4")" = "findings accepted: full" ] || return 1
-  case "$1:$(jq -r .verdict "$O/result.json")" in
-    yes:approve | "yes:approve with nits") return 0 ;;
-    "no:not approved" | no:block) ;;
-    *) return 1 ;;
-  esac
-  for v in approve "approve with nits"; do
-    jq --arg v "$v" '.verdict = $v' "$O/result.json" > "$O/saved.json"
-    [ "$(bx_acc "$O/saved.json" "$4")" = "$REJ" ] || return 1
+# --- Triggers of more than one cause, and a run file that brings marks of the render's own.
+
+t_mx_merged() { # a Terraform trigger merged with one outside Terraform is not left to the Checks signal
+  render "$NONE" "" "$NHC" "$(runf mx1 '.plan_ran = true | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "unverifiable"}]')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(verdict)" = "not approved COMMENT" ]
+}
+t_mx_decided() { # a finding the owner decided changes the page and the event, never what clears a trigger
+  local low; low="$(df scope.boundary LOW main.tf "$ADDR" | list mxl)"
+  render "$FB" "" "" "$(RFL mx2 ".floors = $FLR | .owner_decisions = $D1")"; [ "$(rule)" = 2 ] && has_decided && grep -qxF "$JUDGED" "$O/comment.md" || return 1
+  render "$low" "" "" "$(RFL mx3 ".floors = $FLR | .owner_decisions = $D1")"; [ "$(rule)" = 7 ] && has_decided || return 1
+  render "$low" "" "" "$(RFL mx4 ".floors = $FLR | .behaviour.triggers += [$FTT] | .owner_decisions = $D1")"; [ "$(rule)" = 4 ] && has_decided
+}
+t_mx_marks() { # a mark the render computes, a computed state or an unknown key in the run file
+  local u n=0
+  for u in '.behaviour.triggers[0].floor = true' '.behaviour.triggers[0].demo = true' '.behaviour.triggers[0].same = true' '.behaviour.triggers[0].example_floor_judged = true' \
+    '.behaviour.triggers[0].state = "reported"' '.coverage.by_triggers = true' '.floors.dirs[0].extra = 1' '.prefix = ""' '.extra = 1'; do
+    n=$((n + 1)); render "$NONE" "" "" "$(RFL "mxm$n" ".floors = $FLR | $u")"; [ "$ST" = 2 ] && empty_out || return 1
   done
 }
-AGF=".floors = $FLR"
-t_ag_core() { ag no "$NONE" "" "$(RFL ag1 "$AGF | .behaviour.triggers += [$FTT]")" && ag no "$NONE" "" "$(RFL ag2 "$AGF | .behaviour.triggers = [$FTT]")"; }
-t_ag_nocon() { ag no "$NONE" "" "$(RFL ag3 "$AGF | .behaviour.triggers[0] |= del(.constraint, .floor_move)")"; }
-t_ag_also() { ag no "$NONE" "" "$(RFL ag4 "$AGF | .behaviour.triggers[0].also_categories = [\"default-change\"]")"; }
-t_ag_move() { ag no "$NONE" "" "$(RFL ag5 "$AGF | .behaviour.triggers[0].floor_move = \"other\"")"; }
-t_ag_floors() { # another provider, a floor not read, another head, and another merge base than the depth's
-  ag no "$NONE" "" "$(RFL ag6 "$AGF | .behaviour.triggers[0].constraint = \"hashicorp/random\"")" && ag no "$NONE" "" "$(RFL ag7 "$AGF | .floors.dirs[0].read = false")" &&
-    ag no "$NONE" "" "$(RFL ag8 "$AGF | .floors.head_sha = \"$BASE\"")"
-}
-t_ag_base() { ag no "$NONE" "" "$(RFL ag9 "$AGF | .floors.base_sha = \"$HEAD\" | .depth = $(dep deep)")"; }
-t_ag_yes() { ag yes "$NONE" "" "$(RFL ag10 "$AGF")" && ag yes "$FLF" "" "$(RFL ag11 ".floors = $FLQ")" && ag yes "$NONE" "" "$(RFL ag12 "$AGF | .depth = $(dep deep)")"; }
-# Under a module root prefix, which the run file names: the floors and the findings are read from there.
-t_ag_prefix() {
-  local h; h="$(host agp '.prefix = "modules/x"')"
-  ag yes "$NONE" "$h" "$(RFL ag13 "$AGF | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\"")" && ag yes "$FLF" "$h" "$(RFL ag14 ".floors = $FLQ | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\"")" &&
-    ag no "$NONE" "$h" "$(RFL ag15 "$AGF | .floors.dirs[0].dir = \"modules/x\" | .prefix = \"modules/x\" | .behaviour.triggers += [$FTT]")"
-}
-t_ag_prefix_bad() { render "$NONE" "$(host agq '.prefix = "modules/x"')" "" "$(RFL ag16 '.prefix = "modules/y"')"; [ "$ST" = 2 ] && empty_out; }
-t_ag_major() { ag no "$NONE" "" "$(RFL ag26 "$AGF | .floors.dirs[0] |= (.old_floor = \"5.90.0\" | .floor = \"6.0.0\")")" && ag no "$FLF" "" "$(RFL ag27)"; }
-# A run file the render refuses: its own marks, a computed state or an unknown key.
-t_ag_grammar() {
-  local u r n=0; render "$NONE"; jq '.verdict = "approve"' "$O/result.json" > "$TMP/agg.json"
-  for u in '.behaviour.triggers[0].floor = true' '.behaviour.triggers[0].demo = true' '.behaviour.triggers[0].state = "reported"' '.coverage.by_triggers = true' '.floors.dirs[0].extra = 1' '.extra = 1'; do
-    n=$((n + 1)); r="$(RFL "agg$n" "$AGF | $u")"
-    [ "$(bx_acc "$TMP/agg.json" "$r")" = "findings rejected: the run file does not fit its grammar" ] || return 1
-  done
-}
-t_ag_skips() { # a witness list of another head, or of another merge base than the depth's
-  local r; render "$NONE" "" "$BXCHK" "$(brx ags "[$BXCI]" "$BXWIT")"; r="$TMP/run-bx-ags.json"
-  [ "$(verdict)" = "approve with nits COMMENT" ] && [ "$(bx_acc "$O/result.json" "$r")" = "findings accepted: full" ] || return 1
-  jq --arg s "$BASE" '.coverage.skip_head_sha = $s' "$r" > "$TMP/ags-h.json"
-  jq --arg s "$HEAD" --argjson d "$(dep deep)" '.coverage.skip_base_sha = $s | .depth = $d' "$r" > "$TMP/ags-b.json"
-  [ "$(bx_acc "$O/result.json" "$TMP/ags-h.json")" = "$REJ" ] && [ "$(bx_acc "$O/result.json" "$TMP/ags-b.json")" = "$REJ" ]
-}
-t_ag_decided() { # a finding the owner decided leaves the page and stays in findings.json, so accept reads the set the render read
-  local low; low="$(df scope.boundary LOW main.tf "$ADDR" | list agdl)"
-  ag no "$FB" "" "$(RFL agd1 "$AGF | .owner_decisions = $D1")" && has_decided && ag yes "$low" "" "$(RFL agd2 "$AGF | .owner_decisions = $D1")" && has_decided &&
-    ag no "$low" "" "$(RFL agd3 "$AGF | .behaviour.triggers += [$FTT] | .owner_decisions = $D1")"
-}
-t_ag_example() { # a Terraform floor in an example its own plan judges, and each case that leaves it an unknown
-  ag yes "$NONE" "" "$(RXF ag1)" && ag no "$NONE" "" "$(RXF ag2 '.behaviour.triggers |= map(del(.example_floor))')" && ag no "$NONE" "" "$(RXF ag3 '.plan_ran = false')" &&
-    ag no "$NONE" "" "$(RXF ag6 '.coverage.planned = ["examples/other"]')" &&
-    ag no "$NONE" "" "$(RXF ag4 '.coverage = {class: "partial", inert: false, unplanned: [{dir: "examples/complete", reason: "budget"}]}')" &&
-    ag no "$(f compat.version-constraint-raised LOW examples/complete/main.tf 3 "The example narrows a version constraint." "needs decision: (a) keep (b) revert." | list agxf)" "" "$(RXF ag5)"
-}
-t_ag_complete() { ag no "$NONE" "" "$(runf ag17 '.behaviour.triggers = ['"$(T556)"']')"; } # differences no finding explains
-t_ag_reported() { ag yes "$(F556C)" "$H556N" "$(R556K ag18)"; } # differences a finding explains
-t_ag_marks() { # unexercised and identical marks the render does not take
-  ag no "$NONE" "" "$(RUX ag19 '.plan_ran = false')" && ag no "$NONE" "" "$(RID ag20 '.behaviour.triggers |= map(.category = "default-change")')" &&
-    ag no "$(f compat.default-changed LOW main.tf 3 "The change alters a default." "needs decision: (a) keep (b) revert." | list agc)" "" "$(RID ag21)"
-}
-t_ag_merged() { ag no "$NONE" "" "$(runf ag22 '.plan_ran = true | .behaviour.triggers = [{id: "T-001", file: "main.tf", line: 1, category: "dynamic-block-change", also_categories: ["non-hcl-dependency"], state: "unverifiable"}]')"; }
-t_ag_tests() { ag no "$NONE" "" "$(trun ag23 '{dir: "functions", result: "failed 1"}')" "$NHC"; } # the change's own tests fail
-t_ag_nonhcl() { # an example the profile clears for the change, and one it does not
-  ag yes "$NONE" "" "$(nhrun ag24 '["examples/build-package", "examples/container-image"]')" "$NHC" && ag no "$NONE" "" "$(nhrun ag25 '["examples/container-image"]')" "$NHC"
-}
-t_ag_core; check "accept agrees: a saved approval over a required_version trigger is refused" $?
-t_ag_nocon; check "accept agrees: over a floor trigger with no constraint" $?
-t_ag_also; check "accept agrees: over a floor trigger merged with another category" $?
-t_ag_move; check "accept agrees: over a provider entry that changes in another way" $?
-t_ag_floors; check "accept agrees: over another provider, a floor not read and floors of another head" $?
-t_ag_major; check "accept agrees: over resolved floors that cross a major version, and a finding with none" $?
-t_ag_grammar; check "accept: a run file with a mark of the render's own or an unknown key is refused" $?
-t_ag_skips; check "accept: a witness list of another head or merge base is refused" $?
-t_ag_base; check "accept agrees: over floors of another merge base than the depth is bound to" $?
-t_ag_yes; check "accept agrees: a provider floor Check A judged is taken, by floors and by a finding" $?
-t_ag_prefix; check "accept agrees: under a module root prefix" $?
-t_ag_prefix_bad; check "refused: a run file prefix that is not host.json's" $?
-t_ag_decided; check "accept agrees: beside a finding the owner decided, over the finding, a floor that was judged and a required_version trigger" $?
-t_ag_example; check "accept agrees: over a Terraform floor in an example, judged by its plan or not" $?
-t_ag_complete; check "accept agrees: over a complete trigger whose differences no finding explains" $?
-t_ag_reported; check "accept agrees: differences a finding explains are taken" $?
-t_ag_marks; check "accept agrees: over unexercised and identical marks the render does not take" $?
-t_ag_merged; check "accept agrees: over a trigger merged with one outside Terraform" $?
-t_ag_tests; check "accept agrees: over tests that fail at the head" $?
-t_ag_nonhcl; check "accept agrees: over an example the module profile does not clear" $?
-AGX='s/and \(could_report\(\$findings\) \| not\)/and (could_report(\$findings) | not) and'
-mutate "a run file prefix of another module root taken" 's/\nRJ -e -n --slurpfile r "\$run" --slurpfile h "\$host" \x27\(\$r\[0\] \| has\("prefix"\)[^\n]*\n[^\n]*//' t_ag_prefix_bad
-mutate_hp "accept exempting every floor trigger" "$AGX"' .category != "provider-version-floor-change"/' t_ag_core
-mutate_hp "accept exempting a floor trigger with no constraint" "$AGX"' (.category != "provider-version-floor-change" or .constraint == "terraform")/' t_ag_nocon
-mutate_hp "accept exempting a merged floor trigger" "$AGX"' (.also_categories \/\/ [] | length) == 0/' t_ag_also
-mutate_hp "accept exempting every complete trigger" "$AGX"' .complete != true/' t_ag_complete
-mutate_hp "accept exempting every rule 7 mark" "$AGX"' (rule7_trigger | not)/' t_ag_marks
-mutate_hp "accept not reading a refuted state" 's/\n       or \(\$b \| behaviour_refuted\) > 0//' t_ag_tests
-mutate_hp "accept exempting every example beside nonhcl evidence" 's/\n      and \(\[nonhcl_of/\n      and (\$run | has("nonhcl") | not) and ([nonhcl_of/' t_ag_nonhcl
-mutate_hp "accept reading a run file outside its grammar" 's/\n    jq -e -L "\$HERE" \x27include "render-comment"; valid_run\x27[^\n]*//' t_ag_grammar
-mutate_hp "accept reading an unbound witness list" 's/\(skips_shape\(\$run; \$h\) \| not\)/(\$run | skips_run_shape | not)/' t_ag_skips
-mutate_hp "accept not reading the prefix" 's/prefix: \(\.prefix \/\/ ""\)/prefix: ""/' t_ag_prefix
-mutate_hp "accept not reading the depth's merge base" 's/\.depth\.binding\.merge_base\? \/\/ //' t_ag_base
+t_mx_merged; check "mixed: a Terraform trigger merged with one outside Terraform stays an unknown" $?
+t_mx_decided; check "mixed: a decided finding beside a judged floor and beside a required_version trigger" $?
+t_mx_marks; check "refused: a run file with a mark of the render's own, a computed state or an unknown key" $?
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi
