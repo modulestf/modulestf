@@ -1564,11 +1564,11 @@ cmd_handover() {
     if [[ "$es" =~ ^[0-9a-f]{12}$ ]] && jq -e '.record == "ok"' "$RUN/earlier.json" > /dev/null 2>&1 &&
         { printf 'UNTRUSTED-%s BEGIN\n' "$es"; jq '.findings' "$RUN/earlier.json" && printf 'UNTRUSTED-%s END\n' "$es"; } > "$out/earlier-task.txt"; then
       printf 'Earlier review: %s\n' "$out/earlier-task.txt"
-      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s and the earlier review judgments as JSON to %s, and nothing else.\n' \
-        "$RUN/review/findings.json" "$RUN/review/summary.txt" "$RUN/review/facts-comparison.txt" "$RUN/review/earlier.json"
+      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s, the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to %s and the earlier review judgments as JSON to %s, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run.\n' \
+        "$RUN/review/findings.json" "$RUN/review/summary.txt" "$RUN/review/facts-comparison.txt" "$RUN/review/notes.json" "$RUN/review/earlier.json"
     else
-      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s and the facts comparison note to %s, and nothing else.\n' \
-        "$RUN/review/findings.json" "$RUN/review/summary.txt" "$RUN/review/facts-comparison.txt"
+      printf 'Output: write the findings list as JSON to %s, the summary line and the profile lines to %s, the facts comparison note to %s and the notes of what was seen and not filed (findings-schema.md, Seen, Not Filed) as JSON to %s, and nothing else. An in-scope confirmed defect is a finding under its rule, else review.check-not-run, never a note; so is a required check that could not run.\n' \
+        "$RUN/review/findings.json" "$RUN/review/summary.txt" "$RUN/review/facts-comparison.txt" "$RUN/review/notes.json"
     fi
     [ ! -f "$out/reviewer-references.md" ] || printf 'References: %s\n' "$out/reviewer-references.md"
     sed -n "$n,\$p" "$t" | sed '$d'
@@ -1693,6 +1693,7 @@ cmd_render() {
     | "clamp: own pull request, propose COMMENT in place of \(.proposed_event)"' "$out/result.json"
   echo "body: $out/comment.md"
   jq -r '"identity: \(.login | if . == "" then "none" else . end), " + (if .render_only | not then "posting \(.posting)" elif .posting == "enabled" then "render-only" else "posting \(.posting), render-only" end)' "$RUN/state/args.json"
+  seen_notes
   write_plan "$out"
   [ ! -f "$out/plan.json" ] || write_carried "$out" "$r/run-file.json"
 }
@@ -1770,6 +1771,20 @@ floors_of() {
     out="$(jq -c --argjson e "$e" --argjson r "$read" '. + [$e + {read: $r} | del(.unresolved)]' <<< "$out")" || return 1
   done < <(jq -c '.[]' <<< "$list")
   jq -c -n --arg h "$HEAD_SHA" --arg b "$mbs" --argjson d "$out" '{head_sha: $h, base_sha: $b, dirs: $d}'
+}
+
+# What the reviewer saw and did not file (findings-schema.md, Seen, Not Filed): for the
+# maintainer alone. Nothing reads it into the comment, the verdict or the plan.
+seen_notes() {
+  local f="$RUN/review/notes.json" bad n
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  bad="seen, not filed: $f is not a list of at most 10 notes"
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || { echo "$bad"; return 0; }
+  # The cap of findings-check.sh. A larger file is refused whole, never read in part.
+  [ "$(wc -c < "$f")" -le 1048576 ] || { echo "seen, not filed: $f is over the 1 MiB size cap"; return 0; }
+  n="$(jq -e -s 'if length == 1 and (.[0] | type == "array" and length <= 10) then .[0] | length else null end' "$f" 2> /dev/null)" ||
+    { echo "$bad"; return 0; }
+  [ "$n" = 0 ] || echo "seen, not filed: $n, read $f"
 }
 
 # The run file's earlier (render-comment.sh): earlier.json with the reviewer's judgment of each
