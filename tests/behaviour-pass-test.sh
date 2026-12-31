@@ -2247,6 +2247,171 @@ wmutate "base tree: the base report not checked" 's/ok\) if jq -e --slurpfile d 
 wmutate "stats: passed without the feature" 's/\[ -z "\$stats" \] \|\| ! facts_has flag:behaviour:stats-file \|\| st=/[ -z "\$stats" ] || st=/' t_stats_nofeat
 wmutate "stats: eval passed without the feature" 's/! facts_has flag:claims-eval:stats-file \|\| set --/set --/' t_eval_nofeat
 
+# --- Example floors (behaviour-pass.md, Example Floors): mtf-facts marks a Terraform floor raised in
+# an example nothing loads as a module only when it is told it has both whole trees, and eval marks
+# the trigger only when the coverage says that this very example planned at the head.
+EFF="behaviour.example-version-floor flag:behaviour:repository-root"
+EFT='{id: "T-001", file: "examples/complete/versions.tf", line: 2, category: "provider-version-floor-change", example_version_floor: true, change_kind: "modified",
+  address: "terraform", attribute: "required_version", base_expr: "\">= 1.0\"", head_expr: "\">= 1.5.7\"", referenced_inputs: [], contextual_refs: [], pure: true, levels: ["compat"], reason: null}'
+EFNOMARK='.triggers |= map(del(.example_version_floor))'
+jq -n '["complete", "other"] | map({filename: "examples/\(.)/versions.tf", status: "modified", additions: 1, deletions: 1, patch: "@@ -2 +2 @@\n-a\n+b"})' > "$TMP/files-ef.json"
+ef_setup() { # [jq update of the report] -> the stub's report, from the base tree and the files list alike
+  FEATS="${EFFEATS-$EFF}" setup
+  jq -n "$EFT"' as $t | {schema_version: 1, inert: false, capped: 0, triggers: [$t, ($t | .id = "T-002" | .file = "examples/other/versions.tf")]}
+    | .entries = [.triggers[] | {path: .file, change_kind: "modified", inert: false, trigger_ids: [.id]}] | '"${1:-.}" > "$TMP/behaviour.out"
+  jq '{schema_version: 1, capped: 0, triggers: [.triggers[] | {id, state: "unverifiable", reason: "the compat rules decide"}], claims: [], discarded_claims: []}' \
+    "$TMP/behaviour.out" > "$TMP/eval.out"
+}
+ef_classify() { bash "$BP" classify --facts "$FACTS" --dir "$MOD" --diff "$TMP/files-ef.json" --base "$BT" "$@" --out "$O" > "$O/classify.txt" 2>&1; }
+t_ef_flag() {
+  ef_setup; ef_classify --repository-root
+  [ "$(cat "$O/input")" = base ] && jq -e '.triggers[0].example_version_floor == true' "$O/behaviour.json" > /dev/null &&
+    grep -qxF "behaviour $MOD --base $BT --repository-root --json" "$TMP/facts.log"
+}
+t_ef_nofeat() { # a binary that lists neither, or one of the two, never gets the flag
+  local f
+  for f in "" behaviour.example-version-floor flag:behaviour:repository-root; do
+    EFFEATS="$f" ef_setup "$EFNOMARK"; ef_classify --repository-root
+    [ -f "$O/behaviour.json" ] && grep -qxF "behaviour $MOD --base $BT --json" "$TMP/facts.log" || return 1
+  done
+}
+t_ef_nohost() { ef_setup "$EFNOMARK"; ef_classify; [ -f "$O/behaviour.json" ] && grep -qxF "behaviour $MOD --base $BT --json" "$TMP/facts.log"; }
+t_ef_fallback() { # the files list run never gets the flag
+  ef_setup "$EFNOMARK"; echo 2 > "$TMP/base.rc"; ef_classify --repository-root
+  [ "$(cat "$O/input")" = "diff (base mtf-facts failed)" ] && [ -f "$O/behaviour.json" ] && grep -qxF "behaviour $MOD --diff $O/files-module.json --json" "$TMP/facts.log"
+}
+t_ef_unasked() { # a mark from a run that was not told it has both trees is refused
+  ef_setup; echo 2 > "$TMP/base.rc"; ef_classify --repository-root
+  [ "$(cat "$O/status" 2> /dev/null)" = "output refused" ] && [ ! -e "$O/behaviour.json" ]
+}
+t_ef_usage() {
+  ef_setup; ef_classify --repository-root --prefix modules/a; [ $? = 2 ] && [ ! -e "$O/input" ] || return 1
+  ef_setup; bash "$BP" classify --facts "$FACTS" --dir "$MOD" --diff "$TMP/files-ef.json" --repository-root --out "$O" > /dev/null 2>&1
+  [ $? = 2 ] && [ ! -e "$O/input" ]
+}
+ef_refused() { ef_setup ".triggers[0] |= ($1)"; ef_classify --repository-root; [ "$(cat "$O/status" 2> /dev/null)" = "output refused" ]; }
+t_ef_true() { ef_refused '.example_version_floor = false'; }
+t_ef_also() { ef_refused '.also_categories = ["literal-argument-change"]'; }
+t_ef_attr() { ef_refused '.attribute = "required_providers.aws"'; }
+t_ef_place() {
+  ef_setup '.triggers[0].file = "modules/a/versions.tf" | .entries[0].path = "modules/a/versions.tf"
+    | .entries += [{path: "examples/complete/versions.tf", change_kind: "modified", inert: true, trigger_ids: []}]'
+  ef_classify --repository-root; [ "$(cat "$O/status" 2> /dev/null)" = "output refused" ]
+}
+t_ef_flag; check "example floor: classify hands --repository-root to the run on the merge base tree" $?
+t_ef_nofeat; check "example floor: a binary that does not list both the feature and the flag never gets it" $?
+t_ef_nohost; check "example floor: a host that does not give --repository-root passes none" $?
+t_ef_fallback; check "example floor: the files list fallback never gets it" $?
+t_ef_unasked; check "example floor: a mark from a run without the flag is output refused" $?
+t_ef_usage; check "example floor: --repository-root with a module root prefix or with no base tree is a usage error" $?
+t_ef_true; check "example floor: a mark that is not true is output refused" $?
+t_ef_also; check "example floor: a mark on a trigger with a merged category is output refused" $?
+t_ef_attr; check "example floor: a mark on a provider constraint is output refused" $?
+t_ef_place; check "example floor: a mark outside examples/ is output refused" $?
+
+# ef_eval [jq update of the ladder record] [jq update of the claims-eval reply] [eval arguments...];
+# EFJQ updates the classifier's report.
+ef_eval() {
+  local l="${1:-.}" r="${2:-.}"; shift 2 2> /dev/null || shift $#
+  ef_setup "${EFJQ:-.}"; jq "$r" "$TMP/eval.out" > "$TMP/eval.t" && mv "$TMP/eval.t" "$TMP/eval.out"
+  ef_classify --repository-root
+  jq -n --arg h "$HEAD" --arg b "$BASE" '{schema_version: 1, head_sha: $h, base_sha: $b, terraform_version: "1.17.0", pins: [], runs: [],
+    coverage: {class: "partial", examples: [{dir: "examples/complete", head: "planned", base: null, addresses: ["aws_elb.this"], module_calls: {elb: "."}},
+      {dir: "examples/other", head: "code-error", base: null, addresses: [], module_calls: {}}]}} | '"$l" > "$TMP/ladder-ef.json"
+  evalp --ladder "$TMP/ladder-ef.json" "$@"
+}
+floors() { jq -c '[.triggers[] | select(.example_floor == "examples/complete") | .id]' "$O/run-behaviour.json" 2> /dev/null; }
+ef_none() { [ "$(q '.status == "ran"')" = 0 ] && [ "$(floors)" = '[]' ] && ! grep -q 'example floor' "$O/record.txt"; }
+t_ef_mark() {
+  ef_eval && [ "$(floors)" = '["T-001"]' ] && [ "$(q '.triggers[1] | has("example_floor") | not')" = 0 ] &&
+    grep -qxF 'trigger T-001 `examples/complete/versions.tf` line 2 provider-version-floor-change: unverifiable, example floor planned' "$O/record.txt" &&
+    grep -qxF 'trigger T-002 `examples/other/versions.tf` line 2 provider-version-floor-change: unverifiable' "$O/record.txt"
+}
+t_ef_nochanges() { ef_eval '.coverage.examples[0].head = "planned-no-changes"' && [ "$(floors)" = '["T-001"]' ]; }
+t_ef_classes() { # every class but the two, and none at all
+  local k
+  for k in '"code-error"' '"budget"' '"needs input"' '"output unrecognised"' '"environment (timeout)"' null; do
+    ef_eval ".coverage.examples[0].head = $k"; ef_none || return 1
+  done
+}
+t_ef_absent() { ef_eval 'del(.coverage.examples[0])'; ef_none; }
+t_ef_sibling() { ef_eval '.coverage.examples[0].dir = "examples/complete-2"'; ef_none; }
+t_ef_twice() { ef_eval '.coverage.examples += [.coverage.examples[0] | .head = "code-error"]'; ef_none; }
+t_ef_noladder() { ef_setup; ef_classify --repository-root; evalp; ef_none; }
+t_ef_refuted() { ef_eval . '.triggers[0].state = "refuted"'; ef_none; }
+t_ef_evidence() { ef_eval . '.triggers[0].complete = false'; ef_none; }
+t_ef_pfx() { ef_eval '.coverage.examples |= map(.dir |= "modules/a/" + .)' . --prefix modules/a; ef_none; }
+t_ef_unmarked() { EFJQ="$EFNOMARK" ef_eval; ef_none; }
+t_ef_mark; check "example floor: the trigger of the example that planned is marked, that of one that failed is not, with their record lines" $?
+t_ef_nochanges; check "example floor: planned-no-changes is a plan of the example" $?
+t_ef_classes; check "example floor: no other class marks the trigger" $?
+t_ef_absent; check "example floor: an example missing from the coverage leaves the trigger as it was" $?
+t_ef_sibling; check "example floor: the plan of another example does not mark it" $?
+t_ef_twice; check "example floor: an example the coverage lists twice does not mark it" $?
+t_ef_noladder; check "example floor: no ladder record, no mark" $?
+t_ef_refuted; check "example floor: a refuted trigger is not marked" $?
+t_ef_evidence; check "example floor: a trigger with sweep evidence is not marked" $?
+t_ef_pfx; check "example floor: no mark under a module root prefix" $?
+t_ef_unmarked; check "example floor: a trigger the engine did not mark is not marked" $?
+wmutate "example floor: the feature not asked for" 's/ \|\| ! facts_has behaviour\.example-version-floor//' t_ef_nofeat
+wmutate "example floor: the flag not asked for" 's/ \|\| ! facts_has flag:behaviour:repository-root//' t_ef_nofeat
+wmutate "example floor: the flag passed whatever the host says" 's/\[ "\$rroot" = false \] \|\| ! facts_has/! facts_has/' t_ef_nohost
+wmutate "example floor: the flag not passed" 's/base --base "\$base" \$\{rr\[\@\]\+"\$\{rr\[\@\]\}"\}/base --base "\$base"/' t_ef_flag
+wmutate "example floor: the flag passed with the files list" 's/diff --diff "\$out\/files-module\.json"/diff --diff "\$out\/files-module.json" \${rr[\@]+"\${rr[\@]}"}/' t_ef_fallback
+wmutate "example floor: a mark nobody asked for taken" 's/\n           and \(\$whole or all\(\.triggers\[\]; has\("example_version_floor"\) \| not\)\)//' t_ef_unasked
+wmutate "example floor: the usage check dropped" 's/\n  \[ "\$rroot" = false \] \|\| \{ [^\n]*//' t_ef_usage
+wmutate "example floor: the value of the mark not checked" 's/\.example_version_floor == true\n              and \.category/true\n              and .category/' t_ef_true
+wmutate "example floor: a merged category accepted" 's/\n              and \(has\("also_categories"\) or has\("follows"\) \| not\)\n/\n/' t_ef_also
+wmutate "example floor: any attribute accepted" 's/ and \.attribute == "required_version"//' t_ef_attr
+wmutate "example floor: any directory accepted" 's/\n              and \(\.file \| test\("\^examples\/\[A-Za-z0-9\._-\]\+\/[^\n]*/))/' t_ef_place
+wmutate "example floor: every class read as planned" 's/ and all\(\.\[\]; IN\("planned", "planned-no-changes"\)\)\);/);/' t_ef_classes
+wmutate "example floor: planned-no-changes not read as a plan" 's/all\(\.\[\]; IN\("planned", "planned-no-changes"\)\)\);/all(.[]; . == "planned"));/' t_ef_nochanges
+wmutate "example floor: the example of the plan not matched" 's/select\(\.dir == \$d\) \| \.head\] \| length == 1/select(.dir | startswith(\$d)) | .head] | length == 1/' t_ef_sibling
+wmutate "example floor: a missing example read as planned" 's/\| \.head\] \| length == 1 and all/| .head] | all/' t_ef_absent
+wmutate "example floor: any plan of an example listed twice enough" 's/\| \.head\] \| length == 1 and all\(/| .head] | any(/' t_ef_twice
+wmutate "example floor: a refuted trigger marked" 's/ and \$pre == "" and \$et\.state == "unverifiable"\n/ and \$pre == ""\n/' t_ef_refuted
+wmutate "example floor: sweep evidence ignored" 's/\n      and \(\$et \| has\("complete"\) or has\("outstanding"\) or has\("evidence_digest"\) or has\("limit"\) \| not\)//' t_ef_evidence
+wmutate "example floor: the prefix ignored" 's/ and \$pre == "" and \$et\.state/ and \$et.state/' t_ef_pfx
+wmutate "example floor: the mark of the engine ignored" 's/\$t\.example_version_floor == true and \$pre/\$pre/' t_ef_unmarked
+
+# Live, with a binary that lists the feature (MTF_FACTS_BIN): the floor of an example nothing loads is
+# marked and settled by its own plan; the same change in an example another one calls is not marked.
+ef_live() { # sealed or called -> the ids marked
+  local m="$TMP/ef-live-$1" d
+  rm -rf "$m"; mkdir -p "$m/out"
+  for d in base head; do
+    mkdir -p "$m/$d/examples/complete" "$m/$d/examples/other"
+    printf 'variable "name" {\n  type    = string\n  default = null\n}\n' > "$m/$d/variables.tf"
+    printf 'module "this" {\n  source = "../../"\n}\n' > "$m/$d/examples/complete/main.tf"
+    printf 'module "this" {\n  source = "%s"\n}\n' "$([ "$1" = called ] && echo ../complete || echo ../../)" > "$m/$d/examples/other/main.tf"
+    printf 'terraform {\n  required_version = ">= %s"\n}\n' "$([ "$d" = base ] && echo 1.0 || echo 1.5.7)" > "$m/$d/examples/complete/versions.tf"
+  done
+  bash "$BP" classify --facts "$MTF_FACTS_BIN" --dir "$m/head" --base "$m/base" --repository-root --out "$m/out" > /dev/null 2>&1
+  jq -n --arg h "$HEAD" --arg b "$BASE" '{schema_version: 1, head_sha: $h, base_sha: $b, terraform_version: null, pins: [], runs: [], coverage: {class: "complete",
+    examples: [{dir: "examples/complete", head: "planned", base: null, addresses: [], module_calls: {}}]}}' > "$m/ladder.json"
+  bash "$BP" eval --facts "$MTF_FACTS_BIN" --out "$m/out" --head "$HEAD" --base-sha "$BASE" --ladder "$m/ladder.json" > /dev/null 2>&1
+  jq -c 'if .status == "ran" and (.triggers | length) == 1 then [.triggers[] | select(.example_floor == "examples/complete") | .id] else "no" end' "$m/out/run-behaviour.json"
+}
+if [ -n "${MTF_FACTS_BIN:-}" ] && [ -x "$MTF_FACTS_BIN" ] \
+   && "$MTF_FACTS_BIN" version --json 2> /dev/null | jq -e '.features | index("behaviour.example-version-floor") != null' > /dev/null 2>&1; then
+  check "example floor: live, the floor of an example nothing loads is marked" "$([ "$(ef_live sealed)" = '["T-001"]' ]; echo $?)"
+  check "example floor: live, the floor of an example another one calls is not" "$([ "$(ef_live called)" = '[]' ]; echo $?)"
+else
+  echo "skip example floor live: MTF_FACTS_BIN names no mtf-facts that lists behaviour.example-version-floor"
+fi
+
+# The capture of mtf-facts ends in head: a write head could not do is a failed run, never output.
+mkdir -p "$TMP/headfail"
+printf '#!/bin/sh\n[ "$1 $2" != "-c 1048577" ] || { /usr/bin/head "$@"; exit 1; }\nexec /usr/bin/head "$@"\n' > "$TMP/headfail/head"; chmod +x "$TMP/headfail/head"
+setup
+PATH="$TMP/headfail:$PATH" classify; evalp
+notrun "a capture head could not write" "mtf-facts failed"
+mkdir -p "$TMP/mut-head"; cp "$REF"/* "$TMP/mut-head/" 2> /dev/null
+sed 's/ || \[ "\${st\[1\]}" != 0 \]//' "$BP" > "$TMP/mut-head/behaviour-pass.sh"
+setup
+PATH="$TMP/headfail:$PATH" BP="$TMP/mut-head/behaviour-pass.sh" classify
+check "a capture head could not write: the mutation that ignores head parses and is caught" \
+  "$( ! cmp -s "$BP" "$TMP/mut-head/behaviour-pass.sh" && bash -n "$TMP/mut-head/behaviour-pass.sh" && grep '^behaviour: ran,' "$O/classify.txt" > /dev/null; echo $?)"
 # --- The constraint of a version floor trigger (behaviour-pass.md, The Run Object): what Check A's
 # reading of a provider floor may clear, never one on required_version.
 con() { # attribute, head expression or null, want -> 0 when the run trigger has that constraint ("none": has none)
