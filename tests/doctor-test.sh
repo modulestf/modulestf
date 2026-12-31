@@ -413,7 +413,7 @@ chmod 755 "$TMP/t/gnutimeout/timeout"
 c_timeout_unused() { go with=gnutimeout; [ "$RC" = 0 ] && has "doctor: ready" && ! grep -q '^timeout used' "$TMP/log"; }
 c_probe_orphan() { # a probe child in a process group of its own holds stdout open: the doctor still ends at the limit
   local cp="$TMP/po.sh" keep="$DOC" s=1 child
-  perl -pe 's/ 360 bash -c/ 2 bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/ 360 bash / 2 bash /' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/po" "$cp"; DOC="$TMP/po/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=orphan; DOC="$keep"
   for _ in $(seq 100); do grep -q '^doctor: ' "$TMP/out" && break; sleep 0.2; done
