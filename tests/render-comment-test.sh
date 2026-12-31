@@ -1115,11 +1115,13 @@ mutate() { # name, perl substitution, case function [, check of the mutant's res
   local d="$TMP/mut-$oc/terraform-module-pr-review/references" rr="$TMP/mut-$oc/terraform-module-reviewer/references"
   mkdir -p "$d" "$rr"; cp "$REF/render-comment.sh" "$REF/render-comment.jq" "$REF/host-records.jq" "$REF/host-pass.sh" "$d/"
   cp "$RF" "$rr/"
+  local RCU="$d/render-comment.sh"
+  mutation_control "$1" "$3" || return 1
   mutate_files "$1" "$2" "$REF" "$d" render-comment.sh render-comment.jq ||
     { check "self-check: $1 (invalid mutation)" 1; return 1; }
-  local keep="$RCU" before="$fails"; RCU="$d/render-comment.sh"
+  local before="$fails"
   "$3" > /dev/null 2>&1; local s=$?
-  RCU="$keep"; fails="$before"
+  fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ] && { [ "$#" = 3 ] || "$4"; }; echo $?)"
 }
 t_rule2() { render "$(one structure.docs-contradict-code HIGH a.tf 1 "S." "F.")"; [ "$(rule)" = 2 ]; }
@@ -1136,18 +1138,18 @@ mutate "the files of the directories past the cap not counted" 's/if \. > 0 then
 mutate "the module root not first" 's/else \[0, null\] end end/else [3, null] end end/' t_skipped_prefix
 mutate "the files outside the module root cut with the directories past 20" 's/\| \(\$kept \+ \[\$groups\[\] \| select\(\.\[0\]\.g\[0\] == 2\)\]\) as \$shown/| \$kept as \$shown/' t_skipped_outside_cap
 mutate "a file outside the module root grouped by its own first directory" 's/then \[2, null\]/then [1, (split("\/")[0])]/' t_skipped_prefix
-mutate "the classifier cap not counted" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ 0 end;/' t_capped_alone
-mutate "the classifier cap counted per change" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ .capped end;/' t_capped
-mutate "the classifier cap counted among the changes not verified" 's/unverifiable: n\(\$b\.triggers; "unverifiable"\),/unverifiable: (n(\$b.triggers; "unverifiable") + \$b.capped),/' t_capped
 mutate "skipped files no cause outside the COMPACT table" 's/ or \$l\.skipped > 0 or / or /' t_skipped_clean
 mutate "unregistered rules not counted as gaps" 's/ \+ \(\$unreg \| length\) \+ \(\$in\.run/ + (\$in.run/' t_unreg
 mutate "the registry read from every table row" 's/\| if \$h == null then \[\] else/| if true then [\$l[] | capture("^\\\\| `(?<id>" + rule_pat + ")` \\\\|") | .id] else/' t_bad_fenced
 mutate_hp() { # name, perl substitution on host-pass.sh, incremental.jq and render-comment.jq, case function
-  local d="$TMP/muthp-$oc/terraform-module-pr-review/references" keep="$HPA" before="$fails"; mkdir -p "$d"
+  local d="$TMP/muthp-$oc/terraform-module-pr-review/references"; mkdir -p "$d"
   cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$REF/host-records.jq" "$d/"
+  local HPA="$d/host-pass.sh"
+  mutation_control "$1" "$3" || return 1
   mutate_files "$1" "$2" "$REF" "$d" host-pass.sh incremental.jq render-comment.jq ||
     { check "self-check: $1 (invalid mutation)" 1; return 1; }
-  HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$keep"; fails="$before"
+  local before="$fails"
+  "$3" > /dev/null 2>&1; local s=$?; fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 mutate_hp "accept without the registry" 's/host_verdict_run\(\$v; \$reg; \$nr; \$r7\)/host_verdict_known(\$v)/' t_accept_high
@@ -1258,6 +1260,9 @@ t_capped; check "behaviour: the changes over the classifier cap reported once an
 # The cap alone holds rule 4, and every trigger capped reads with no "more" and the one forms.
 t_capped_alone() { render "$NONE" "" "" "$(brun cap-alone "[$(bt T-001 wrapper-change covered)]" '[]' 3)"; [ "$ST" = 0 ] && [ "$(rule)" = 4 ]; }
 t_capped_alone; check "behaviour: the classifier cap alone keeps the review inconclusive (rule 4)" $?
+mutate "the classifier cap not counted" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ 0 end;/' t_capped_alone
+mutate "the classifier cap counted per change" 's/\+ \(if \.capped > 0 then 1 else 0 end\) end;/+ .capped end;/' t_capped
+mutate "the classifier cap counted among the changes not verified" 's/unverifiable: n\(\$b\.triggers; "unverifiable"\),/unverifiable: (n(\$b.triggers; "unverifiable") + \$b.capped),/' t_capped
 render "$NONE" "" "" "$(brun cap-one '[]' '[]' 1)"
 check "behaviour: one change over the cap and nothing classified, in the one forms" \
   "$([ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qxF 'Behaviour evidence: 0 changes classified: 0 verified, 0 covered by a plan, 0 inert, 0 refuted, 0 not verified; 0 claims: 0 verified, 0 refuted, 0 not verified. 1 change is over the classifier cap and was not classified, one unknown listed below.' "$O/comment.md" &&
@@ -1709,10 +1714,12 @@ IDS="$(jq -nc '[("empty", "one-known", "empty-string-element", "null-element", "
   | ("length", "value") as $a | "T-001|L1|\($c)|\($a)"] | sort')"
 PRE='{"source": "tool", "subject": ".:aws_rds_cluster.this", "predates_change": true}'
 F556() { # extra jq object for F-001 -> findings file
+  local extra="${1:-}"
+  [ -n "$extra" ] || extra='{}'
   n=0
   { f compat.expression-behaviour-changed LOW main.tf 156 'null and empty-string elements of `var.vpc_security_group_ids` now reach the provider, and a null fails the plan.' \
       'reject them with a `validation` block in `variables.tf`, or say in the description that they now fail.' \
-      "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i, evidence_digest: $d} + '"${1:-{\}}")"
+      "$(jq -nc --argjson i "$IDS" --arg d "$DIG" '{explains: $i, evidence_digest: $d} + '"$extra")"
     f structure.argument-order LOW main.tf 43 '`tags` is not the last argument.' 'Move `tags` last.' "$PRE"
   } | list "f556-$oc"
 }
@@ -2413,8 +2420,6 @@ mutate "covered names not allowlisted" 's/dir: \(\$c\.dir \| nm\(allowed\)\)/dir
 mutate "the witness lines left out of section 5" 's/if \$cov != \[\] then covered_lines\("unplanned-covered"; \$cov; \$run\) else/if false then [] else/' t_cov_std
 mutate "the COMPACT sentence dropped" 's/\+ \(if \$cov != \[\] then " " \+ covered_sentence\("compact-covered"; \$run; \$cov\)/+ (if false then " " + covered_sentence("compact-covered"; \$run; \$cov)/' t_cov_gold
 mutate "What to do with no item rendered" 's/ or \(\(\$cov != \[\] or \$l\.undemonstrated > 0 or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]\)//' t_cov_rule8_std
-mutate "What to do with no item rendered beside undemonstrated coverage" 's/\(\$cov != \[\] or \$l\.undemonstrated > 0 or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/(\$cov != [] or \$l.identical > 0 or \$l.added > 0 or \$l.nonhcl_cap) and \$items == []/' t_ux
-mutate "What to do with no item rendered beside identical plans" 's/ or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/ or \$l.added > 0 or \$l.nonhcl_cap) and \$items == []/' t_id
 mutate "the rule 7 rationale for covered skips alone dropped" 's/elif \$r == 7 and \(any\(\$f\[\]; \.severity == "LOW"\) \| not\) and \$in\.covered > 0 then tx\("rationale-7-covered"\)\n//' t_cov_rule8_std
 mutate "the base not checked" 's/ and \$h\.merge_base != null and \$cv\.skip_base_sha == \$h\.merge_base//' t_cov_base
 mutate "a plan pass that did not run accepted" 's/and \$run\.plan_ran and \(\$cv\.inert/and (\$cv.inert/' t_cov_noplan
@@ -2457,9 +2462,10 @@ rund() { runf "$1" ".depth = $(dep "$2" "${3:-.}") | ${4:-.}"; } # name, depth, 
 # The Review depth section of the last render, without its heading line; empty when absent.
 dsec() { awk '/^### Review depth$/ { on = 1; getline; next } on && /^### / { exit } on' "$O/comment.md" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'; }
 
-ladder "light, nothing open" "approve APPROVE" 8 "$NONE" "" "" "$(rund d-light light)"
 t_dlight() {
-  dsec | cmp -s - <(printf '%s\n' 'Review depth: light. Reasons: `light-docs-only`.' '' \
+  render "$NONE" "" "" "$(rund d-light light)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 8 ] && [ "$(verdict)" = "approve APPROVE" ] &&
+    dsec | cmp -s - <(printf '%s\n' 'Review depth: light. Reasons: `light-docs-only`.' '' \
     'Out of scope at this depth, so not unknowns: Check A, Check B, Check D, Check G beyond its claim reading, the plan pass, the ladder, the provider facts.')
 }
 t_dlight; check "depth: light states its depth, reason and the checks out of scope, golden" $?
@@ -3114,6 +3120,7 @@ t_ux() {
     && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
 }
 t_ux; check "undemonstrated: unexercised triggers alone are approve with nits, STANDARD, listed as information byte for byte, accepted by host-pass.sh" $?
+mutate "What to do with no item rendered beside undemonstrated coverage" 's/\(\$cov != \[\] or \$l\.undemonstrated > 0 or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/(\$cov != [] or \$l.identical > 0 or \$l.added > 0 or \$l.nonhcl_cap) and \$items == []/' t_ux
 t_ux_low() { render "$UXL" "" "" "$(RUX l)"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && uxsec | cmp -s - "$TMP/want-ux.txt" && [ "$(accept "$O/result.json")" = "findings accepted: full" ]; }
 t_ux_low; check "undemonstrated: an examples.feature-undemonstrated LOW anywhere is an ordinary LOW beside them" $?
 t_ux_keep() { # run update [findings] -> rule 4, the triggers in section 5, nothing cleared
@@ -3192,6 +3199,7 @@ t_id() {
     && [ "$(accept "$O/result.json")" = "findings accepted: full" ]
 }
 t_id; check "identical: identical triggers alone are approve with nits, STANDARD, listed with their examples byte for byte, accepted by host-pass.sh" $?
+mutate "What to do with no item rendered beside identical plans" 's/ or \$l\.identical > 0 or \$l\.added > 0 or \$l\.nonhcl_cap\) and \$items == \[\]/ or \$l.added > 0 or \$l.nonhcl_cap) and \$items == []/' t_id
 t_id_keep() { # run update [findings] -> rule 4, the trigger in section 5, nothing cleared
   render "${2:-$NONE}" "" "" "$(RID "k$oc" "$1")"
   [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && grep -qE '^- Behaviour change at `variables\.tf:40` \([a-z-]+\): not verified\.$' "$O/comment.md" \
@@ -3591,9 +3599,11 @@ t_acc_pm() { t_pm_unknown > /dev/null 2>&1 && acc; }
 t_acc_jl() { t_jobless > /dev/null 2>&1 && acc; }
 acc_mutate() { # name, perl substitution on incremental.jq, case function that holds -> caught when it fails
   local d="$TMP/hp-mut-$oc"; mkdir -p "$d"; cp "$REF/host-pass.sh" "$REF/incremental.jq" "$REF/render-comment.jq" "$d/"
+  local HPA="$d/host-pass.sh"
+  mutation_control "$1" "$3" || return 1
   mutate_files "$1" "$2" "$REF" "$d" incremental.jq ||
     { check "self-check: $1 (invalid mutation)" 1; return 1; }
-  HPA="$d/host-pass.sh"; "$3" > /dev/null 2>&1; local s=$?; HPA="$REF/host-pass.sh"
+  "$3" > /dev/null 2>&1; local s=$?
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 acc_mutate "accept without the known MEDIUM rung" 's/\n    elif \$m then "block"//' t_acc_forged
@@ -3623,7 +3633,7 @@ erun() { # name, record, items JSON [, review id]
 }
 EOK="$(erun eok ok "[$(eitem F-001 resolved main.tf 9), $(eitem F-002 resolved outputs.tf 2)]")"
 EPART="$(erun epart ok "[$(eitem F-001 resolved main.tf 9), $(eitem F-002 partly)]")"
-ONELOW="$(one structure.grouping LOW variables.tf 8 "S." "F.")"
+ONELOW="$(f structure.grouping LOW variables.tf 8 "S." "F." | list own-low)"
 cat > "$TMP/earlier-ok.md" <<WANT
 ### Earlier review
 

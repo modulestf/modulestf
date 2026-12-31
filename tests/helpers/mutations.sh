@@ -1,8 +1,9 @@
 # Shared by suites that run a named case against mutated shell scripts or jq modules.
 # Only changed files are parsed. This does not recompile jq callers or catch
-# shell errors that occur only at runtime.
+# shell errors that occur only at runtime. Bash 3.2 can accept an unterminated
+# heredoc under -n.
 check_mutant() { # description, directory of originals, paths to copies
-  local name="$1" originals="$2" path file changed=false
+  local name="$1" originals="$2" path file compared changed=false
   shift 2
   for path in "$@"; do
     file="${path##*/}"
@@ -10,7 +11,16 @@ check_mutant() { # description, directory of originals, paths to copies
       printf 'self-check: %s (empty mutant: %s)\n' "$name" "$file" >&2
       return 1
     fi
-    cmp -s "$path" "$originals/$file" && continue
+    compared=0
+    cmp -s "$path" "$originals/$file" || compared=$?
+    case "$compared" in
+      0) continue ;;
+      1) ;;
+      *)
+        printf 'self-check: %s (cannot compare mutant: %s)\n' "$name" "$file" >&2
+        return 1
+        ;;
+    esac
     case "$file" in
       *.sh) bash -n "$path" ;;
       *.jq) jq -n -L "${path%/*}" "include \"${file%.jq}\"; empty" ;;
@@ -24,6 +34,27 @@ check_mutant() { # description, directory of originals, paths to copies
     printf 'self-check: %s (unchanged mutant)\n' "$name" >&2
     return 1
   fi
+}
+
+mutation_control() { # description, case function and its arguments
+  local control_name="$1" control_key control_before="$fails" control_status
+  shift
+  # Bash 3.2 has no associative arrays. %q keeps each invocation on one line.
+  printf -v control_key '%q ' "$@"
+  case "${mutation_controls_passed-}" in *$'\n'"$control_key"$'\n'*) return 0 ;; esac
+  case "${mutation_controls_failed-}" in *$'\n'"$control_key"$'\n'*) return 1 ;; esac
+  # Run in this shell so the case advances counters for fresh fixture paths.
+  "$@" > "$TMP/mutation-control.log" 2>&1
+  control_status=$?
+  if [ "$control_status" = 0 ] && [ "$fails" = "$control_before" ]; then
+    mutation_controls_passed="${mutation_controls_passed-}"$'\n'"$control_key"$'\n'
+    return 0
+  fi
+  fails="$control_before"
+  mutation_controls_failed="${mutation_controls_failed-}"$'\n'"$control_key"$'\n'
+  check "self-check: $control_name (original case $1 failed)" 1
+  cat "$TMP/mutation-control.log" >&2
+  return 1
 }
 
 mutate_files() { # description, Perl substitution, originals directory, copies directory, basenames

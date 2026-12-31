@@ -45,11 +45,12 @@ gate_holds() { # script: 0 when it fails with the variable set and skips with it
   out="$(PATH="$TMP/nobin" MTF_FACTS_REQUIRED= MTF_FACTS_BIN= "$BASH" "$1" 2>&1)"; s=$?
   [ "$s" = 0 ] && [[ "$out" == skip* ]]
 }
-check "no mtf-facts: the suite fails under MTF_FACTS_REQUIRED=1 and skips without it" "$(gate_holds "$0"; echo $?)"
 . "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 gate_mut="$TMP/${0##*/}"
 cp "$0" "$gate_mut"
-if mutate_files "missing facts gate" 's/MTF_FACTS_REQUIRED:-}" = 1 \]/MTF_FACTS_REQUIRED:-}" = 9 ]/' \
+if ! mutation_control "missing facts gate" gate_holds "$gate_mut"; then
+  exit 1
+elif mutate_files "missing facts gate" 's/MTF_FACTS_REQUIRED:-}" = 1 \]/MTF_FACTS_REQUIRED:-}" = 9 ]/' \
     "$SRC/tests" "$TMP" "${gate_mut##*/}"; then
   check "the mutation that never fails a missing binary under MTF_FACTS_REQUIRED=1 is caught" \
     "$( ! gate_holds "$gate_mut"; echo $?)"
@@ -1069,11 +1070,13 @@ check "safe_address refuses a malformed data address, a key and a quote" \
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
 mutate() { # name, perl substitution, case function [, check of the mutant's result]
   local d="$TMP/mut-$RANDOM"; mkdir -p "$d"; cp "$REF/skip-coverage.sh" "$REF/skip-coverage.jq" "$REF/plan-pass.sh" "$REF/facts-resolve.sh" "$d/"
+  local SC="$d/skip-coverage.sh"
+  mutation_control "$1" "$3" || return 1
   mutate_files "$1" "$2" "$REF" "$d" skip-coverage.sh skip-coverage.jq ||
     { check "self-check: $1 (invalid mutation)" 1; return 1; }
-  local keep="$SC" before="$fails"; SC="$d/skip-coverage.sh"
+  local before="$fails"
   "$3" > /dev/null 2>&1; local s=$?
-  SC="$keep"; fails="$before"
+  fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ] && { [ "$#" = 3 ] || "$4"; }; echo $?)"
 }
 t_merge() { na merge main.tf 's/tags            = var.tags/tags            = merge(var.tags, {})/'; }
