@@ -298,10 +298,11 @@ capture_runner() { # stdout destination, then docker arguments; stderr appended 
   rm -f "$pipe" "$errf"
   return "$command_status"
 }
-in_runner() { # stdout file, then docker run arguments
+in_runner() { # stdout file, then docker run arguments; runner_status: how the container ended
   local outf="$1"; shift
   docker rm -f "$runner" > /dev/null 2>&1 || true
-  capture_runner "$outf" --name "$runner" "$@" || true
+  runner_status=0
+  capture_runner "$outf" --name "$runner" "$@" || runner_status=$?
 }
 
 # The pre-session network check, on a laptop too, before any head code runs and before the
@@ -701,11 +702,12 @@ fi
 # The comparison of each plan diff, read outside the containers that ran the head's code, as
 # the show phase is. Only a plan-diff line in its grammar reaches the record, and only an equal
 # one's addresses and local module calls, reduced by clean_addresses; anything else is not-run show.
-pdiff_re='^plan-diff: (equal|unknown (errored|deferred|marker|schema|config|configured|block|compare)|differs( [A-Za-z0-9_.-]+){0,50}|not-run (no-base|absent-at-base|base-plan|head-module-plan|show|budget))$'
+pdiff_re='^plan-diff: (equal|unknown (versions|errored|deferred|marker|checks|schema|config|configured|block|compare)|differs( [A-Za-z0-9_.-]+){0,50}|not-run (no-base|absent-at-base|base-plan|head-module-plan|show|budget))$'
 for n in ${diffs[@]+"${diffs[@]}"}; do
   rem=$(left)
   if [ "$rem" -le 0 ]; then echo 'plan-diff: not-run budget' > "$TMPRUN/pdiff.$n"; continue; fi
   : > "$TMPRUN/diff.out"
+  runner_status=1
   in_runner "$TMPRUN/diff.out" --network none "${common[@]}" \
     -v "$volume":/work:ro -v "$saved":"$RUN/plan/saved":ro \
     --tmpfs "$RUN/plan/out:rw,size=256m,mode=1777" --tmpfs "$RUN/plan/tmp:rw,size=64m,mode=1777" \
@@ -714,10 +716,11 @@ for n in ${diffs[@]+"${diffs[@]}"}; do
     plan-pass "${examples[n - 1]}"
   line="$(grep -E -m 1 '^plan-diff: ' "$TMPRUN/diff.out" || true)"
   [[ "$line" =~ $pdiff_re ]] || line='plan-diff: not-run show'
+  # a comparison container that did not end with 0 is no result, whatever it printed
+  [ "$runner_status" -eq 0 ] || line='plan-diff: not-run show'
   if [ "$line" = 'plan-diff: equal' ]; then
-    sed -n 's/^plan-diff-json: //p' "$TMPRUN/diff.out" | head -n 1 | jq -c "$clean_addresses"' | {addresses, module_calls}' \
-      > "$TMPRUN/pdaddr.$n" 2> /dev/null || true
-    if [ -s "$TMPRUN/pdaddr.$n" ]; then mv "$TMPRUN/pdaddr.$n" "$record/plan-diff-$n.json"; else line='plan-diff: not-run show'; fi
+    if sed -n '/^plan-diff-json: /{s///p;q;}' "$TMPRUN/diff.out" | jq -c "$clean_addresses"' | {addresses, module_calls}' \
+      > "$TMPRUN/pdaddr.$n" 2> /dev/null && [ -s "$TMPRUN/pdaddr.$n" ]; then mv "$TMPRUN/pdaddr.$n" "$record/plan-diff-$n.json"; else line='plan-diff: not-run show'; fi
     rm -f "$TMPRUN/pdaddr.$n"
   fi
   printf '%s\n' "$line" > "$TMPRUN/pdiff.$n"

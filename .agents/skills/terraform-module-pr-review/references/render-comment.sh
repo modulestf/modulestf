@@ -115,9 +115,13 @@
 #   whose outstanding differences findings explain is reported (verdict.md, Behaviour evidence).
 #   An unverifiable trigger may also carry claims-eval's "limit", one of file-size, parser-limit,
 #   no-input-states and module-call-argument; any other value, or one on another state, is refused.
-#   Its section 5 line names the limit; it is still a rule 4 unknown. A Terraform floor in an example may
-#   carry "example_floor": true when that example planned at the head (verdict.md, Terraform floors in
-#   examples): no rule 4 unknown, and approve with nits at best.
+#   Its section 5 line names the limit; it is still a rule 4 unknown. A version floor trigger may carry
+#   "constraint": "terraform", "<namespace>/<name>" or "provider" (behaviour-pass.md, The Run Object);
+#   without it Check A's reading clears nothing. One on a provider carries "floor_move", "raised" or
+#   "other", and only "raised" is cleared. The run file may carry "prefix", the module root prefix of
+#   host.json, any other refused: host-pass.sh accept --run reads it, since it has no host.json.
+#   A Terraform floor in an example may carry "example_floor": true when that example planned at the
+#   head (verdict.md, Terraform floors in examples): no rule 4 unknown, and approve with nits at best.
 #   The caps are per tier: STANDARD 700, 500 and 600 characters for the assessment, a summary and
 #   a fix, COMPACT 350 in one paragraph, 200 and 250, or 600 for a fix that starts with
 #   "needs decision:". Text over a COMPACT cap renders STANDARD in place of COMPACT, and one line
@@ -203,6 +207,8 @@ one "$run" render-comment valid_run || die "the run file does not fit its gramma
 RJ -e -n --slurpfile r "$run" --slurpfile h "$host" \
   'include "render-comment"; ($r[0] | has("depth") | not) or ($r[0].depth | depth_bound($h[0]))' > /dev/null 2>&1 \
   || die "the run file's depth is not bound to this head and host.json's merge base"
+RJ -e -n --slurpfile r "$run" --slurpfile h "$host" '($r[0] | has("prefix") | not) or $r[0].prefix == $h[0].prefix' \
+  > /dev/null 2>&1 || die "the run file's prefix is not host.json's"
 RJ -e -n --slurpfile f "$findings" --slurpfile r "$run" 'include "render-comment"; claims_consistent($f[0]; $r[0])' \
   > /dev/null 2>&1 || die "a claim.* finding with no refuted state in the behaviour object"
 one "$findings" render-comment band_ok || die "$(RJ -n -r 'include "render-comment"; tx("refuse-band")')"

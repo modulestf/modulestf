@@ -677,7 +677,7 @@ def addrs: type == "array" and length <= 1000 and all(.[]; type == "string" and 
 # whose head planned.
 def pdiff($head): type == "object" and keys == ["addresses", "module_calls", "reason", "result"]
   and (if .result == "not-run" then .reason | IN("no-base", "absent-at-base", "base-plan", "head-module-plan", "show", "budget")
-       elif .result == "unknown" then .reason | IN("errored", "deferred", "marker", "schema", "config", "configured", "block", "compare")
+       elif .result == "unknown" then .reason | IN("versions", "errored", "deferred", "marker", "checks", "schema", "config", "configured", "block", "compare")
        else (.result | IN("equal", "differs")) and .reason == null end)
   and (.addresses | addrs) and (.result == "equal" or .addresses == [])
   and (.module_calls | type == "object" and length <= 1000 and all(keys[]; test("^[A-Za-z0-9_-]{1,64}\\z"))
@@ -1055,12 +1055,14 @@ cmd_accept() {
     [ -f "$run" ] && [ ! -L "$run" ] && [ "$(wc -c < "$run")" -le "$CAP" ] || reject "the run file is not a regular file within its cap"
     nr="$(IJ 'include "incremental"; if type == "object" then step_not_run else error("no object") end' "$run" 2> /dev/null)" &&
       case "$nr" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
+    # The render's own grammar, so no key it would refuse, such as a mark of its own, is read here.
+    jq -e -L "$HERE" 'include "render-comment"; valid_run' "$run" > /dev/null 2>&1 || reject "the run file does not fit its grammar"
     # A rule 7 cause of the run file: the render never approves beside one (verdict.md, The Ladder).
     r7="$(jq -L "$HERE" 'include "render-comment"; run_rule7_cause' "$run" 2> /dev/null)" &&
       case "$r7" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
     # A rule 4 unknown in no yes class (verdict.md, Binary Resolution), read by the render's own def.
     if [ "$nr" = false ]; then
-      nr="$(jq -L "$HERE" --slurpfile f "$findings" 'include "render-comment"; scoped_run | run_no_unknown($f[0])' "$run" 2> /dev/null)" &&
+      nr="$(jq -L "$HERE" --slurpfile f "$findings" --arg head "$head" 'include "render-comment"; accept_no_unknown($f[0]; $head)' "$run" 2> /dev/null)" &&
         case "$nr" in true | false) ;; *) false ;; esac || reject "the run file could not be read for rule 4"
     fi
   fi
