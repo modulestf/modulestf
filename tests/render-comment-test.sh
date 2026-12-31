@@ -3639,11 +3639,20 @@ acc_case "a jobless Checks signal with a LOW, approve with nits" t_jobless_low
 acc_case "a floor trigger cleared by its finding, approve with nits" t_fl_finding
 acc_case "a floor trigger cleared by the floors read, approve" t_fl_read
 acc_case "covered gate skips with no finding, approve with nits" t_cov_rule8
-acc_case "a covered recorded exception, approve with nits" t_cov_exc
-acc_case "a covered design skip, approve with nits" t_cov_des
-acc_case "a covered design skip beside a covered gate skip, approve with nits" t_cov_des_mixed
-acc_case "a covered design skip beside a covered recorded exception, approve with nits" t_cov_des_exc
-acc_case "a covered refused-host design skip, approve with nits" t_cov_ref
+# The other kinds of covered skip, with the trigger verified: over one that only a finding explains
+# accept refuses the approval, which findings.json cannot show (t_ag_reported).
+cov_v() { rc "$NONE" "$1" "$H556N"; [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && [ "$(verdict)" = "approve with nits COMMENT" ]; }
+t_cov_v_exc() { cov_v "$(R556X vx "$VER")"; }
+t_cov_v_des() { cov_v "$(R556D vd "$VER")"; }
+t_cov_v_mixed() { cov_v "$(R556D vm "$VER"' | .coverage.unplanned += [{dir: "examples/mysql", reason: "plan gate G3"}] | .coverage.covered_skips += [{dir: "examples/mysql", gate: "G3", path: "main.tf", witnesses: ['"$W1"']}]')"; }
+t_cov_v_des_exc() { cov_v "$(R556D ve "$VER"' | .plan_mode = "runner" | .coverage.unplanned += [{dir: "examples/outpost", reason: "exception: example assumes a role in another account"}]
+  | .coverage.covered_skips += [{dir: "examples/outpost", gate: "role", path: "main.tf", witnesses: ['"$W1"']}]')"; }
+t_cov_v_ref() { cov_v "$(R556R vr "$VER")"; }
+acc_case "a covered recorded exception, approve with nits" t_cov_v_exc
+acc_case "a covered design skip, approve with nits" t_cov_v_des
+acc_case "a covered design skip beside a covered gate skip, approve with nits" t_cov_v_mixed
+acc_case "a covered design skip beside a covered recorded exception, approve with nits" t_cov_v_des_exc
+acc_case "a covered refused-host design skip, approve with nits" t_cov_v_ref
 acc_case "a MEDIUM review.path-missing beside an unknown, inconclusive" t_pm_unknown
 acc_case "a MEDIUM review.verification-incomplete, inconclusive" t_bvi
 acc_case "an unregistered MEDIUM alone, inconclusive" t_unreg_alone
