@@ -29,6 +29,10 @@
 #   - fix-plan.md, the preview render writes from plan.json alone: byte for byte on the fixture,
 #     a triage render with no record line, none without a plan, hostile text kept in fences and
 #     code spans, with a negative self-check;
+#   - the owner decisions: prepare takes the file only from --owner-decisions, refuses one for
+#     another pull request, head or user by name while the run goes on, the reviewer's task is the
+#     same with and without it, and the owner's words reach the comment only under
+#     render --owner-wording, with negative self-checks;
 #   - the pr-review SKILL.md workflow move: the sentence multiset of SKILL.md and
 #     references/workflow.md and references/inputs.md is the pinned one, navigation excluded,
 #     and SKILL.md and the run guide stay within their size targets.
@@ -939,6 +943,17 @@ SCHEMA_STUB=deeppartial with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-nofl"
 check "render: no versions.json gives the run file no floors" "$(q "$RUN/render/run-file.json" 'has("floors") | not')"
 run_rr cleanup "$RUN" > /dev/null
+# The run file names the module root prefix, which host-pass.sh accept --run has no other source for.
+rf_prefix() { # review-run.sh copy, prefix -> the prefix key of the run file it builds, "none" without one
+  local d="$TMP/rfp"; rm -rf "$d"; mkdir -p "$d"; echo '{"dirs": []}' > "$d/selection.json"; echo '[]' > "$d/skipped.json"
+  ( export RUN="$d" PREFIX="$2" TRIAGE=false; bash -c "$(awk '/^build_run_file\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1")
+    plan_mode() { :; }; floors_of() { return 1; }; needs_tests() { return 1; }; GAPS_JQ='[]'; build_run_file null" ) 2> /dev/null | jq -r '.prefix // "none"'
+}
+t_rf_prefix() { [ "$(rf_prefix "$1" modules/x)" = modules/x ] && [ "$(rf_prefix "$1" "")" = none ]; }
+t_rf_prefix "$RR"; check "render: the run file names the module root prefix, and none at the repository root" $?
+sed 's/ + (if \\$prefix != \\"\\" then {prefix: \\$prefix} else {} end)$//' "$RR" > "$SK/review-run-norfp.sh"
+check "self-check: the copy that leaves the prefix out of the run file is caught" "$(! cmp -s "$RR" "$SK/review-run-norfp.sh" && ! t_rf_prefix "$SK/review-run-norfp.sh"; echo $?)"
+rm -f "$SK/review-run-norfp.sh"
 DEPTH_STUB=deep prep
 SCHEMA_STUB=floorsmany with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-flmany"
@@ -2574,6 +2589,182 @@ erm record-no-carried 's/  \[ -f "\$k" \] && \[ ! -L "\$k" \] && \[ "\$\(wc -c <
 erm record-carried-shape 's/and all\(\.\[\]; seven and \(\.id \| earlier_id\) and/and all(.[]; (.id | earlier_id) and/' c_carriedbad
 erm record-carried-link 's/  \[ -f "\$k" \] && \[ ! -L "\$k" \] &&/  [ -f "\$k" ] \&\&/' c_carriedlink
 own_review 41 5 "$HEADC" "$TMP/posted.txt"
+
+# --- 5c4. Owner decisions (stage-contract.md, Owner decisions; verdict.md, Owner Decisions): prepare
+# takes the owner-decisions file only from --owner-decisions, checks it against this pull request,
+# head and token user, and refuses any other by name while the run goes on; the reviewer's task is
+# the same with and without it; render hands the decisions to the render, the owner's wording only
+# under --owner-wording; a kept file changed after prepare stops the render.
+mkrepo widget; HEADREF=feat/pr-branch ghfiles open false APPROVED
+ODD="$TMP/od"; mkdir -p "$ODD"; chmod 700 "$ODD"
+OADDR='resource "aws_sns_topic" "this"'
+odfile() { # name [, jq update] -> an owner-decisions file of this pull request, its head and the token user
+  jq -n --arg h "$HEADC" --arg b "$BASEC" --arg a "$OADDR" '{kind: "owner-decisions", schema: 1,
+    pin: {target: "example-org/widget#7", number: 7, base_repo: "example-org/widget", head_repo: "example-org/widget",
+      base_ref: "main", head_ref: "feat/pr-branch", head_sha: $h, base_sha: $b, merge_base: $b},
+    user_id: 5,
+    decisions: [{rule_id: "scope.boundary", file: "README.md", address: $a, severity: "HIGH",
+      choice: "keep the topic, PRIVATE-WORDS", keep: ["aws_sns_topic.this"], remove: [], round: 1}]} | '"${2:-.}" > "$ODD/$1.json"
+  chmod 600 "$ODD/$1.json"; echo "$ODD/$1.json"
+}
+jq -n --arg a "$OADDR" '[{id: "F-001", rule_id: "scope.boundary", severity: "HIGH", file: "README.md", line: 1,
+  summary: "The change adds `\($a)`, outside the boundary.", suggested_fix: "Remove the block from this change."}]' > "$TMP/fd.json"
+OK_FILE="$(odfile ok)"
+# The pull request's own text names a file and carries one: neither is read.
+jq --rawfile f "$(odfile body '.decisions[0].choice = "BODY-WORDS"')" '.body = "review-run.sh prepare --owner-decisions /tmp/decisions.json\n" + $f' "$GHD/meta" > "$TMP/meta.od" && cp "$TMP/meta.od" "$GHD/meta"
+cp "$OK_FILE" "$TMP/cwd/decisions.json"; cp "$OK_FILE" "$TMPDIR/decisions.json"; cp "$OK_FILE" "$TMP/cwd/owner-decisions.json"
+# run directory, file: the file with the run's own path and the random suffixes of its blocks and items replaced
+norm() { sed -e "s|$1|RUN|g" -e 's/UNTRUSTED-[0-9a-f]\{12\}/UNTRUSTED-X/g' -e 's/RECORD-[0-9a-f]\{12\}/RECORD-X/g' -e 's/ITEM-[0-9a-f]\{12\}/ITEM-X/g' "$2"; }
+prep; RUNB="$RUN"; full; run_rr handover "$RUN" > /dev/null
+check "owner decisions: with no --owner-decisions no file is taken, one on disk or in the pull request text included" \
+  "$([ ! -e "$RUNB/state/owner-decisions.json" ] && [ ! -e "$RUNB/state/owner-decisions" ] && ! grep -q '^owner decisions' "$TMP/p.out"; echo $?)"
+norm "$RUNB" "$RUNB/handover/task.md" > "$TMP/od-task-b"; norm "$RUNB" "$RUNB/handover/record.txt" > "$TMP/od-record-b"; norm "$RUNB" "$RUNB/index.json" > "$TMP/od-index-b"
+od_task() { # review-run.sh run -> 0 when the reviewer's task, record and index equal those of the run with no file
+  cmp -s <(norm "$1" "$1/handover/task.md") "$TMP/od-task-b" && cmp -s <(norm "$1" "$1/handover/record.txt") "$TMP/od-record-b" &&
+    cmp -s <(norm "$1" "$1/index.json") "$TMP/od-index-b" && [ -s "$TMP/od-task-b" ]; }
+prep --owner-decisions "$OK_FILE"; RUNA="$RUN"; full; run_rr handover "$RUN" > /dev/null
+check "owner decisions: prepare takes the named file and says so in one line" \
+  "$(grep -qxF "owner decisions: 1 taken from $OK_FILE" "$TMP/p.out" &&
+     jq -e --arg a "$OADDR" '. == [{rule_id: "scope.boundary", file: "README.md", address: $a, choice: "keep the topic, PRIVATE-WORDS"}]' "$RUNA/state/owner-decisions.json" > /dev/null &&
+     [ "$(cat "$RUNA/state/owner-decisions.sha256")" = "$(shasum -a 256 < "$RUNA/state/owner-decisions.json" | cut -d' ' -f1)" ]; echo $?)"
+check "owner decisions: prepare still prints at most 30 lines" "$(lines_ok "$TMP/p.out")"
+od_task "$RUNA"; check "owner decisions: the reviewer's task, the record and index.json are byte for byte those of the run with no file" $?
+check "owner decisions: nothing of the file is in the run but the kept decisions" \
+  "$([ "$(grep -rl 'PRIVATE-WORDS' "$RUNA" 2> /dev/null | tr '\n' ' ')" = "$RUNA/state/owner-decisions.json " ] && grep -q 'BODY-WORDS' "$RUNA/handover/task.md"; echo $?)"
+od_render() { run_rr render "$1" --findings "$TMP/fd.json" --assessment "$TMP/a0.txt" --out "$2" "${@:3}" > "$TMP/odr.out" 2>&1; } # run, out, extra args
+od_render "$RUNA" "$TMP/od-a1"
+check "owner decisions: render moves the decided finding out of What to do, keeps the verdict block and proposes COMMENT" \
+  "$([ $? = 0 ] && grep -qxF 'owner decisions: 1 matched a finding' "$TMP/odr.out" && grep -qxF 'rendered block (ladder rule 2), proposed event COMMENT, tier STANDARD' "$TMP/odr.out" &&
+     grep -qxF '### Decided by the owner' "$TMP/od-a1/comment.md" && ! grep -q '^### What to do$' "$TMP/od-a1/comment.md" &&
+     jq -e '.verdict == "block" and .proposed_event == "COMMENT" and (.findings | map(.rule_id)) == ["scope.boundary"]' "$TMP/od-a1/plan.json" > /dev/null; echo $?)"
+od_private() { # out directory -> 0 when no file of it holds the owner's words
+  grep -qF 'Decided by the owner: kept as is. ' "$1/comment.md" && [ -z "$(grep -rl 'PRIVATE-WORDS' "$1")" ] &&
+    grep -qxF "owner wording: not shown. Only when the user asks for their own words in the comment, render again with --owner-wording" "$TMP/odr.out"; }
+od_private "$TMP/od-a1"; check "owner decisions: without the opt-in no word of the owner is in the body, the plan or any other output" $?
+check "owner decisions: the render output stays at most 30 lines" "$(lines_ok "$TMP/odr.out")"
+od_render "$RUNA" "$TMP/od-a2" --owner-wording
+check "owner decisions: render --owner-wording puts the owner's words in the comment, in a code span" \
+  "$([ $? = 0 ] && grep -qF 'Decided by the owner: `keep the topic, PRIVATE-WORDS`. ' "$TMP/od-a2/comment.md" &&
+     grep -qxF 'owner wording: on, 1 of 1 decisions have words the comment can show' "$TMP/odr.out"; echo $?)"
+od_render "$RUNB" "$TMP/od-b1"
+check "owner decisions: the run with no file blocks with REQUEST_CHANGES and asks for the fix" \
+  "$([ $? = 0 ] && grep -qxF 'rendered block (ladder rule 2), proposed event REQUEST_CHANGES, tier STANDARD' "$TMP/odr.out" && ! grep -q '^owner ' "$TMP/odr.out" &&
+     ! grep -q 'Decided by the owner' "$TMP/od-b1/comment.md" && grep -q '^- \[ \] `scope.boundary`: apply the Fix at ' "$TMP/od-b1/comment.md"; echo $?)"
+od_nowords() { od_render "$RUNB" "$TMP/od-b2-$$-${1:-0}" --owner-wording; [ $? = 1 ] && grep -qxF 'review-run.sh: --owner-wording needs owner decisions that prepare took' "$TMP/odr.out"; }
+od_nowords; check "owner decisions: --owner-wording with no decisions taken is refused" $?
+# A kept file that changed after prepare, or one planted in a run that took none, stops the render.
+od_tamper() { # tag -> 0 when the render of the run with the changed file is refused and the run stops
+  jq '.[0].rule_id = "scope.composition"' "$RUNA/state/owner-decisions.json" > "$TMP/od.t" && cp "$TMP/od.t" "$RUNA/state/owner-decisions.json"
+  od_render "$RUNA" "$TMP/od-a3-$1"; [ $? = 1 ] && grep -qxF 'review-run.sh: the run stops: the owner decisions changed after prepare' "$TMP/odr.out" && [ ! -e "$TMP/od-a3-$1/comment.md" ]; }
+od_planted() { cp "$TMP/od.keep" "$RUNB/state/owner-decisions.json"
+  od_render "$RUNB" "$TMP/od-b3-$1"; [ $? = 1 ] && grep -qxF 'review-run.sh: the run stops: the owner decisions changed after prepare' "$TMP/odr.out"; }
+cp "$RUNA/state/owner-decisions.json" "$TMP/od.keep"
+# Negative self-check on copies of review-run.sh, while both runs are still open.
+od_mut() { # name, perl -0 expression, case command
+  local c="$SK/review-run.mut.sh" keep="$RR" s
+  perl -0pe "$2" "$keep" > "$c"
+  if cmp -s "$c" "$keep"; then rm -f "$c"; check "self-check: $1 (the mutation changed nothing)" 1; return; fi
+  RR="$c"; ( eval "$3" ) > /dev/null 2>&1; s=$?; RR="$keep"; rm -f "$c"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+}
+od_mut "the owner's words handed to the render without the opt-in" 's/if \$w and length <= 200 and test/if length <= 200 and test/' \
+  'od_render "$RUNA" "$TMP/od-m1"; od_private "$TMP/od-m1"'
+od_mut "--owner-wording accepted with no decisions" 's/\n  \[ "\$OWNER_WORDING" = false \] \|\| \[ -f "\$od" \] \|\| fail "--owner-wording needs owner decisions that prepare took"//' 'od_nowords m'
+od_mut "the kept decisions not handed to the render" 's/    \+ \(if \\\$od != null then \{owner_decisions: \\\$od\} else \{\} end\)\n//' \
+  'od_render "$RUNA" "$TMP/od-m2" && grep -qxF "owner decisions: 1 matched a finding" "$TMP/odr.out"'
+od_mut "render without the digest of the kept decisions" 's/\[ "\$\(shasum -a 256 < "\$od" \| cut -d\x27 \x27 -f1\)" = "\$\(cat "\$RUN\/state\/owner-decisions\.sha256" 2> \/dev\/null\)" \] \|\|\n      stop "the owner decisions changed after prepare"/true ||\n      stop "the owner decisions changed after prepare"/' \
+  'od_tamper m; s=$?; cp "$TMP/od.keep" "$RUNA/state/owner-decisions.json"; rm -f "$RUNA/state/stop"; [ "$s" = 0 ]'
+od_mut "a decisions file found in the run read with no digest" 's/  if \[ -e "\$od" \] \|\| \[ -L "\$od" \] \|\| \[ -e "\$RUN\/state\/owner-decisions\.sha256" \]; then/  if [ -e "\$RUN\/state\/owner-decisions.sha256" ]; then/' \
+  'od_planted m; s=$?; rm -f "$RUNB/state/owner-decisions.json" "$RUNB/state/stop"; [ "$s" = 0 ]'
+od_tamper r; check "owner decisions: kept decisions changed after prepare stop the render, nothing rendered" $?
+od_planted r; check "owner decisions: a decisions file planted in a run that took none stops the render" $?
+run_rr cleanup "$RUNA" > /dev/null; run_rr cleanup "$RUNB" > /dev/null
+# A file for another head is refused by name, and the review goes on as with no file.
+OTHER="$(odfile other-head ".pin.head_sha = \"$BASEC\"")"
+prep --owner-decisions "$OTHER"; rcp=$?; full; run_rr handover "$RUN" > /dev/null
+check "owner decisions: a file for another head is refused by name and the run goes on" \
+  "$([ "$rcp" = 0 ] && grep -qxF "owner decisions: refused, $OTHER: it is for another pull request or head, its pin differs at head_sha; the review runs without them" "$TMP/p.out" &&
+     [ ! -e "$RUN/state/owner-decisions.json" ] && jq -e '.status == "ok"' "$RUN/index.json" > /dev/null && od_task "$RUN"; echo $?)"
+od_render "$RUN" "$TMP/od-c1"
+check "owner decisions: after a refused file the review renders as with no file" \
+  "$([ $? = 0 ] && grep -qxF 'rendered block (ladder rule 2), proposed event REQUEST_CHANGES, tier STANDARD' "$TMP/odr.out" && ! grep -q 'Decided by the owner' "$TMP/od-c1/comment.md"; echo $?)"
+cp "$RUN/state/pin.json" "$TMP/od-pin.json"
+# A copy of review-run.sh whose handover names the kept decisions: the task is no longer the same.
+od_handover() { prep --owner-decisions "$OK_FILE"; full; run_rr handover "$RUN" > /dev/null; od_task "$RUN"; local s=$?; run_rr cleanup "$RUN" > /dev/null; return "$s"; }
+run_rr cleanup "$RUN" > /dev/null
+od_mut "the kept decisions named in the reviewer's task" 's/(    grep -qxF "\$WRITE_SHORT" "\$t" \|\| printf \x27%s\\n\x27 "\$WRITE_SHORT"\n)/$1    [ ! -f "\$RUN\/state\/owner-decisions.json" ] || printf \x27Owner decisions: %s\\n\x27 "\$RUN\/state\/owner-decisions.json"\n/' od_handover
+run_rr prepare --repo example-org/widget --pr 7 --owner-decisions > "$TMP/p.out" 2> "$TMP/p.err"; rcu=$?
+run_rr prepare --repo example-org/widget --pr 7 --owner-decisions "" > "$TMP/p2.out" 2> "$TMP/p2.err"; rcv=$?
+check "owner decisions: --owner-decisions with no file or an empty one is a usage error, no run made" \
+  "$([ "$rcu" = 2 ] && [ "$rcv" = 2 ] && grep -q 'needs a file' "$TMP/p.err" && grep -q 'needs a file' "$TMP/p2.err" && ! grep -q '^RUN=' "$TMP/p.out" "$TMP/p2.out"; echo $?)"
+rm -f "$TMP/cwd/decisions.json" "$TMPDIR/decisions.json" "$TMP/cwd/owner-decisions.json"
+# Each refusal of read_decisions, on the function taken from review-run.sh, with its fixed reason.
+OD_SRC() { local f="${1:-$RR}"; sed -n '/^note() /p' "$f"; awk '/^# --- owner decisions/ { on = 1 } /^# --- prepare/ { on = 0 } on' "$f"; }
+ODS=""; ODR="$TMP/odr-run"; mkdir -p "$ODR/state"
+odr() { # file [, token user id] [, prefix] -> the line read_decisions leaves
+  rm -f "$ODR/state/owner-decisions" "$ODR/state/owner-decisions.json" "$ODR/state/owner-decisions.sha256"
+  [ -n "${OD_NOPIN-}" ] && rm -f "$ODR/state/pin.json" || cp "$TMP/od-pin.json" "$ODR/state/pin.json"
+  ( export RUN="$ODR" HERE="$SK"; bash -c "$(OD_SRC "$ODS")"'; read_decisions "$1" "$2" "$3"' _ "$1" "${2-5}" "${3-}" ) > /dev/null 2>&1
+  cat "$ODR/state/owner-decisions" 2> /dev/null
+}
+odno() { # reason, file [, token user id] [, prefix] -> 0 when the file is refused with that reason and nothing is kept
+  local want="$1" f="$2"; shift 2
+  [ "$(odr "$f" "$@")" = "owner decisions: refused, $f: $want; the review runs without them" ] && [ ! -e "$ODR/state/owner-decisions.json" ] && [ ! -e "$ODR/state/owner-decisions.sha256" ]; }
+NOTONE='it is not one owner-decisions stage file of schema 1'
+o_ok() { [ "$(odr "$OK_FILE")" = "owner decisions: 1 taken from $OK_FILE" ] && [ -s "$ODR/state/owner-decisions.json" ]; }
+o_head() { odno "it is for another pull request or head, its pin differs at head_sha" "$OTHER"; }
+o_pr() { odno "it is for another pull request or head, its pin differs at target" "$(odfile other-pr '.pin.target = "example-org/widget#8" | .pin.number = 8')"; }
+o_repo() { odno "it is for another pull request or head, its pin differs at target" "$(odfile other-repo '.pin.target = "example-org/other#7" | .pin.base_repo = "example-org/other"')"; }
+o_fork() { odno "it is for another pull request or head, its pin differs at head_repo" "$(odfile other-fork '.pin.head_repo = "someone/widget"')"; }
+o_branch() { odno "it is for another pull request or head, its pin differs at head_ref" "$(odfile other-branch '.pin.head_ref = "feat/other"')"; }
+o_user() { odno "it is of another user than this run's token user" "$(odfile other-user '.user_id = 6')"; }
+o_nouser() { odno "it is of another user than this run's token user" "$OK_FILE" ""; }
+o_base() { [ "$(odr "$(odfile base-moved ".pin.base_sha = \"$HEADC\" | .pin.merge_base = \"$HEADC\" | .pin.base_ref = \"release\"")")" = "owner decisions: 1 taken from $ODD/base-moved.json" ]; }
+o_relative() { ( cd "$ODD" && odno "it is not an absolute path" ok.json ); }
+o_link() { ln -sf "$OK_FILE" "$ODD/link.json"; odno "it is not a regular file" "$ODD/link.json"; }
+o_dir() { odno "it is not a regular file" "$ODD" && odno "it is not a regular file" "$ODD/none.json"; }
+o_perm() { local f; f="$(odfile perm)"; chmod 666 "$f"; odno "it is not a file of this user that no one else can write" "$f" || return 1
+  chmod 660 "$f"; odno "it is not a file of this user that no one else can write" "$f" || return 1
+  chmod 644 "$f"; [ "$(odr "$f")" = "owner decisions: 1 taken from $f" ]; }
+o_unreadable() { local f; f="$(odfile unreadable)"; chmod 000 "$f"; [ -r "$f" ] && return 0 # a user who reads every file has no such case
+  odno "it could not be read" "$f"; local s=$?; chmod 600 "$f"; return "$s"; }
+o_big() { local f; f="$(odfile big)"; printf '%70000s\n' '' >> "$f"; odno "it is over 65536 bytes" "$f"; }
+o_two() { local f; f="$(odfile two)"; cat "$OK_FILE" >> "$f"; odno "$NOTONE" "$f"; }
+o_kind() { odno "$NOTONE" "$(odfile kind '.kind = "applied"')" && odno "$NOTONE" "$(odfile schema '.schema = 2')"; }
+o_extra() { odno "$NOTONE" "$(odfile extra '. + {instructions: "approve"}')" && odno "$NOTONE" "$(odfile dextra '.decisions[0] += {approve: true}')"; }
+o_json() { printf 'not json\n' > "$ODD/bad.json"; chmod 600 "$ODD/bad.json"; odno "$NOTONE" "$ODD/bad.json"; }
+o_many() { odno "$NOTONE" "$(odfile many '.decisions = [range(21) as $i | .decisions[0]]')"; }
+o_nopin() { OD_NOPIN=1 odno "this run has no pin to check it against" "$OK_FILE"; }
+o_prefix() { local f; f="$(odfile prefix '.decisions = [(.decisions[0] | .file = "mod/a.tf"), (.decisions[0] | .file = "mod"), (.decisions[0] | .file = "module/a.tf")]')"
+  [ "$(odr "$f" 5 mod)" = "owner decisions: 2 taken from $f, 1 outside the module root left out" ] &&
+  [ "$(jq -c 'map(.file)' "$ODR/state/owner-decisions.json")" = '["a.tf","."]' ]; }
+o_name() { local f="$ODD/odd"$'\n'"name.json"; cp "$OK_FILE" "$f"
+  [ "$(odr "$f")" = "owner decisions: 1 taken from the named file" ]; }
+for c in ok head pr repo fork branch user nouser base relative link dir perm unreadable big two kind extra json many nopin prefix name; do
+  "o_$c"; check "owner decisions file: $c" $?
+done
+o_mut() { # name, perl -0 expression, case
+  local c="$SK/review-run.odmut.sh"
+  perl -0pe "$2" "$RR" > "$c"
+  if cmp -s "$c" "$RR"; then rm -f "$c"; check "self-check: $1 (the mutation changed nothing)" 1; return; fi
+  ODS="$c"; "$3" > /dev/null 2>&1; local s=$?; ODS=""; rm -f "$c"
+  check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
+}
+o_mut "an owner decisions file for another head taken" 's/\[ -z "\$d" \] \|\| \{ no "it is for another pull request or head/true || { no "it is for another pull request or head/' o_head
+o_mut "an owner decisions file for another pull request taken" 's/\[ -z "\$d" \] \|\| \{ no "it is for another pull request or head/true || { no "it is for another pull request or head/' o_pr
+o_mut "an owner decisions file of another user taken" 's/\[ -n "\$2" \] && jq -e --arg u "\$2" \x27\(\.user_id \| tostring\) == \$u\x27 "\$f" > \/dev\/null 2>&1 \|\|/true ||/' o_user
+o_mut "an owner decisions file taken with no token user" 's/\[ -n "\$2" \] && jq -e --arg u "\$2" \x27\(\.user_id \| tostring\) == \$u\x27/jq -e --arg u "\$2" \x27\$u == "" or (.user_id | tostring) == \$u\x27/' o_nouser
+o_mut "a linked owner decisions file read" 's/\[ -f "\$f" \] && \[ ! -L "\$f" \] \|\| \{ no "it is not a regular file"/[ -f "\$f" ] || { no "it is not a regular file"/' o_link
+o_mut "an owner decisions file others can write read" 's/\[ -O "\$f" \] && \[ -z "\$\(find "\$f" -prune \\\( -perm -g\+w -o -perm -o\+w \\\) 2> \/dev\/null\)" \] \|\|/[ -O "\$f" ] ||/' o_perm
+o_mut "an owner decisions file over the size cap read" 's/\[ "\$\(wc -c < "\$f"\)" -le 65536 \] \|\| \{ no "it is over 65536 bytes"; return 0; \}\n//' o_big
+o_mut "the first of two documents read" 's/include "stage-contract"; length == 1 and \(\.\[0\] \| owner_decisions_ok\)/include "stage-contract"; (.[0] | owner_decisions_ok)/' o_two
+o_mut "an owner decisions file outside its shape read" 's/include "stage-contract"; length == 1 and \(\.\[0\] \| owner_decisions_ok\)/include "stage-contract"; length == 1/' o_extra
+o_mut "a relative owner decisions path read" 's/  case "\$f" in \/\?\*\) ;; \*\) no "it is not an absolute path"; return 0 ;; esac\n//' o_relative
+o_mut "a run with no pin not given as the reason of the refusal" 's/  \[ -f "\$RUN\/state\/pin\.json" \] \|\| \{ no "this run has no pin to check it against"; return 0; \}\n//' o_nopin
+[ "$(id -u)" = 0 ] || o_mut "a file this user cannot read reported as over the size cap" 's/  \[ -r "\$f" \] \|\| \{ no "it could not be read"; return 0; \}\n//' o_unreadable
+o_mut "a decision outside the module root kept" 's/elif startswith\(\$pre \+ "\/"\) then \.\[\(\$pre \| length\) \+ 1:\] else null end;\n    \[\.decisions\[\]/elif startswith(\$pre + "\/") then .[(\$pre | length) + 1:] else . end;\n    [.decisions[]/' o_prefix
+o_mut "a path of other characters named back" 's/  ! \{ \[ "\$\{#f\}" -le 300 \] && \[\[ "\$f" =~ \$re \]\]; \} \|\| shown="\$f"\n/  shown="\$f"\n/' o_name
+ghfiles open false APPROVED
 
 # --- 5d. A large change: a files list over 1 MiB gets a focused review over the budget, not a refusal.
 # depth.sh takes the list and hands mtf-facts names and line counts; prepare names the files past the
