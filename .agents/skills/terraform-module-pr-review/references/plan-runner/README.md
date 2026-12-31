@@ -118,8 +118,10 @@ a third proxy configuration that passes the Python package index alone
   `plan-runner:src-<hash>` and `plan-egress-proxy:src-<hash>`. Remove an old pair by its
   exact tag.
 - **The saved plan and show volumes have no size limit.** A writer can fill the disk.
-  The host removes each volume after its last use. The exit trap also removes any
-  that remain, including on INT or TERM.
+  The host tries to remove each volume after its last use. If removal
+  fails, the exit trap retries, including on INT or TERM. A failed allocation
+  costs only that example's plan, base rerun or comparison. Neither failure
+  discards other examples' results.
 - **A SIGKILL of `run-pass.sh` skips its cleanup.** Its containers, networks and volumes
   stay. The pull request skill's Cleanup uses the run id and the volume names registered
   in the runner's private directory before creation. When running by hand, remove

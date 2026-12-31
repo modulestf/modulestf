@@ -361,15 +361,18 @@ in_runner "$record/runner.log" --network none "${common[@]}" -v "$clone":/src:ro
 # jobs. One writer, then only read-only mounts. Never recycle a slot's volume.
 new_saved() { # example number, phase
   local name="$saved-$1-$2"
-  : > "$TMPRUN/volume.$name"
-  docker volume create "$name" > /dev/null
+  # Callers test our status, so errexit does not guard these commands.
+  : > "$TMPRUN/volume.$name" || return 1
+  docker volume create "$name" > /dev/null || return 1
   docker run --rm --network none "${hardening[@]}" --user 0:0 -v "$name":/saved \
     --entrypoint /bin/chmod "$runner_image" 1777 /saved
 }
 drop_saved() { # example number, phase
   local name="$saved-$1-$2"
   [ -f "$TMPRUN/volume.$name" ] || return 0
-  docker volume rm "$name" > /dev/null && rm -f "$TMPRUN/volume.$name"
+  # Keep the registration for the exit trap if removal failed.
+  docker volume rm "$name" > /dev/null || return 0
+  rm -f "$TMPRUN/volume.$name" || true
 }
 
 # The budget runs from here through the last comparison.
@@ -570,7 +573,10 @@ plan_jobs() {
       if [ "$rem" -le 0 ]; then
         printf 'example: %s\nplan: budget\n' "${examples[next - 1]}" > "$TMPRUN/block.$next"; next=$((next + 1)); continue
       fi
-      new_saved "$next" plan
+      if ! new_saved "$next" plan; then
+        printf 'example: %s\nplan: output unrecognised\n' "${examples[next - 1]}" > "$TMPRUN/block.$next"
+        next=$((next + 1)); continue
+      fi
       (use_slot "$k"; issue_session)
       (use_slot "$k"; issue_session() { :; }; runner_log="$TMPRUN/runner-log.$next"
         plan_example "$next" "${examples[next - 1]}" "$rem") &
@@ -701,7 +707,7 @@ if [ "${#deferred[@]}" -gt 0 ] || [ "${#diffs[@]}" -gt 0 ]; then
     if [ "$rem" -le 0 ]; then echo 'base: budget' > "$TMPRUN/base.$n"; continue; fi
     ex="${examples[n - 1]}"
     : > "$TMPRUN/example.out"
-    new_saved "$n" base-plan
+    if ! new_saved "$n" base-plan; then echo 'base: not available' > "$TMPRUN/base.$n"; continue; fi
     plan_container "$TMPRUN/example.out" base-plan "$n" "$ex" "$rem"
     drop_saved "$n" base-plan
     [ "$runner_status" -eq 0 ] || : > "$TMPRUN/example.out"
@@ -720,19 +726,20 @@ fi
 # Finish one example before starting another. The host chooses each mount, checks
 # the writer's exit and never reads a success mark out of a writable volume.
 diff_side() { # example number, example, base or head, plan phase (plan reuses the head)
-  local rem
+  local rem failure
   if [ "$4" != plan ]; then
-    new_saved "$1" "$4"
+    if [ "$3" = base ]; then failure=base-plan; else failure=head-module-plan; fi
+    new_saved "$1" "$4" || { line="plan-diff: not-run $failure"; return 0; }
     rem=$(left)
     if [ "$rem" -le 0 ]; then line='plan-diff: not-run budget'; return; fi
     : > "$TMPRUN/example.out"
     plan_container "$TMPRUN/example.out" "$4" "$1" "$2" "$rem"
     if [ "$runner_status" -ne 0 ] || [ -s "$stalled" ] || [ "$(cat "$TMPRUN/example.out")" != planned ]; then
-      if [ "$3" = base ]; then line='plan-diff: not-run base-plan'; else line='plan-diff: not-run head-module-plan'; fi
+      line="plan-diff: not-run $failure"
       return
     fi
   fi
-  new_saved "$1" "$3-show"
+  new_saved "$1" "$3-show" || { line='plan-diff: not-run show'; return 0; }
   rem=$(left)
   if [ "$rem" -le 0 ]; then line='plan-diff: not-run budget'; return; fi
   : > "$TMPRUN/side.out"

@@ -571,23 +571,15 @@ bash <this skill>/references/review-run.sh record --out <render output directory
 
 Every run ends by deleting the run directory, and the clone, the base worktree and the plugin cache with it. It is a stranger's code on the owner's disk and has no reason to outlive the run. The one thing kept is the schema pass's [mirror cache](schema-pass.md#mirror-cache), which holds only mirror assets that passed every check, never anything from the pull request.
 
-When the plan pass ran in the isolated runner, the runner's Docker objects go first. The runner removes its own when it ends, even on an interrupt; a SIGKILL leaves them. So, when the runner's record holds `run-id.txt`, which the runner writes on the host and no container can reach, remove exactly the names that id gives, and nothing by a name prefix, a filter or a prune: other runs on the same Docker daemon are not this run's.
+For a run made by `review-run.sh prepare`, run this command from the skill directory, wherever the runner ran, under the same authorization:
 
 ```
-RID="$(cat "$RUN/plan-record/run-id.txt" 2>/dev/null)"
-case "$RID" in
-  '' | *[!a-z0-9]*) ;;
-  *) docker rm -f "plan-runner-$RID" "plan-proxy-init-$RID" "plan-proxy-plan-$RID" > /dev/null 2>&1
-     # review-run.sh cleanup also releases the other slots and the saved plans
-     # registered in this run's private directory, as described below.
-     docker volume rm "plan-work-$RID" "plan-saved-$RID" > /dev/null 2>&1
-     docker network rm "plan-int-$RID" "plan-ext-$RID" > /dev/null 2>&1 ;;
-esac
+bash references/review-run.sh cleanup "$RUN"
 ```
 
-Use `review-run.sh cleanup` for the whole cleanup. If a `plan-runner.XXXXXX` directory under the run still matches the recorded id, cleanup also removes that run's slot containers and networks (slots 2 through 8) and each volume named by a `volume.*` file there. It accepts only `plan-saved-<id>-<example number>-<phase>` for a plan or show phase of that run.
+It removes the runner's Docker objects first, then the run directory. The runner normally removes its own objects, including on an interrupt. After a SIGKILL, cleanup uses the id in `plan-record/run-id.txt`, which no container can reach. If the private `plan-runner.XXXXXX` directory under the run matches that id, cleanup also removes that run's extra slot containers and networks (slots 2 through 8) and the volumes registered in its `volume.*` files. It accepts only `plan-saved-<id>-<example number>-<phase>` for a plan or show phase of that run. Never remove by prefix, filter or prune. Other runs can share the same Docker daemon.
 
-Cleanup runs where the runner ran, inside the sandbox or outside it under the same authorization. Then the run directory:
+For a workspace created by hand that never ran the runner, remove the directory alone:
 
 ```
 case "$ROOT" in /?*) ;; *) RUN= ;; esac

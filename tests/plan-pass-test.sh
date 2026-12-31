@@ -2347,7 +2347,7 @@ sed '/^  pd_compare "\$b-show.json"/i\
   pd_schema "$hk"
 ' "$TMP/pp-runner.sh" > "$TMP/pp-runner-m.sh"
 check "runner phases: a mutation that starts providers during comparison is caught" \
-  "$(bash -n "$TMP/pp-runner-m.sh" && pdphases "$TMP/pp-runner-m.sh" examples/edited | rg -x 'unexpected terraform call in comparison' > /dev/null; echo $?)"
+  "$(bash -n "$TMP/pp-runner-m.sh" && pdphases "$TMP/pp-runner-m.sh" examples/edited | grep -x 'unexpected terraform call in comparison' > /dev/null; echo $?)"
 check "runner phases: the diff phase reads with no credentials" "$(grep -q 'show with credentials' "$TMP/pd.log" && echo 1 || echo 0)"
 check "runner phases: plan diff of an unchanged example that moved differs" \
   "$([ "$(pdphases "$TMP/pp-runner.sh" examples/same)" = 'plan-diff: differs module.b.aws_s3_bucket.this' ]; echo $?)"
@@ -2465,10 +2465,10 @@ check "runner phases: with its decision the same example is equal" "$(printf '%s
 printf '%s\n' "$o" | grep -qx 'plan-diff: equal' || printf 'diff phase printed:\n%s\n' "$o" | sed 's/^/  | /'
 nocont "$PP" | perl -0pe 's/  else echo "plan-diff: not-run head-module-plan"; exit 0; fi/  else hk=\$key hd=\$HROOT\/\$rel_ex; fi/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation that reads a missing decision as unchanged is caught" \
-  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && pdmark "$TMP/pp-runner-m.sh" e1-diff.unchanged | rg -x 'plan-diff: equal' > /dev/null; echo $?)"
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && pdmark "$TMP/pp-runner-m.sh" e1-diff.unchanged | grep -x 'plan-diff: equal' > /dev/null; echo $?)"
 nocont "$PP" | perl -0pe 's/  \{ printf .%s\\n. "\$BASESHA" \| grep -Eqx .\[0-9a-f\]\{40\}. && base_ready; \}/  base_ready/' > "$TMP/pp-runner-m.sh"
 check "runner phases: the mutation without the SHA check is caught" \
-  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && pdmark "$TMP/pp-runner-m.sh" none | rg -x 'badsha unchanged' > /dev/null; echo $?)"
+  "$( ! cmp -s "$TMP/pp-runner.sh" "$TMP/pp-runner-m.sh" && bash -n "$TMP/pp-runner-m.sh" && pdmark "$TMP/pp-runner-m.sh" none | grep -x 'badsha unchanged' > /dev/null; echo $?)"
 nocont "$PP" | perl -0pe 's/pd_compare "\$b-show.json"/pd_compare "\$h-show.json"/' > "$TMP/pp-runner-m.sh"
 pdset '{"bucket":"x"}' '{"bucket":"y"}' '{"bucket":"y"}'
 check "runner phases: the mutation that compares the head module plan with itself is caught" \
@@ -3150,7 +3150,7 @@ EOF
   for q in $(cat "$d/pids" 2> /dev/null); do kill -0 "$q" 2> /dev/null && { left=1; kill "$q" 2> /dev/null; }; done
   [ "$(wc -l < "$d/pids")" -ge 6 ] && [ "$left" = 0 ] && grep -qx 'docker rm -f r-2' "$d/calls" && grep -qx 'docker rm -f r-3' "$d/calls" \
     && grep -qx 'docker network rm n-3' "$d/calls" &&
-    [ "$(rg -c '^docker volume rm s-[123]-plan$' "$d/calls")" = 3 ] && echo 0 || echo 1
+    [ "$(grep -c '^docker volume rm s-[123]-plan$' "$d/calls")" = 3 ] && echo 0 || echo 1
 }
 check "parallel plans: an interrupt removes every slot's jobs, containers, networks and volumes" "$(pjint "$RP")"
 sed '/^  : > "\$TMPRUN\/volume.\$name"/d' "$RP" > "$PJ/unregistered.sh"

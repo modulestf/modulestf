@@ -1891,7 +1891,7 @@ cmd_cleanup() { # github-io.md, Cleanup; the runner's Docker objects first when 
            done
          done
        )
-       docker volume rm "plan-work-$rid" "plan-saved-$rid" > /dev/null 2>&1
+       docker volume rm "plan-work-$rid" > /dev/null 2>&1
        docker network rm "plan-int-$rid" "plan-ext-$rid" > /dev/null 2>&1 ;;
   esac
   rid="$(cat "$RUN/tests-record/run-id.txt" 2> /dev/null)"
