@@ -248,8 +248,9 @@ def diff_dir($t; $b; $nv): diff_kind($t; $b; $nv) != null
   or ($t.change_kind == "added" and ($t.address | type == "string" and test("^var\\.[A-Za-z_][A-Za-z0-9_-]*$")));
 # A required_providers entry (behaviour-pass.md, Floor Triggers), text of the change and never run: its
 # comments to the end of a line cut, strings kept whole; null for one not read, with a block
-# comment, a heredoc or an escape.
-def entry_text: if type != "string" or . == "" or test("/\\*|<<|\\\\") then null
+# comment, a heredoc, a template sequence or an escape. A valid entry holds no template, and one in
+# a key can spell source.
+def entry_text: if type != "string" or . == "" or test("[$%]\\{") or test("/\\*|<<|\\\\") then null
   else gsub("(?<s>\"[^\"\\n]*\")|(#|//)[^\\n]*"; .s // "") end;
 # {v, rest}: the literal version constraint, and the entry without it with its white space folded.
 def entry_version: entry_text as $x
@@ -690,7 +691,7 @@ evaluate() {
       else ($t.head_expr | entry_text) as $x
         | (if $x == null then null
            # an alias such as aws.source in configuration_aliases is no mention of the source key
-        else [$x | gsub("\\bconfiguration_aliases\\s*=\\s*\\[[^\\[\\]\"]*\\]"; "") | scan("\\bsource\\b")] as $n
+        else [$x | gsub("\\bconfiguration_aliases\"?\\s*[=:]\\s*\\[[^\\[\\]\"]*\\]"; "") | scan("\\bsource\\b")] as $n
              | if $n == [] then "hashicorp/" + ($t.attribute | ltrimstr("required_providers."))
                elif ($n | length) > 1 then null
                else [$x | scan("[{,\\n]\\s*\"?source\"?\\s*[=:]\\s*\"([^\"\\n]*)\"") | .[0] | ltrimstr("registry.terraform.io/")][0] end end) as $s

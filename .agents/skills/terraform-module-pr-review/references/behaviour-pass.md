@@ -101,7 +101,7 @@ The category `provider-version-floor-change` covers Terraform's `required_versio
 - `raised`: the one change is a floor raised inside its major version. Both sides are literal constraints of plain clauses with the same number of clauses. One clause differs, `>=` on both sides or `~> x.y` on both sides, with a higher version of the same major. Every other clause and the rest of the entry, white space and line comments aside, are the same. This reads the constraint alone. The published version it resolves to can still cross a major version, so the render also reads the run file's `floors`.
 - `other`: anything else. That is a new, changed or dropped upper bound, a lowered floor, a floor that crosses a major version, a first or a removed constraint, a new or changed `configuration_aliases`, a changed source, a pre-release version, a value that is no literal, and an entry that is not read.
 
-An entry is text of the change, read and never run. One with a block comment, a heredoc or an escape is not read. A trigger of any other address or attribute carries neither key, and neither adds to the record line.
+An entry is text of the change, read and never run. One with a block comment, a heredoc, a template sequence or an escape is not read. A trigger of any other address or attribute carries neither key, and neither adds to the record line.
 
 ## Example Floors
 
