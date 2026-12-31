@@ -1,3 +1,12 @@
+## [0.26.5](https://github.com/modulestf/modulestf/compare/v0.26.4...v0.26.5) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Say that no test is known to cover a change outside Terraform ([#410](https://github.com/modulestf/modulestf/issues/410)) ([b407d40](https://github.com/modulestf/modulestf/commit/b407d40e01a9f0bcb423bfa0d0fd81c92d70b561)), closes [#406](https://github.com/modulestf/modulestf/issues/406) [#406](https://github.com/modulestf/modulestf/issues/406) [#406](https://github.com/modulestf/modulestf/issues/406)
+
+
+
 ## [0.26.4](https://github.com/modulestf/modulestf/compare/v0.26.3...v0.26.4) (2026-12-31)
 
 
