@@ -1459,11 +1459,14 @@ t_hw_push() { # after the push each command refuses; so it does with the new rec
   hw_all 'this run wrote to the host already (pushed.json)' && fr cleanup "$RUN" > /dev/null
 }
 run t_hw_push "host write: after the push, round, verify, apply, commit, compare and generate refuse and no terraform runs"
-t_hw_deleted() { # the records deleted: the trust record still names them, and the next command aborts
-  fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1
-  rm -f "$RUN/host-write.txt" "$RUN/pushed.json"; : > "$TMP/tf-cwd.log"
-  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && return 1
-  grep -q 'a trust file differs from its recorded digest' "$TMP/t.out" && [ ! -e "$RUN" ] && [ ! -s "$TMP/tf-cwd.log" ] || { cat "$TMP/t.out"; return 1; }
+t_hw_deleted() { # a record deleted, one alone or both: the trust record still names it, and the next command aborts
+  local e f
+  for e in "host-write.txt" "pushed.json" "host-write.txt pushed.json"; do
+    fx_default; reviewed_run && GATE && PUSH > /dev/null 2>&1 || return 1
+    for f in $e; do rm -f "${RUN:?}/$f"; done; : > "$TMP/tf-cwd.log"
+    fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && return 1
+    grep -q 'a trust file differs from its recorded digest' "$TMP/t.out" && [ ! -e "$RUN" ] && [ ! -s "$TMP/tf-cwd.log" ] || { echo "$e"; cat "$TMP/t.out"; return 1; }
+  done
 }
 run t_hw_deleted "host write: deleted records do not reopen the run, the trust record aborts it"
 t_hw_live() { # every record gone and the digests rewritten: the live head shows the push; an unread head refuses; an author's head does not
@@ -2883,10 +2886,10 @@ BC() { BF structure.z HIGH "$1" | jq -c '.file = "cold.tf"'; } # the same on the
 ONX='s/x = "1"/x = "2"/'
 t_beside() { # a new finding on the author's block of a file the fix changed: the gate passes, and only the ids the user names let it be pushed
   local L n e; L='on code the fix did not change; the cause may be the fix: structure.z extra.tf:15 HIGH'
-  beside_run "$ONX" "[$(BF structure.z HIGH 15), $(BF structure.w LOW 14 "A note." F-041), $(BF structure.v MEDIUM 16 "Another." F-042)]" || return 1
+  beside_run "$ONX" "[$(BF structure.z HIGH 15), $(BF structure.w LOW 14 "A note." F-041), $(BF structure.v MEDIUM 18 "Another." F-042)]" || return 1
   sq_has "$TMP/compare.out" 'round 1: verdict open, 2 open, 0 new or rated higher' "$L" 'not mergeable: 2 to confirm by id before a push, unless a round fixes them: R1-F-040, R1-F-042' || return 1
   GATE && sq_has "$TMP/gate.last" "$L" '  | The block has no owner.' 'verdict: open at round 1' 'not mergeable: 2 blocking findings that the fix is not known to have caused still open; the push does not fix them' \
-    'confirm by id before a push: R1-F-040 structure.z extra.tf:15 HIGH' 'confirm by id before a push: R1-F-042 structure.v extra.tf:16 MEDIUM' 'on code the fix did not change; the cause may be the fix: structure.w extra.tf:14 LOW' && sq_not "$TMP/gate.last" 'new or rated higher' 'before a push: R1-F-041' || { cat "$TMP/gate.last"; return 1; }
+    'confirm by id before a push: R1-F-040 structure.z extra.tf:15 HIGH' 'confirm by id before a push: R1-F-042 structure.v extra.tf:18 MEDIUM' 'on code the fix did not change; the cause may be the fix: structure.w extra.tf:14 LOW' && sq_not "$TMP/gate.last" 'new or rated higher' 'before a push: R1-F-041' || { cat "$TMP/gate.last"; return 1; }
   # No id, one of two, another one beside them, a bare yes: nothing is pushed, and the run stays.
   for e in "" "R1-F-040" "R1-F-040,R1-F-041,R1-F-042" "yes" "F-040,F-042"; do
     PUSH ${e:+--confirm-findings "$e"} > "$TMP/p.out" 2>&1 && { echo "pushed with $e"; return 1; }
@@ -3893,7 +3896,7 @@ mutate "a finding on the author's lines refused" 's/\$late \+ \$bs\)/\$late)/' t
 mutate "a changed block taken for the author's lines" 's/ and \(\[here \| \.blocks\[\] \| select\(\.address == \$a\)\] == \[\]\)//' t_beside_refuse
 mutate "a block the pinned head lacks taken for the author's" 's/ and \(\$pin \| once\)//' t_beside_refuse
 mutate "an address there twice taken for one" 's/\| length\) == 1;\n  \(\[here/| length) >= 1;\n  ([here/' t_beside_refuse
-mutate "a line outside the blocks taken for one in them" 's/    \[ -z "\$a" \] \|\| \{ printf/    { printf/' t_beside_refuse
+mutate "the last line of a block not taken for the block's" 's/for w in 0 1; do\n    rm -rf "\$d"/for w in 0; do\n    rm -rf "\$d"/' t_beside
 mutate "what the finding names not read" 's/\n  names_in "\$1" "\$RD\/words"; \[ \$\? = 1 \][^\n]*//' t_beside_refuse
 mutate "a name in another form not seen" 's/names_one\(\$t\) \| not/true/' t_beside_refuse
 mutate "the finding's own words not read" 's/\x27\.\[\$i\] \| \.summary, \.suggested_fix\x27/\x27""\x27/' t_beside_refuse
