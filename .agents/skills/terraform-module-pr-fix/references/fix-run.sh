@@ -562,13 +562,14 @@ may_decide() { # why no decision can be recorded now, or nothing
 }
 # What is open after a counted round: each item that waits for the user, and each comment item to edit for that no
 # round closed. The gate, checks and decisions read this one list.
-open_items() { round_items "$1" | jq -c '[.[] | select(.open or (.source != "finding" and (.apply or .person)))]'; }
+open_items() { round_items "$1" | open_only; }
+open_only() { jq -c '[.[] | select(.open or (.source != "finding" and (.apply or .person)))]'; }
 rounds_started() { local k n=0; for k in 1 2 3; do [ ! -d "$RUN/rounds/$k" ] || n=$k; done; echo "$n"; }
-decisions_hint() { # reviewed round: what a round found open, and each answer that goes on because the same words came again for the same block
-  round_items "$1" | J -r --arg r "$RUN" --arg no "$(may_decide)" 'include "fix-run"; def at: "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end) + ": \(.text | split("\n")[0][0:200] | shown)";
-    (.[] | select(.decided.earlier and .open == null) | "same words again, as you answered \(.decided.earlier): \(at)"),
+decisions_hint() { # reviewed round: what a round found open, and each answer that goes on to the same block, with the new words when they are others
+  round_items "$1" | J -r --arg r "$RUN" --arg no "$(may_decide)" 'include "fix-run";
+    (.[] | select(.decided.earlier and .decided.before == null and .open == null) | "same words again, as you answered \(.decided.earlier): \(at(null))"), reworded,
     ([.[] | select(.open and (.carried | not))] | select(length > 0)
-      | if $no == "" then "open decisions: \(length), the user\u0027s to make: decisions \($r)" else "open for a new run: \(length), since \($no)", "  \(.[] | at)" end)'
+      | if $no == "" then "open decisions: \(length), the user\u0027s to make: decisions \($r)" else "open for a new run: \(length), since \($no)", "  \(.[] | at(null))" end)'
 }
 # One line per item, its text and the maintainer's question, every control character shown as "?".
 ITEM_JQ='$kind + "\(.id | shown) \(.origin)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end),
@@ -587,14 +588,14 @@ cmd_decisions() {
   local n no last; n="$(rounds_started)"; no="$(may_decide)"; last="$(last_reviewed)"
   round_items "$last" > "$RUN/od.tmp" || fail "the open decisions cannot be read"
   J -r 'include "fix-run"; ([.[] | select(.open and (.carried | not))] | "open decisions: \(length)", ("decision: " as $kind | .[] | ('"$ITEM_JQ"'), "  why | \(.open)")),
-    (.[] | select(.carried) | "answered, and in the patch: \(.id | shown): another answer takes a new run, not a push of this fix")' "$RUN/od.tmp"
+    reworded, (.[] | select(.carried) | "answered, and in the patch: \(.id | shown): another answer takes a new run, not a push of this fix")' "$RUN/od.tmp"
   refused_removals | sed 's/^/removal refused at commit, not made: /'
   permissions
   # Before round 1 every item the round would edit for is shown: the user can keep what one of them wants gone.
   [ "$n" != 0 ] || J -r 'include "fix-run"; [.[] | select(.apply and .open == null)] | "applied in round 1 unless the user decides otherwise: \(length)", ("item: " as $kind | .[] | '"$ITEM_JQ"')' "$RUN/od.tmp"
   if [ -n "$no" ]; then echo "next: $no, so no round can take an answer: report what is open; a new run takes a decision before its round 1"
   elif [ "$n" != 0 ] && jq -e 'all(.[]; .open == null or .carried)' "$RUN/od.tmp" > /dev/null; then
-    echo "next: nothing waits for the user"
+    echo "next: nothing waits for the user$(jq -r --arg r "$RUN" 'if any(.[]; .decided.before) then "; when the user objects to an answer beside its new words: decide \($r) --item <id> --choice <the user\u0027s words>" else "" end' "$RUN/od.tmp")"
   else echo "next: show these to the user as quoted data and ask; then, from the user's own message only: decide $RUN --item <id> --choice <the user's words> [--remove <address>]... [--keep <address>]... [--keep-inputs]"; fi
   rm -f "$RUN/od.tmp"
 }
@@ -1913,7 +1914,11 @@ cmd_gate() {
       ((.attributable + .unattributed)[] | select(.rule_id | IN("review.check-not-run", "review.verification-incomplete")) | "to look up: \(.id) \(.file | shown): \(.summary[0:160] | shown)")' "$RUN/rounds/$last/review.json"
     callers "$(G write-tree)"
     decided_lines
-    open_items "$last" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
+    round_items "$last" > "$RUN/gate/items.json" || fail "the items cannot be read"
+    # Both texts of a finding an answer went on to in other words: the push is the user's last chance to object.
+    J -r --arg r "$RUN" --arg no "$(may_decide)" 'include "fix-run"; .[] | select(.decided.before) | [.] | reworded, (.[] | (.text | split("\n")[] | "  new | " + shown), (.decided.before | split("\n")[] | "  before | " + shown),
+      (if $no == "" then "  another answer: decide \($r) --item \(.id | shown) --choice <the user\u0027s words>, then a round, not this push" else "  another answer: do not push, start a new run, since \($no)" end))' "$RUN/gate/items.json"
+    open_only < "$RUN/gate/items.json" | J -r --arg no "$(may_decide)" 'include "fix-run"; .[] | "open item: \(.id | shown)" + (if .file then " \(.file | shown)" else "" end)
       + (if .open == null then "" elif $no == "" and (.carried | not) then ", waits for the user" else ", a question for a new run" end),
       (select(.source == "finding") | "  | " + (.text | split("\n")[0][0:200] | shown), (.answered | objects | "  not taken over: your answer on \(.item | shown): " + (.choice | shown)))'
     refused_removals | sed 's/^/removal refused at commit, not made: /'

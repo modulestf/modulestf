@@ -219,10 +219,10 @@ def held_lines($proven; $all): ($proven | counts) as $c | ($all | map(fp("")) | 
 # --- The user's decisions (write-path.md, Decisions) -------------------------------------------
 
 # Input: every review of the run, {round, findings: [{id, fingerprint, text}]}. Output {<id>: {key, rule, text}}: one key is
-# one finding. A finding that names a block has its rule, file, block and own words as its key, whatever its severity,
-# unless one review holds two of those; any other has its own id, so it is no finding of another review. rule is the
-# rule and the file.
-def keys_of_run: def full: (.fingerprint | fromjson | .[0:3]) + [.text] | tojson;
+# one finding. A finding that names a block has its rule, file and block as its key, whatever its severity and its
+# words, unless one review holds two of those; any other has its own id, so it is no finding of another review. rule is
+# the rule and the file.
+def keys_of_run: def full: .fingerprint | fromjson | .[0:3] | tojson;
   [.[].findings | map(full) | counts | to_entries[] | select(.value > 1) | .key | fromjson] as $twice
   | [.[].findings[] | full as $k | (.fingerprint | fromjson) as $p
      | {(.id): {key: (if $p[2] == "" or ($k | IN($twice[])) then .id else $k end), rule: $p[0:2], text}}] | add // {};
@@ -258,27 +258,31 @@ def in_force:
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
-# Input: a round's items; $f the output of in_force. decided: the decision in force for the item. answered: the user's last
+# Input: a round's items; $f the output of in_force. decided: the decision in force for the item, with earlier, the item it
+# was made on, when that is another id, and before, that item's text, when its words were others. answered: the user's last
 # answer on another finding of the same rule and file, {item, text, choice}, offered as a choice and never taken. rows: the latest round's
 # answers on the item, and what a round left open on such a finding that this review no longer has.
 def with_decisions($f):
   [.[].id | $f.of[.].key // .] as $here
   | map($f.of[.id] as $n | ($n.key // .id) as $r
     | ([$f.decisions[] | select(.key == $r and (.replaced | not))] | last) as $d
-    | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove} + (if $d.item == .id then {} else {earlier: $d.item} end) end)
-    | .carried = ($d != null and $d.held)
+    | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove} + (if $d.item == .id then {} else {earlier: $d.item} end)
+        + (if $n == null or $f.of[$d.item].text == $n.text then {} else {before: $f.of[$d.item].text} end) end)
+    | .carried = ($d != null and $d.held and .decided.before == null)
     | .answered = (if $d != null or $n == null then null else [$f.decisions[] | select((.replaced | not) and .rule == $n.rule) | {item, text: $f.of[.item].text, choice: words}] | last end)
     | .rows = ([$f.said[] | .own = (.key == $r)
         | select(.own or ($d == null and $n != null and $f.of[.id].rule == $n.rule and (.key | IN($here[]) | not) and (.removal or (.decision | IN("needs-decision", "unclear")))))]
         | (map(.round) | max) as $l | map(select(.round == $l))));
 # Input: a round's items. What a decision on $id with these addresses meets: {id, was} to record it on that item, was the
 # id the user named when an earlier review gave it, or {refuse}. An id of an earlier review is taken only for the same
-# finding, and only when no round applied it.
+# finding, and only when no round applied it. An answer a round applied can change only when the finding came again in
+# other words: the user has not seen those.
 def take($f; $id; $addresses; $gone): [.[].id] as $now | ($f.of[$id].key // $id) as $r
   | ([$now[] | select(($f.of[.].key // .) == $r)] | first) as $same
   | [$now[] | select($f.of[$id] != null and $f.of[.].rule == $f.of[$id].rule)] as $like
-  | ([$f.decisions[] | select(.key == $r) | .remove[]] - $addresses | unique) as $unsaid
-  | if any($addresses[]; IN($gone[])) or any($f.decisions[]; .key == $r and .held)
+  | ([$f.decisions[] | select(.key == $r) | .remove[]] - $addresses - $gone | unique) as $unsaid
+  | ([$f.decisions[] | select(.key == $r and (.replaced | not))] | last) as $d
+  | if any($addresses[]; IN($gone[])) or ($d.held == true and ($same == null or $f.of[$same].text == $f.of[$d.item].text))
     then {refuse: "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"}
     elif $same == null and ($like | length) == 0 or ($f.of[$id] == null and ($id | IN($now[]) | not))
     then {refuse: "no open item \($id), so nothing is recorded: for another answer on an item this run has closed, do not push, start a new run and give the answer there"}
@@ -287,6 +291,11 @@ def take($f; $id; $addresses; $gone): [.[].id] as $now | ($f.of[$id].key // $id)
     elif ($unsaid | length) > 0
     then {refuse: "an earlier answer on this item lets \($unsaid | join(", ")) go, so nothing is recorded: ask the user about each address and name it with --keep or --remove"}
     else {id: $same} + (if $same == $id then {} else {was: $id} end) end;
+# An item in one line, with its first line that is not in the text $old.
+def at($old): "\(.id | shown)" + (if .file then " \(.file | shown)" + (if .line then ":\(.line)" else "" end) else "" end)
+  + ": " + ((.text | split("\n")) as $t | ($old // "" | split("\n")) as $o | (first($t[] | select(IN($o[]) | not)) // $t[0]) | .[0:200] | shown);
+# Input: a round's items. A line for each answer that goes on to a finding in other words, with the answer.
+def reworded: .[] | select(.decided.before) | "answered as \(.decided.earlier | shown), new words: \(at(.decided.before)); your answer: \(.decided.choice | shown)";
 # The permissions that stand, a line each.
 def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | shown))";
 # The addresses of $added, what the pull request adds, that a finding's fix says to remove: a sentence that opens with
