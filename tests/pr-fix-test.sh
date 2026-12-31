@@ -2669,7 +2669,7 @@ t_pilot1_refused_() { # path 2: the maintainer removes the alarm; the refused ro
   sq_refused 1 "$RMS $ALARM" && fr decide "$RUN" --item F-002 --choice "Keep the alarm." > /dev/null 2>&1 && fr decide "$RUN" --item C-801 --choice "Add the output." > "$TMP/d.out" 2>&1 || { cat "$TMP/d.out"; return 1; }
   sq_round 2 && sq_output && sq_disp 2 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]'
   sq_ok 2 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 2 "$TMP/b.json" && DRAFTS '[{"item": "C-801", "body": "Fixed in <sha>: added."}]' && GATE || { cat "$TMP/gate.last"; return 1; }
-  sq_has "$TMP/gate.last" 'decided: F-002 (after round 1): Keep the alarm.' 'decided: C-801 (after round 1): Add the output.' '  round 2 edited the code on this answer; whether the finding is still open is said above' "removal refused at commit, not made: $ALARM" &&
+  sq_has "$TMP/gate.last" 'decided: F-002 (after round 1): Keep the alarm.' 'decided: C-801 (after round 1): Add the output.' '  round 2 edited the code on this answer' "removal refused at commit, not made: $ALARM" &&
     [ "$(jq -r '.[].body' "$OUT/replies.json")" = "Fixed in <sha>: added." ] && sq_end
 }
 t_pilot1_refused() { pilot t_pilot1_refused_; }
@@ -2694,7 +2694,7 @@ t_pilot1_remove_() { # path 3: the user lets the alarm go; its inputs cannot go 
   perl -0pi -e 's/(resource "aws_cloudwatch_metric_alarm" "dlq" \{.*?\n\}\n)/\/*\n$1*\/\n/s' "$RUN/clone/main.tf"
   sq_disp 2 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "out-of-scope"}, {"item": "C-801", "decision": "out-of-scope"}]'
   sq_ok 2 && sq_compare 2 "$TMP/empty.json" && GATE || { cat "$TMP/gate.last"; return 1; }
-  sq_has "$TMP/gate.last" 'decided: F-002 (after round 0): Remove it all.' '  round 2 edited the code on this answer; whether the finding is still open is said above' "  may remove, as decided: $ALARM" && sq_end
+  sq_has "$TMP/gate.last" 'decided: F-002 (after round 0): Remove it all.' '  round 2 edited the code on this answer; the last review has no finding of its rule in that file' "  may remove, as decided: $ALARM" && sq_end
 }
 t_pilot1_remove() { pilot t_pilot1_remove_; }
 run t_pilot1_remove "pilot 1, removed: decide takes only single-line addresses the pull request adds, the removal of the alarm passes once decided, and that of its inputs is refused with the wrapper and the hook named"
@@ -2849,7 +2849,7 @@ t_held_() { # the second pilot: round 0 missed a HIGH of the pull request, round
   [ "$(jq -r '.[] | select(.id == "R2-F-001") | .decided.choice' "$RUN/rounds/3/items.json")" = "(b), reject both" ] && grep -q '^Decided by the user: R2-F-001 ' "$RUN/rounds/3/task.md" || return 1
   perl -0pi -e 's/(\n    var.dlq_redrive_allow_policy\)\n  \)\n)/$1\n  lifecycle {\n    precondition {\n      condition     = var.dlq_redrive_permission == "byQueue"\n      error_message = "x"\n    }\n  }\n/' "$RUN/clone/main.tf"
   sq_disp 3 '[{"item": "R2-F-001", "decision": "apply"}]'
-  sq_ok 3 && sq_compare 3 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" 'decided: R2-F-001 (after round 2): (b), reject both' '  round 3 edited the code on this answer; whether the finding is still open is said above' && sq_not "$TMP/gate.last" 'already in the pull request' "$MAY" 'not mergeable' || { cat "$TMP/gate.last"; return 1; }
+  sq_ok 3 && sq_compare 3 "$TMP/empty.json" && GATE && sq_has "$TMP/gate.last" 'decided: R2-F-001 (after round 2): (b), reject both' '  round 3 edited the code on this answer; the last review has no finding of its rule in that file' && sq_not "$TMP/gate.last" 'already in the pull request' "$MAY" 'not mergeable' || { cat "$TMP/gate.last"; return 1; }
   # The record is a trust file.
   chmod u+w "$RUN/decisions.json"; printf '[]\n' > "$RUN/decisions.json"; GATE && return 1
   grep -q 'a trust file differs from its recorded digest' "$TMP/gate.last" && [ ! -e "$RUN" ]
@@ -3792,7 +3792,7 @@ t_other_() { # every other finding of the rule in the file is asked, with the ea
     fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 1' "  | $(jq -r '.[0].summary' "$TMP/q.json")" "  before | you answered F-005: $old" '  choice | the same answer as before: Leave the inputs out.' '  why | you answered a finding of this rule in this file before, and this one may be another' && ! grep -q 'in the patch' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
     ! grep -q '^loop: stop' "$TMP/c.out" || { fr decide "$RUN" --item R1-F-001 --choice "Leave the inputs out." > /dev/null 2>&1 && sq_round 2 && grep -q '^Decided by the user: R1-F-001 ' "$RUN/rounds/2/task.md" && sq_end || return 1; continue; }
     sq_round 2 && grep -q '^Waiting for the user: R1-F-001 (edit nothing' "$RUN/rounds/2/task.md" && grep -q '^Decided by the user: none ' "$RUN/rounds/2/task.md" && printf 'x\n' > "$RUN/clone/Makefile" && ! sq_commit 2 && fr decisions "$RUN" 2>&1 | cmp -s - "$TMP/d.out" || { cat "$RUN/rounds/2/task.md"; return 1; }
-    GATE && sq_has "$TMP/gate.last" "open item: R1-F-001 main.tf:41, waits for the user: $(jq -r '.[0].summary' "$TMP/q.json")" "  | $(jq -r '.[0].summary' "$TMP/q.json")" '  not taken over: your answer on F-005: Leave the inputs out.' 'decided: F-005 (after round 0): Leave the inputs out.' "$([ "${e##*|}" = apply ] && echo "  round 1 edited the code on this answer; whether the finding is still open is said above" || echo "  round 1: ${e##*|}")" || { cat "$TMP/gate.last"; return 1; }
+    GATE && sq_has "$TMP/gate.last" "open item: R1-F-001 main.tf:41, waits for the user: $(jq -r '.[0].summary' "$TMP/q.json")" "  | $(jq -r '.[0].summary' "$TMP/q.json")" '  not taken over: your answer on F-005: Leave the inputs out.' 'decided: F-005 (after round 0): Leave the inputs out.' "$([ "${e##*|}" = apply ] && echo "  round 1 edited the code on this answer; the last review has a finding of its rule in that file: R1-F-001" || echo "  round 1: ${e##*|}")" || { cat "$TMP/gate.last"; return 1; }
     fr decide "$RUN" --item R1-F-001 --choice "Leave the inputs out." > "$TMP/d.out" 2>&1 && sq_round 3 && grep -q '^Decided by the user: R1-F-001 ' "$RUN/rounds/3/task.md" && sq_end || { cat "$TMP/d.out"; return 1; }
   done
   # After round 3 no question can be answered: the finding is listed with its own words, and nothing is taken over.
@@ -4142,6 +4142,7 @@ mutate "reword giving a commit another tree" 's/commit-tree "\$t" -p "\$par" -F 
 mutate "reword leaving the records behind" 's/ && cat "\$RUN\/chain\.tmp" > "\$RUN\/\$f"//' t_reword
 mutate "reword taking the user's decision unasked" 's/message_check "\$msg" "\$ow"/message_check "\$msg" owner/' t_reword
 mutate "the notes file not named to the reviewer" 's/, and the notes of what was seen and not filed [^"]*notes\.json\."/."/' t_final
+mutate "an applied answer silent on what the last review has" 's/select\(fp\(""\)\[0:2\] == \$p\)/select(false)/' t_other
 mutate "a reviewer's notes not shown" 's/  take_notes "\$f"\n//' t_notes
 mutate "a note printed raw" 's/join\(" "\) \| shown\)";\ndef drafts_ok/join(" "))";\ndef drafts_ok/' t_notes
 mutate "a linked notes file read" 's/\[ -f "\$n" \] && \[ ! -L "\$n" \]/[ -f "\$n" ]/' t_notes
