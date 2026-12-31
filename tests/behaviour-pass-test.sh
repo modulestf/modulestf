@@ -1585,7 +1585,7 @@ wmutate "claim scope: the feature not asked for" 's/facts_has claims-eval\.plan-
 wmutate "claim scope: a run without a control read" 's/ and \.control == "valid"\n/\n/' t_scope_control
 wmutate "claim scope: a run without a fixture hash read" 's/\n *and \(\.fixture_sha256 \/\/ ""\) != ""//' t_scope_nohash
 wmutate "claim scope: a name with a last line break printed" 's/(\[A-Za-z0-9_\.\*[^\n]*?\{0,63\})\\\\z/$1\$/' t_scope_name_nl
-wmutate "claim scope: a long name printed" 's/\{0,63\}/{0,127}/' t_scope_name_long
+wmutate "claim scope: a long name printed" 's/(\[A-Za-z0-9_\.\*[^\n]*?)\{0,63\}/$1\{0,127}/' t_scope_name_long
 wmutate "claim scope: a case id with a last line break printed" 's/(select\(type == "string" and test\("\^\[A-Za-z0-9_\.:-\]\{1,64\})\\\\z/$1\$/' t_scope_case_nl
 wmutate "claim scope: an outside with a last line break taken" 's/(\^L\[1-4\][^\n]*?\{1,64\})\\\\z/$1\$/' t_scope_bad
 wmutate "claim scope: any outside taken" 's/and \(\(has\("outside"\) \| not\).*?\. == unique\)\)\)\)/))/s' t_scope_bad
@@ -2279,11 +2279,72 @@ t_con_escape; check "constraint: an entry with an escape is a provider not named
 t_con_host; check "constraint: a source outside the grammar is a provider not named" $?
 t_con_other; check "constraint: any other attribute has none" $?
 wmutate "constraint: required_version read as a provider" 's/then \{constraint: "terraform"\}/then {constraint: "provider"}/' t_con_core
-wmutate "constraint: line comments kept" 's/ \| gsub\("\(#\|\/\/\)\[\^\\n\]\*"; ""\)//' t_con_comment
+wmutate "constraint: line comments kept" 's/\|\(#\|\/\/\)\[\^\\\\n\]\*"; \.s/"; .s/' t_con_comment
 wmutate "constraint: a second mention of source taken" 's/elif \(\$n \| length\) > 1 then null/elif false then null/' t_con_twice
-wmutate "constraint: a block comment or an escape read" 's/ or \(\$x \| test\("\/\\\\\*\|<<\|\\\\\\\\"\)\)//' t_con_block
-wmutate "constraint: an escape read" 's/\|<<\|\\\\\\\\"/|<<"/' t_con_escape
+wmutate "constraint: a block comment read" 's/test\("\/\\\\\*\|<<\|/test("<<|/' t_con_block
+wmutate "constraint: an escape read" 's/\|<<\|\\\\\\\\"\) then null/|<<") then null/' t_con_escape
 wmutate "constraint: a source outside the grammar named" 's/if \$s != null and \(\$s \| test\([^\n]*?\)\) then \$s/if \$s != null then \$s/' t_con_host
+
+# The floor_move of a provider's entry (behaviour-pass.md, Floor Triggers): raised only for a floor
+# raised inside its major version with nothing else changed. One run holds every pair of a case.
+entry() { printf '{\n  source  = "hashicorp/aws"\n  version = "%s"\n%s}' "$1" "${2-}"; } # constraint, further lines
+moves() { # want, then base and head entries in pairs -> 0 when every trigger has that floor_move
+  local want="$1"; shift; setup
+  jq -n '$ARGS.positional as $a | [range(0; $a | length; 2) | [$a[.], $a[. + 1]] | map(if . == "null" then null else . end)] | to_entries
+    | map({id: "T-\("00\(.key + 1)" | .[-3:])", file: "main.tf", line: (.key + 1), category: "provider-version-floor-change", change_kind: "modified", address: "terraform",
+        attribute: "required_providers.aws", base_expr: .value[0], head_expr: .value[1], referenced_inputs: [], contextual_refs: [], pure: true, levels: ["compat"], reason: null}) as $t
+    | {schema_version: 1, inert: false, capped: 0, entries: [{path: "main.tf", change_kind: "modified", inert: false, trigger_ids: ($t | map(.id))}], triggers: $t}' \
+    --args "$@" > "$TMP/behaviour.out"
+  jq '{schema_version: 1, capped: 0, triggers: [.triggers[] | {id, state: "unverifiable", reason: "x"}], claims: [], discarded_claims: []}' "$TMP/behaviour.out" > "$TMP/eval.out"
+  classify; evalp
+  jq -e --arg w "$want" --argjson n "$(($# / 2))" '(.triggers | length) == $n and all(.triggers[]; .floor_move == $w)' "$O/run-behaviour.json" > /dev/null
+}
+t_mv_raised() {
+  moves raised "$(entry '>= 6.42')" "$(entry '>= 6.44')" "$(entry '>= 6')" "$(entry '>= 6.44.1')" "$(entry '~> 6.42')" "$(entry '~> 6.44')" \
+    "$(entry '>= 6.42, < 7.0')" "$(entry '>= 6.44, < 7.0')" '">= 6.42"' '">= 6.44"' \
+    "$(entry '>= 6.42')" "$(entry '>= 6.44' $'  # version of the floor\n')" '{ source = "hashicorp/aws", version = ">= 6.42" }' '{  source = "hashicorp/aws",   version = ">= 6.44" }'
+}
+t_mv_bound() { moves other "$(entry '>= 6.42')" "$(entry '>= 6.44, < 6.45')" "$(entry '>= 6.42, < 7.0')" "$(entry '>= 6.44')"; }
+t_mv_bounds() { moves other "$(entry '>= 6.42, < 7.0')" "$(entry '>= 6.42, < 7.1')" "$(entry '= 6.42')" "$(entry '= 6.44')"; }
+t_mv_two() { moves other "$(entry '>= 6.42, < 7.0')" "$(entry '>= 6.44, < 6.50')"; }
+t_mv_lowered() { moves other "$(entry '>= 6.44')" "$(entry '>= 6.42')" "$(entry '>= 6.0')" "$(entry '>= 6')"; }
+t_mv_major() { moves other "$(entry '>= 5.90')" "$(entry '>= 6.0')"; }
+t_mv_patch() { moves other "$(entry '~> 6.42.0')" "$(entry '~> 6.44.0')"; }
+t_mv_op() { moves other "$(entry '>= 6.42')" "$(entry '~> 6.44')"; }
+t_mv_alias() {
+  moves other "$(entry '>= 6.42')" "$(entry '>= 6.44' $'  configuration_aliases = [aws.replica]\n')" \
+    "$(entry '>= 6.42' $'  configuration_aliases = [aws.a]\n')" "$(entry '>= 6.44' $'  configuration_aliases = [aws.b]\n')"
+}
+t_mv_source() { moves other '{ source = "hashicorp/aws", version = ">= 6.42" }' '{ source = "example/aws", version = ">= 6.44" }'; }
+t_mv_string() { moves other $'{ version = ">= 6.42"\n source = "x//y", a = 1 }' $'{ version = ">= 6.44"\n source = "x//y", a = 2 }'; } # a // in a string starts no comment
+t_mv_literal() {
+  moves other "$(entry '>= 6.42')" "$(entry '>= ${local.v}')" "$(entry '>= 6.42')" "$(entry '>= 6.44-beta1')" "$(entry '>= 6.42')" "$(entry '>= 6.44' $'  /* x */\n')" \
+    "$(entry '')" "$(entry '>= 6.44')" '{ source = "hashicorp/aws" }' "$(entry '>= 6.44')" null "$(entry '>= 6.44')" "$(entry '>= 6.42')" null
+}
+t_mv_core() { con required_version '"\">= 1.9\""' terraform && jq -e '.triggers[0] | has("floor_move") | not' "$O/run-behaviour.json" > /dev/null; }
+t_mv_raised; check "floor move: one floor raised inside its major version is raised, layout and line comments aside" $?
+t_mv_bound; check "floor move: a new or a dropped upper bound beside the raise is other" $?
+t_mv_bounds; check "floor move: a changed upper bound or exact version is other" $?
+t_mv_two; check "floor move: a raise with a second changed clause is other" $?
+t_mv_lowered; check "floor move: a lowered or an equal floor is other" $?
+t_mv_major; check "floor move: a floor that crosses a major version is other" $?
+t_mv_patch; check "floor move: a moved patch range is other" $?
+t_mv_op; check "floor move: another operator is other" $?
+t_mv_alias; check "floor move: a new or changed configuration_aliases is other" $?
+t_mv_source; check "floor move: a changed source is other" $?
+t_mv_string; check "floor move: a change after a // in a string is other" $?
+t_mv_literal; check "floor move: a side that is no literal constraint, or that is not read, is other" $?
+t_mv_core; check "floor move: required_version has none" $?
+wmutate "floor move: another clause count taken" 's/ or \(\$c \| length\) != \(\$d \| length\) then false/ then false/' t_mv_bound
+wmutate "floor move: any operator taken" 's/\$o\.op == \$w\.op and \(\$o\.op == ">=" or [^\n]*\)\)\n/true\n/' t_mv_bounds
+wmutate "floor move: a second changed clause taken" 's/\(\$i \| length\) == 1 and/(\$i | length) > 0 and/' t_mv_two
+wmutate "floor move: a lowered floor taken" 's/ and \(\$w\.n \| pad\) > \(\$o\.n \| pad\)//' t_mv_lowered
+wmutate "floor move: a major version crossed" 's/and \$o\.n\[0\] == \$w\.n\[0\] and/and/' t_mv_major
+wmutate "floor move: a patch range taken" 's/\(\$o\.op == "~>" and \(\$o\.n \| length\) == 2 and \(\$w\.n \| length\) == 2\)/\$o.op == "~>"/' t_mv_patch
+wmutate "floor move: another operator taken" 's/\$o\.op == \$w\.op and //' t_mv_op
+wmutate "floor move: the rest of the entry ignored" 's/ or \$x\.rest != \$y\.rest//' t_mv_alias
+wmutate "floor move: a comment read inside a string" 's/gsub\("\(\?<s>[^|]*\|\(#/gsub("(?<s>z{99})|(#/' t_mv_string
+wmutate "floor move: every entry read as raised" 's/if floor_raised\(\$t\.base_expr; \$t\.head_expr\) then/if true then/' t_mv_literal
 
 echo
 if [ "$fails" -eq 0 ]; then echo "behaviour pass: all checks hold"; else echo "behaviour pass: $fails failed"; exit 1; fi

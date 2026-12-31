@@ -1060,7 +1060,7 @@ cmd_accept() {
       case "$r7" in true | false) ;; *) false ;; esac || reject "the run file is not a JSON object"
     # A rule 4 unknown in no yes class (verdict.md, Binary Resolution), read by the render's own def.
     if [ "$nr" = false ]; then
-      nr="$(jq -L "$HERE" --slurpfile f "$findings" 'include "render-comment"; scoped_run | run_no_unknown($f[0])' "$run" 2> /dev/null)" &&
+      nr="$(jq -L "$HERE" --slurpfile f "$findings" --arg head "$head" 'include "render-comment"; accept_no_unknown($f[0]; $head)' "$run" 2> /dev/null)" &&
         case "$nr" in true | false) ;; *) false ;; esac || reject "the run file could not be read for rule 4"
     fi
   fi
