@@ -1,3 +1,12 @@
+## [0.25.1](https://github.com/modulestf/modulestf/compare/v0.25.0...v0.25.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pr-review:** Pass terraform an allow list of environment variables in verification ([#386](https://github.com/modulestf/modulestf/issues/386)) ([0b8fe31](https://github.com/modulestf/modulestf/commit/0b8fe315ac6575b95c156eb8be081dce37d195cc)), closes [#391](https://github.com/modulestf/modulestf/issues/391)
+
+
+
 # [0.25.0](https://github.com/modulestf/modulestf/compare/v0.24.3...v0.25.0) (2026-12-31)
 
 
