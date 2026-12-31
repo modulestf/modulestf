@@ -61,6 +61,7 @@ jobs:
       - name: Run the suite
         env:
           SUITE: ${{ matrix.suite }}
+          RENDER_TEST_SHARD: ${{ matrix.shard }}
           PR_FIX_TEST_SHARD: ${{ matrix.shard }}
         run: bash "tests/$SUITE" < /dev/null
 
