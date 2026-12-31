@@ -210,18 +210,21 @@ def mmax: [.[] | counts] as $c | [$c[] | keys[]] | unique
 # pinned head's tuples and the earlier rounds' late ones, each at its larger count, less this round's late ones.
 def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax; $late); msub($now; $late));
 # Input: a round's review {attributable, late, beside}; $pin and $lb as above. The introduced tuples with the findings beside
-# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that.
-def new_of($pin; $lb): [.attributable[] | fp("")] as $now | [.late[]? | fp("")] as $late | [.beside[]? | fp("")] as $bs
+# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that. One marked
+# may.prior is known to be another finding than the earlier ones of its tuple, so it is asked and takes no place of theirs.
+def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(.may.prior | not) | fp("")] as $bs
+  | msub([.attributable[] | fp("")]; [.beside[]? | select(.may.prior) | fp("")]) as $now
   | introduced_late($pin; $lb; $now; $late) as $all
-  | {introduced: introduced_late($pin; $lb; $now; $late + $bs), asks: [.beside[]? | select(fp("") | IN($all[])) | .id]};
+  | {introduced: introduced_late($pin; $lb; $now; $late + $bs), asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
 
 # Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already
 # in the pull request while its tuple occurs no more often than among the $proven ones, else unproven, with what ties it to
 # the fix when that is known. $more is what stands under each line.
 def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(fp("")) | counts) as $n |
   .[] | (fp("") | tojson) as $k
-  | (if $n[$k] <= ($c[$k] // 0) then "already in the pull request" elif .may.untouched == false then "the fix may be the cause" else "on code the fix did not change; the cause may be the fix" end)
-    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", (.may.why | strings | "  may be the fix\u0027s: \(shown)"), more;
+  | ($n[$k] <= ($c[$k] // 0) and (.may.prior | not)) as $was
+  | (if $was then "already in the pull request" elif .may.untouched == false then "the fix may be the cause" else "on code the fix did not change; the cause may be the fix" end)
+    + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", (select($was | not) | .may.why | strings | "  may be the fix\u0027s: \(shown)"), more;
 def held_lines($proven; $all): held_lines($proven; $all; empty);
 # A finding's own words under its line.
 def finding_text: "  | " + (.summary, "Fix: " + .suggested_fix | split("\n") | join(" ") | shown);
@@ -527,6 +530,11 @@ def touched($b): (net | .added + .removed) as $n
 # Input: an address with a name. The header of its block, as a finding writes it.
 def header: split(".") as $p | if $p[0] == "var" then "variable \"\($p[1])\"" elif ($p | length) > 2 then "\($p[0]) \"\($p[1])\" \"\($p[2])\""
   elif $p[0] | IN("output", "module", "provider", "check") then "\($p[0]) \"\($p[1])\"" else "resource \"\($p[0])\" \"\($p[1])\"" end;
+# Input: that report; $b as above. The variables and outputs the fix added, dropped or changed, a description alone aside, one
+# for each directory: {d, what}, the declaration by its header. Who calls the directory reads them without naming them.
+def faces($b): [(net | (.added + .removed)[] | capture("\\A(?:(?<d>[^:]*):)?(?<a>(?:var|output)\\.[^.]+)\\z") | {d: (.d // ""), a}),
+    ($b.triggers[] | select((.address // "" | test("\\A(var|output)\\.[^.]+\\z")) and (.file | endswith(".tf"))) | {d: (.file | dir_of), a: .address})]
+  | group_by(.d) | map({d: .[0].d, what: (map(.a) | max | header)});
 # Input: that list. Evidence that a finding in the directory $d is the fix's: its text $t holds the whole address of something
 # the fix surely changed there, dotted or as a header, or its own block address $own is a block with no name that it changed and
 # that is the only one of $all, the report that lists every block of the judged tree.
@@ -534,9 +542,9 @@ def evidence($t; $own; $d; $all): any(.[] | select(.sure and .d == $d) | .a; . a
   then $own == $a and ([$all.files[] | select((.path | dir_of) == $d) | .blocks[] | select(.address == $a)] | length) == 1
   else ($t | contains($a | header)) or ($t | test("(?<![A-Za-z0-9_.-])" + ($a | gsub("(?<c>[^A-Za-z0-9_])"; "\\" + .c)) + "(?![A-Za-z0-9_-])")) end);
 # Input: that list. What only may tie the text $t to the fix, for the user to judge: the name of something it changed, with the
-# other words of its address the text holds; or null. A word of one letter alone is no name.
+# other words of its address the text holds; or null. A word of one letter alone is no name, and neither is "this".
 def hint($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
-  | [.[] | . + {said: [.a | ascii_downcase | split(".") | select(.[-1] | IN($w[])) | reverse[] | select(IN($w[]))]} | select((.said | length) > 1 or (.said[0] | length) > 1)] | sort_by([-(.said | length), .d, .a]) | first
+  | [.[] | . + {said: [.a | ascii_downcase | split(".") | select(.[-1] | IN($w[])) | reverse[] | select(IN($w[]))]} | select((.said | length) > 1 or ((.said[0] | length) > 1 and .said != ["this"]))] | sort_by([-(.said | length), .d, .a]) | first
   | if . == null then null else "its text says " + (.said | map("\"\(.)\"") | join(" and ")) + ", and the fix changed " + (if .a | contains(".") then (.d | in_dir) + .a else "a \(.a) block" end) end;
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));

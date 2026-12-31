@@ -1215,12 +1215,32 @@ decl_check() { # tree
 fix_facts() { # tree
   FIXCODE=false
   fix_tf "$1" > "$RUN/fix-tf" || { FACTS_NO="the fix's changed files cannot be read"; return 1; }
-  if [ ! -s "$RUN/fix-tf" ]; then rm -rf "$RUN/facts"; mkdir "$RUN/facts"; echo '[]' | tee "$RUN/facts/names.json" > "$RUN/facts/touched.json"; echo '{"files": []}' > "$RUN/facts/new.all"; return 0; fi
+  if [ ! -s "$RUN/fix-tf" ]; then rm -rf "$RUN/facts"; mkdir "$RUN/facts"; echo '[]' | tee "$RUN/facts/names.json" > "$RUN/facts/touched.json"; echo '{"files": []}' > "$RUN/facts/new.all"; echo '{}' > "$RUN/facts/calls.json"; return 0; fi
   frozen || { FACTS_NO="$FROZEN_NO"; return 1; }
   facts_open "$1" && facts_pair head new || return 1
   J -c --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; changed_names($b[0])' "$RUN/facts/head-new.c" > "$RUN/facts/names.json" &&
     J -c --slurpfile b "$RUN/facts/head-new.b" 'include "fix-run"; touched($b[0])' "$RUN/facts/head-new.c" > "$RUN/facts/touched.json" &&
-    FIXCODE="$(J 'include "fix-run"; code_changed' "$RUN/facts/head-new.b")" || { FACTS_NO="the fix's changed declarations cannot be read"; return 1; }
+    fix_calls && FIXCODE="$(J 'include "fix-run"; code_changed' "$RUN/facts/head-new.b")" || { FACTS_NO="the fix's changed declarations cannot be read"; return 1; }
+}
+# Who calls a directory whose variables or outputs the fix changed, into $RUN/facts/calls.json: {<directory>: <reason>}. For an
+# example the engine says so, through other modules of the repository too; for any other directory it says whether the directory
+# has a module block at all, and one that has none calls nothing.
+fix_calls() {
+  local f="$RUN/facts" d what of rel ex
+  echo '{}' > "$f/calls.json"
+  J -r --slurpfile b "$f/head-new.b" 'include "fix-run"; faces($b[0])[] | [.d, .what] | join("\u001f")' "$f/head-new.c" > "$f/faces" || return 1
+  while IFS=$'\037' read -r d what; do
+    rel="${d#"$PREFIX"}"; rel="${rel#/}"; of="the fix changed $what${rel:+ of $rel}"
+    J -R -s --arg d "$d" --arg p "${PREFIX:+$PREFIX/}" 'include "fix-run"; [split("\n")[] | select(. != "" and dir_of == $d) | {filename: .[($p | length):], status: "modified"}]' "$RUN/fix-tf" > "$f/faces.list" || return 1
+    ex="$(cd / && FACTS_RUN_NOERR=1 facts_run 60 16777216 env -i PATH="$PATH" HOME="$RUN/home" "$FACTS_BIN" affected "$f/new${PREFIX:+/$PREFIX}" --diff "$f/faces.list" --json --timeout 60s |
+      jq -c 'select(.schema_version == 1 and (.examples | type) == "array")' 2> /dev/null)" || ex=""
+    J -c --arg p "$PREFIX" --arg d "$d" --arg of "$of" --argjson ex "${ex:-null}" --slurpfile n "$f/new.all" 'include "fix-run"; . as $old | ($p | if . == "" then "" else . + "/" end) as $x
+      | [$n[0].files[] | select(any(.blocks[]; .kind == "module")) | .path | dir_of] | unique | map(select(. != $d)) as $callers
+      | ([$callers[] | select((startswith($x + "examples/") and (.[($x | length):] | split("/") | length) == 2) | not) | {(.): "its directory calls a module, and \($of)"}]
+         + [if $ex == null or $ex.fallback != null then $callers[] | select(startswith($x + "examples/")) | {(.): "whether this example calls the module cannot be told, and \($of)"}
+            else $ex.examples[] | select(.reason != "all") | {($x + .dir): "this example calls the module, and \($of)"} end] | add // {}) as $new
+      | $new + $old' "$f/calls.json" > "$f/calls.tmp" && mv -- "$f/calls.tmp" "$f/calls.json" || return 1
+  done < "$f/faces"
 }
 names_in() { # path, its text as a file: 0 when it names a declaration the fix gives a reason to look at
   J -e --rawfile t "$2" --arg p "$1" 'include "fix-run"; names_in($p; $t) != []' "$RUN/facts/names.json" > /dev/null
@@ -1915,11 +1935,18 @@ cause() {
   local p="$1" l="$2" kind="$3" named="$4" j="$RD/span-j" h="$RD/span-p" at="$2" s="" a="" st="" same_file=false
   ask() { jq -n -c --argjson u "$1" --arg w "$2" '{r: "ask", untouched: $u, why: (if $w == "" then null else $w end)}'; }
   ! cmp -s "$j" "$h" || same_file=true
+  [ "$l" != - ] && [ "$l" -ge 1 ] && [ "$l" -le "$(awk 'END { print NR }' "$j")" ] || l=-
+  # An earlier finding of its tuple clears it only when the two are the same: the same words, or a line the fix left alone.
+  s="$(J -r --argjson i "$5" --arg x "$PREFIX" --slurpfile e "$RUN/known.json" 'include "fix-run"; .[$i] as $f | ($f | fp($x)) as $k | [$e[0][] | select(fp("") == $k) | .summary]
+    | if . == [] or any(.[]; . == $f.summary) then "" else .[0][:200] end' "$6")" || { ask false "the earlier findings cannot be read"; return; }
+  if [ -n "$s" ] && { [ "$l" = - ] || added_line "$p" "$l"; }; then
+    ask false "an earlier finding of this rule here said something else: $s" | jq -c '.prior = true'; return
+  fi
   jq -r --argjson i "$5" '.[$i] | .summary, .suggested_fix' "$6" > "$RD/words" &&
     s="$(J -r --rawfile t "$RD/words" --arg p "$p" --argjson i "$5" --slurpfile f "$6" --slurpfile n "$RUN/facts/new.all" 'include "fix-run"; if evidence($t; $f[0][$i] | fp("")[2]; $p | dir_of; $n[0]) then "stop" else hint($t) // "" end' "$RUN/facts/touched.json")" ||
     { ask false "what the fix changed cannot be compared with its text"; return; }
   [ "$s" != stop ] || { echo '{"r": "stop"}'; return; }
-  [ "$l" != - ] && [ "$l" -ge 1 ] && [ "$l" -le "$(awk 'END { print NR }' "$j")" ] || { ask false "it cites no line of its file${s:+; $s}"; return; }
+  [ "$l" != - ] || { ask false "it cites no line of its file${s:+; $s}"; return; }
   case "$kind" in
     file) if [ "$same_file" = true ]; then echo '{"r": "same"}'; else echo '{"r": "stop"}'; fi; return ;;
     item) st="$(span_same item "$j" "$h" "$l")"; at="${st#* }" ;;
@@ -1983,13 +2010,20 @@ cmd_compare() {
   # Attribution: the round's changed paths are those between the pinned head and the judged tree.
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$tree" > "$RD/changed" 2> /dev/null || fail "the round's changed paths cannot be read"
   # The evidence spans: raw blobs from git cat-file, so no attribute, filter or diff driver applies.
-  local same='[]' refs='[]' asked='{}' named i fl ln kind r JUDGED="$tree"
+  local same='[]' refs='[]' asked='{}' named calls i fl ln kind r JUDGED="$tree"
   fix_facts "$tree" || fail "$FACTS_NO"
+  { cat "$RUN/round0-findings.json"; for k in $(counted_rounds); do [ "$k" -ge "$ROUND" ] || jq '.late // []' "$RUN/rounds/$k/review.json"; done; } | jq -s 'add' > "$RUN/known.json" || fail "the earlier findings cannot be read"
   while IFS=$'\t' read -r i fl ln kind; do
     G cat-file blob "$tree:${PREFIX:+$PREFIX/}$fl" > "$RD/span-j" 2> /dev/null || continue
     named=false; if names_in "${PREFIX:+$PREFIX/}$fl" "$RD/span-j"; then named=true; refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"; fi
     G cat-file blob "$PINNED:${PREFIX:+$PREFIX/}$fl" > "$RD/span-p" 2> /dev/null || continue # a file the fix added
     r="$(cause "${PREFIX:+$PREFIX/}$fl" "$ln" "$kind" "$named" "$i" "$f")"
+    # A caller of what the fix changed can break without a word of it: its text leaves the input out, or takes another type.
+    calls=""; [ "$kind" != whole ] || calls="$(J -r --arg p "${PREFIX:+$PREFIX/}$fl" 'include "fix-run"; .[$p | dir_of] // ""' "$RUN/facts/calls.json")"
+    if [ -n "$calls" ]; then
+      refs="$(jq -c --argjson i "$i" '. + [$i]' <<< "$refs")"
+      r="$(jq -c --arg c "$calls" 'if .r == "same" then {r: "ask", untouched: true, why: $c} elif .r == "ask" and .why == null then .why = $c else . end' <<< "$r")"
+    fi
     case "$(jq -r '.r' <<< "$r")" in
       same) same="$(jq -c --argjson i "$i" '. + [$i]' <<< "$same")" ;;
       ask) asked="$(jq -c --arg i "$i" --argjson r "$r" '. + {($i): ($r | del(.r))}' <<< "$asked")" ;;
