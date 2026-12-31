@@ -194,6 +194,8 @@ case "$1" in
     [ ! -f validate.fail ] || { printf 'Error: stub failure\n\n  on main.tf line 1:\n'; exit 1; } ;;
 esac
 EOF
+unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
+bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$TMP/bin/terraform" "$TMP/bin/terraform" || exit 1
 # mtf-facts: `depth` prints the depth DEPTH_STUB names for the real depth.sh, `affected` a document
 # depth.sh accepts (verify-pass.sh finds it invalid and selects every example), anything else fails.
 cat > "$TMP/bin/mtf-facts" <<'EOF'
@@ -285,7 +287,7 @@ ghfiles() { # state, merged, own review state
 }
 
 RR="$SK/review-run.sh"
-export MTF_TERRAFORM="$TMP/bin/terraform" PATH="$TMP/bin:$PATH" TMPDIR="$TMP/root" HOST_PASS_WAIT=0 XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
+export PATH="$TMP/bin:$PATH" TMPDIR="$TMP/root" HOST_PASS_WAIT=0 XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
 mkdir -p "$TMPDIR"
 unset CI GITHUB_ACTIONS GITHUB_RUN_ID
 SH=bash; [ ! -x /bin/bash ] || SH=/bin/bash # the system bash: 3.2 on macOS, whose regex refuses a bound over 255
@@ -1766,6 +1768,21 @@ th_mut no-author-id 's/\$meta\[0\]\.user\.id; \$head\)/0; \$head)/'
 cp "$TMP/threads.keep2" "$GHD/threads"; cp "$TMP/reviews.keep2" "$GHD/reviews"
 
 # --- 5. usage and run directory refusals --------------------------------------------------------------
+# verify --outside, cmd_verify taken from the script with verify-pass.sh stubbed: an example refused after a
+# proven sandbox never reaches the run outside it, and with no other one there is none.
+mkdir -p "$TMP/vo/here" "$TMP/vo/run/state"; printf '#!/bin/bash\necho "$*" >> "%s"\n[ "$1" != merge ] || cp "%s" "${@: -1}"\n' "$TMP/vo/log" "$TMP/vo/run/verify.json" > "$TMP/vo/here/verify-pass.sh"
+jq -n '{dirs: [("a", "b", "c") | {dir: "examples/\(.)", reason: "verified", head: {record: (if . == "c" then "code-result" else "not-run-environment" end), validate: 0}, base: null}]}' > "$TMP/vo/run/verify.json"
+vo() { # script, the refused examples: the arguments of the run, and what the user reads in vo.out
+  : > "$TMP/vo/log"; { echo proven; for x in $2; do echo "refused examples/$x"; done; } > "$TMP/vo/run/verify-sandbox.txt"
+  sed -n '/^cmd_verify()/,/^}/p' "$1" > "$TMP/vo/fn.sh"
+  HERE="$TMP/vo/here" RUN="$TMP/vo/run" MB=x PREFIX='' bash -c 'need_full() { :; }; note() { :; }; depth() { echo deep; }; escalate() { :; }; plain_ok() { :; }; fail() { echo "fail $1"; exit 1; }
+    . "$1"; cmd_verify --outside' _ "$TMP/vo/fn.sh" > "$TMP/vo/out" 2>&1
+}
+voleft() { vo "$1" b && grep -- '--unconfined --dir examples/a$' "$TMP/vo/log" > /dev/null && ! grep examples/b "$TMP/vo/log" > /dev/null && grep '^verify: 1 not run outside the sandbox, which this run proved before: review again$' "$TMP/vo/out" > /dev/null &&
+  vo "$1" "a b" && [ ! -s "$TMP/vo/log" ] && [ "$(cat "$TMP/vo/out")" = "verify: 2 not run outside the sandbox, which this run proved before: review again" ]; }
+voleft "$RR"; check "verify --outside leaves out what the run refused after a proven sandbox" $?
+sed 's/if grep -qxF "refused $d" [^;]*; then/if false; then/' "$RR" > "$TMP/vo/mut.sh"
+check "the mutation that runs a refused example outside is caught" "$(! cmp -s "$RR" "$TMP/vo/mut.sh" && ! voleft "$TMP/vo/mut.sh"; echo $?)"
 check "usage: a run directory outside the pattern is refused" "$(run_rr verify /tmp > /dev/null 2>&1; [ $? = 2 ]; echo $?)"
 check "usage: a repository with a shell word is refused" "$(run_rr prepare --repo 'a/$(touch x)' --pr 1 > /dev/null 2>&1; [ $? = 2 ]; echo $?)"
 check "usage: a profile name that starts like an option is refused" \

@@ -90,6 +90,10 @@ validate)
     printf 'Error: Failed to query available provider packages\n\nGet "https://registry.example.invalid/x": dial tcp: no route\n\nError: Unsupported argument\n\n  on main.tf line 1, in module "b":\n   1: module "b" { bogus = 1 }\n'; exit 1
   fi
   if [ -f validate.slow ]; then (sleep 6; : > "$TMP/survivor") & sleep 30; fi
+  # the errors of the dependency graph, as terraform 1.17, 1.5 and both print them
+  if [ -f validate.cycle ]; then printf '\nError: Cycle:\n  local.a (expand)\n  local.b (expand)\n\n'; exit 1; fi
+  if [ -f validate.cycle5 ]; then printf '\nError: Cycle: local.b (expand), local.a (expand)\n\n'; exit 1; fi
+  if [ -f validate.self ]; then printf '\nError: Self reference: local.a (expand)\n\n'; exit 1; fi
   if [ -f validate.unlocated ]; then
     printf 'Error: Required plugins are not installed\n\nThe installed provider plugins are not consistent.\n'; exit 1
   fi
@@ -99,10 +103,8 @@ validate)
 esac
 exit 0
 EOF
-chmod +x "$TMP/bin/terraform"
-# The stub is a script, so it is named by the user's own setting; tests/tf-resolve-test.sh has the
-# cases with native binaries and version managers.
-export MTF_TERRAFORM="$TMP/bin/terraform"
+unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version managers
+bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$TMP/bin/terraform" "$TMP/bin/terraform" || exit 1
 
 # mtf-facts affected, stubbed: logs its arguments and prints facts.out, or fails.
 mkdir -p "$TMP/facts"
@@ -426,6 +428,41 @@ for sh in bash zsh; do
   check "$sh: a validate failure with no location is not run: environment in the sandbox" "$(boxun "$VP"; echo $?)"
   perl -ne 'print unless /^\$env = 1 if \$boxed/' "$VP" > "$TMP/vp-loc.sh"
   check "$sh: the mutation without that rule is caught" "$( ! cmp -s "$VP" "$TMP/vp-loc.sh" && ! boxun "$TMP/vp-loc.sh"; echo $?)"
+  # The errors terraform prints without a location for a defect of the configuration are its own, in the
+  # sandbox too: a code result, so the merge base is compared.
+  graph() { # script
+    for k in "cycle|Error: Cycle: local.a (expand), local.b (expand)" "cycle5|Error: Cycle: local.b (expand), local.a (expand)" "self|Error: Self reference: local.a (expand)"; do
+      Rb="$(newrun)"; : > "$Rb/clone/examples/codeok/validate.${k%%|*}"
+      PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok > /dev/null 2>&1
+      [ "$(q "$Rb/v.json" "$(d codeok ".head.record == \"code-result\" and .head.validate == 1 and .head.line == \"${k#*|}\" and .base.record == \"absent-at-base\"")")" = 0 ] || return 1
+    done; }
+  check "$sh: a dependency cycle or a self reference, which name no place, is a result of the change" "$(graph "$VP"; echo $?)"
+  perl -pe 's/\(\$_->\{lines\}\[0\] =~ \$graph \|\| (grep .*?)\) \} \@diag/$1 } \@diag/' "$VP" > "$TMP/vp-graph.sh"
+  check "$sh: the mutation that takes them for the sandbox's own is caught" "$( ! cmp -s "$VP" "$TMP/vp-graph.sh" && ! graph "$TMP/vp-graph.sh"; echo $?)"
+  # A sandbox proven for one example and failed for the next: the run remembers both, and a later run
+  # --unconfined of the same directory does not start validate as the user.
+  stays() { # script
+    Rb="$(newrun)"; : > "$TMP/bin/canary.once"
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok --dir examples/bumpmajor > /dev/null 2>&1
+    rm -f "$TMP/bin/canary.once"; ref="$(sed -n 's/^refused //p' "$Rb/verify-sandbox.txt")"
+    [ "$(grep -cx proven "$Rb/verify-sandbox.txt")" = 1 ] && [ -n "$ref" ] &&
+      jq -e --arg d "$ref" '[.dirs[] | select(.head.line // "" | contains("after a proven sandbox in this run")) | .dir] == [$d]' "$Rb/v.json" > /dev/null || return 2
+    : > "$TMP/tf.log"; : > "$TMP/bin/canary.fail"
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/o.json" --unconfined --dir "$ref" > /dev/null 2>&1
+    rm -f "$TMP/bin/canary.fail"
+    ! grep ' validate ' "$TMP/tf.log" > /dev/null && jq -e '.dirs[0].head | .record == "not-run-environment" and (.line | contains("do not run it outside the sandbox"))' "$Rb/o.json" > /dev/null; }
+  stays "$VP"; check "$sh: a sandbox proven earlier in the run is remembered, and --unconfined does not drop it" $?
+  perl -ne 'print unless /^elif \[ -f "\$BOXST" \]/' "$VP" | perl -0pe 's/(: > "\$BOXST")\n(?=\nTAB=)/$1; fi\n/' > "$TMP/vp-forget.sh"
+  stays "$TMP/vp-forget.sh"; check "$sh: the mutation that forgets the proof is caught" "$([ $? = 1 ]; echo $?)"
+  # The proof takes its part of the budget: one that takes all of it leaves none for validate.
+  slowbox() { # script
+    Rb="$(newrun)"; : > "$TMP/tf.log"; echo 7 > "$TMP/bin/canary.slow"
+    PATH="$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok --budget 5 > /dev/null 2>&1
+    rm -f "$TMP/bin/canary.slow"
+    [ "$(q "$Rb/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ] && ! grep ' validate ' "$TMP/tf.log" > /dev/null; }
+  check "$sh: a sandbox whose proof takes the rest of the budget gives not-run-budget" "$(slowbox "$VP"; echo $?)"
+  perl -pe 's/ \[ "\$ol" -le "\$bl" \] \|\| ol=\$bl$//; s/ --budget "\$bl"//' "$VP" > "$TMP/vp-slow.sh"
+  check "$sh: the mutation that gives the sandbox time past the budget is caught" "$( ! cmp -s "$VP" "$TMP/vp-slow.sh" && ! slowbox "$TMP/vp-slow.sh"; echo $?)"
   # The budget stops a sandboxed validate, and nothing it started stays alive.
   Rb="$(newrun)"; : > "$Rb/clone/examples/codeok/validate.slow"; rm -f "$TMP/survivor"
   run run "$Rb" --files "$TMP/files.json" --base "$BASE" --out "$Rb/v.json" --dir examples/codeok --budget 3 > /dev/null
@@ -442,19 +479,19 @@ for sh in bash zsh; do
   uncertain() { # code, text of the message
     [ "$(q "$Rs/v.json" ".terraform_version == null and ($(d codeok ".head.record == \"not-run-environment\" and .head.init == 127 and .head.validate == null and .base == null and (.head.line | startswith(\"no certain terraform binary: $1; MTF_TERRAFORM \"))"))")" = 0 ] &&
       [ ! -s "$TMP/tf.log" ] && [ ! -e "$TMP/wrap.log" ] && grep "^verify-pass.sh: .*$2" "$TMP/tf.msg" > /dev/null && ! grep -F "$TMP" "$Rs/v.json" > /dev/null; }
-  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin"; uncertain unknown-file "$TMP/wrap/terraform is neither")
+  (tfrun "$VP" codeok "$TMP/wrap:/usr/bin:/bin"; uncertain unknown-file "$TMP/wrap/terraform is neither")
   check "$sh: a wrapper on PATH is not run: environment, never started, and only the message names it" $?
   Rs="$(ls -td "$TMP"/pr-review.* | head -n 1)"
   check "$sh: results with no terraform binary pass the shape check" \
     "$([ "$(run check "$Rs" --files "$TMP/files.json" --base "$BASE" --head "$HEAD" --results "$Rs/v.json" | grep -c 'rejected: shape')" = 0 ]; echo $?)"
   mkdir -p "$TMP/caller/bin"; cp "$TMP/wrap/terraform" "$TMP/caller/bin/terraform"
-  (unset MTF_TERRAFORM; WHERE="$TMP/caller"; tfrun "$VP" codeok "bin:$TMP/bin:/usr/bin:/bin"; uncertain relative-path "no absolute path: bin")
+  (WHERE="$TMP/caller"; tfrun "$VP" codeok "bin:$TMP/bin:/usr/bin:/bin"; uncertain relative-path "no absolute path: bin")
   check "$sh: a relative PATH entry of the caller's directory that holds terraform is refused" $?
   # A relative entry never reaches a command in the clone, where the head could put a git of its own.
   headgit() { # script
     Rs="$(newrun)"; mkdir "$Rs/clone/examples/codeok/bin"; printf '#!/bin/sh\ntouch "%s"\n' "$TMP/headgit" > "$Rs/clone/examples/codeok/bin/git"
     chmod +x "$Rs/clone/examples/codeok/bin/git"; rm -f "$TMP/headgit"
-    (cd "$TMP" && PATH="bin2:bin:$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1)
+    (cd "$TMP/none" && PATH="bin2:bin:$TMP/bin:/usr/bin:/bin" "$sh" "$1" run "$Rs" --files "$TMP/files.json" --base "$BASE" --out "$Rs/v.json" --dir examples/codeok > /dev/null 2>&1)
     [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/headgit" ]; }
   check "$sh: a relative PATH entry runs no program of the head" "$(headgit "$VP"; echo $?)"
   perl -ne 'print unless /^PATH="\$\(printf .*export PATH$/' "$VP" > "$TMP/vp-relpath.sh"
@@ -467,14 +504,25 @@ for sh in bash zsh; do
   tfrun "$TMP/vp-ver.sh" codeok "$TMP/bin:/usr/bin:/bin"
   check "$sh: the mutation without the version comparison is caught" "$( ! cmp -s "$VP" "$TMP/vp-ver.sh" && ! otherv; echo $?)"
   rm -f "$TMP/other"
+  asdf_shim() { # directory, what asdf does: terraform as asdf's shim, in the layout of its bash releases
+    mkdir -p "$1/shims" "$1/bin" "$1/lib/commands"; : > "$1/lib/commands/command-exec.bash"
+    printf '#!/bin/bash\n%s\n' "$2" > "$1/bin/asdf"
+    printf '#!/usr/bin/env bash\n# asdf-plugin: terraform 1.9.8\nexec %s exec "terraform" "$@" # asdf_allow: '"' asdf '"'\n' "$1/bin/asdf" > "$1/shims/terraform"
+    chmod +x "$1/bin/asdf" "$1/shims/terraform"
+  }
+  # A path outside ASCII reaches the run as it is.
+  AKE="$TMP/$(printf '\303\205ke')" # a name outside ASCII
+  mkdir -p "$AKE"; cp "$TMP/bin/terraform" "$AKE/terraform"
+  tfrun "$VP" codeok "$AKE:$TMP/bin:/usr/bin:/bin"
+  check "$sh: a terraform under a path outside ASCII gives a result" "$([ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ]; echo $?)"
   # A resolution that uses up the budget is not-run-budget: the machine is not what to change.
   spent() { # script: a manager that hangs, under a budget of 3 seconds
-    mkdir -p "$TMP/hang"; printf '#!/bin/sh\nsleep 6\n' > "$TMP/hang/tfenv"; cp "$TMP/hang/tfenv" "$TMP/hang/terraform"; chmod +x "$TMP/hang/tfenv" "$TMP/hang/terraform"
-    (unset MTF_TERRAFORM; tfrun "$1" codeok "$TMP/hang:$TMP/bin:/usr/bin:/bin" --budget 3; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ]); }
+    asdf_shim "$TMP/hang" 'sleep 6'
+    (export ASDF_DATA_DIR="$TMP/hang"; tfrun "$1" codeok "$TMP/hang/shims:$TMP/bin:/usr/bin:/bin" --budget 3; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "not-run-budget"')")" = 0 ]); }
   check "$sh: a budget spent on finding terraform is not-run-budget" "$(spent "$VP"; echo $?)"
   # --resolved: the answer of a caller that asked before it cleared the environment.
   printf 'ok\t1.9.8\t%s\n' "$TMP/bin/terraform" > "$TMP/resolved"
-  (unset MTF_TERRAFORM; tfrun "$VP" codeok "$TMP/wrap:$TMP/bin:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
+  (tfrun "$VP" codeok "$TMP/wrap:$TMP/bin:/usr/bin:/bin" --resolved "$TMP/resolved"; [ "$(q "$Rs/v.json" "$(d codeok '.head.record == "code-result"')")" = 0 ] && [ ! -e "$TMP/wrap.log" ])
   check "$sh: --resolved names the binary, and nothing is resolved again" $?
   # A located error is the configuration's own, whatever network or plugin error stands beside it.
   located() { # script: a located error after an unlocated network error, at init and at validate
@@ -814,7 +862,7 @@ for sh in bash zsh; do
 
   # No terraform at all.
   R3="$(newrun)"
-  MTF_TERRAFORM= PATH="$TMP/none:/usr/bin:/bin" "$sh" "$VP" run "$R3" --files "$TMP/files.json" --base "$BASE" --out "$R3/v.json" > /dev/null 2>&1
+  PATH="$TMP/none:/usr/bin:/bin" "$sh" "$VP" run "$R3" --files "$TMP/files.json" --base "$BASE" --out "$R3/v.json" > /dev/null 2>&1
   check "$sh: without terraform the version is null" "$(q "$R3/v.json" '.terraform_version == null')"
   check "$sh: without terraform every verified example is terraform-absent" \
     "$(q "$R3/v.json" 'all(.dirs[] | select(.reason == "verified"); .head == {init:null, validate:null, record:"terraform-absent", line:null} and .base == null)')"
@@ -1432,6 +1480,7 @@ $BASE" --out "$R3/x.json")"
     'example: examples/linked' 'plan: planned' 'plan-diff: not-run budget' 'plan-diff: equal' \
     'example: examples/regress' 'plan: code-error' 'plan-diff: equal' \
     'example: examples/bump' 'plan: planned' 'plan-diff: unknown schema' \
+    'example: examples/initfail' 'plan: planned' 'plan-diff: unknown versions' \
     'example: examples/bumpmajor' 'plan: planned' 'plan-diff: unknown' \
     'example: examples/brokenbase' 'plan: planned' 'plan-diff: unknown other' > "$TMP/rec.txt"
   rm -rf "$TMP/addrpd"; mkdir -p "$TMP/addrpd"
@@ -1444,6 +1493,7 @@ $BASE" --out "$R3/x.json")"
       {dir: "examples/bumpmajor", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/codeok", result: "equal", reason: null, addresses: ["module.b.aws_s3_bucket.this"], module_calls: {b: "."}},
       {dir: "examples/env", result: "differs", reason: null, addresses: [], module_calls: {}},
+      {dir: "examples/initfail", result: "unknown", reason: "versions", addresses: [], module_calls: {}},
       {dir: "examples/linked", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net2", result: "not-run", reason: "show", addresses: [], module_calls: {}}]
@@ -1467,7 +1517,7 @@ $BASE" --out "$R3/x.json")"
   # Negative self-check: a copy that reads the head's calls for the plan diff, and one that keeps
   # an equal line with no addresses, are caught.
   for m in 's/\(\$pc\.module_calls \| with_entries/(\$ad.module_calls | with_entries/' 's/elif \(\$pa \| type\) != "object" or \(\$pa\.addresses \| type\) != "array" then/elif false then/' \
-    's/elif test\("\^unknown \(errored[^"]*\$"\)/elif test("^unknown .")/'; do
+    's/elif test\("\^unknown \(versions[^"]*\$"\)/elif test("^unknown .")/'; do
     perl -0pe "$m" "$VP" > "$TMP/vp-pd.sh"
     PATH="$TMP/facts:$TMP/bin:/usr/bin:/bin" "$sh" "$TMP/vp-pd.sh" coverage "$R4" --files "$TMP/files.json" --out "$TMP/cov-m.json" --plan "$TMP/rec.txt" --addresses "$TMP/addrpd" > /dev/null 2>&1
     check "$sh: plan diff mutation is caught ($m)" "$( ! cmp -s "$VP" "$TMP/vp-pd.sh" && ! jq -e '.plan_diff == [
@@ -1476,6 +1526,7 @@ $BASE" --out "$R3/x.json")"
       {dir: "examples/bumpmajor", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/codeok", result: "equal", reason: null, addresses: ["module.b.aws_s3_bucket.this"], module_calls: {b: "."}},
       {dir: "examples/env", result: "differs", reason: null, addresses: [], module_calls: {}},
+      {dir: "examples/initfail", result: "unknown", reason: "versions", addresses: [], module_calls: {}},
       {dir: "examples/linked", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net", result: "unknown", reason: null, addresses: [], module_calls: {}},
       {dir: "examples/net2", result: "not-run", reason: "show", addresses: [], module_calls: {}}]' "$TMP/cov-m.json" > /dev/null 2>&1; echo $?)"

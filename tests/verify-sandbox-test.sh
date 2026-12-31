@@ -65,7 +65,8 @@ my \$p = readlink "\$ENV{TF_DATA_DIR}/provider" or die "no data directory";
 my \$out = qx{\$p}; \$out = "the provider did not run" unless length \$out; chomp \$out;
 print "Error: \$out\n\n  on main.tf line 1:\n"; exit 1;
 EOF
-chmod +x "$TMP/bin/terraform"
+unset MTF_TERRAFORM
+bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$TMP/bin/terraform" "$TMP/bin/terraform" || exit 1
 
 up="$TMP/upstream"; mkdir -p "$up/examples/one"
 mkdir -p "$up/examples/a"; echo 'module "m" { source = "../../" }' > "$up/examples/a/main.tf"; : > "$up/examples/a/hostile"
@@ -76,7 +77,7 @@ echo '[{"filename":"examples/one/main.tf","status":"modified"},{"filename":"exam
 
 run() { # references directory, more arguments: sets LINE, the record and line of the head side
   R="$(mktemp -d "$TMP/pr-review.XXXXXX")"; git clone -q "$up" "$R/clone"
-  HOME="$TMP/home" MTF_TERRAFORM="$TMP/bin/terraform" MTF_MARKER=secret-var PATH="$TMP/bin:$PATH" bash "$1/verify-pass.sh" run "$R" --files "$TMP/files.json" --base "$SHA" \
+  HOME="$TMP/home" MTF_MARKER=secret-var PATH="$TMP/bin:$PATH" bash "$1/verify-pass.sh" run "$R" --files "$TMP/files.json" --base "$SHA" \
     --out "$R/v.json" --dir examples/one ${2:-} > "$R/log" 2>&1
   LINE="$(jq -r '.dirs[0].head | "\(.record) \(.line)"' "$R/v.json" 2> /dev/null)"
 }
@@ -91,6 +92,11 @@ esac
 WANT="code-result Error: file=no var=no home=no clone=no cache=no net=no"
 check "a provider reads no marker file, marker variable or home, writes no clone or cache and has no network" "$([ "$LINE" = "$WANT" ] || { echo "$LINE" >&2; false; }; echo $?)"
 check "nothing is planted in the clone, and the results are written" "$([ -z "$(git -C "$R/clone" status --porcelain)" ] && [ ! -e "$R/plugin-cache/provider.new" ]; echo $?)"
+
+# A terraform under a path the profile cannot hold runs from the run's own copy.
+AKE="$TMP/$(printf '\303\205ke')" # a name outside ASCII
+mkdir -p "$AKE"; mv "$TMP/bin/terraform" "$AKE/terraform"; PATH="$AKE:$PATH" run "$REF"; mv "$AKE/terraform" "$TMP/bin/terraform"
+check "a terraform under a path outside ASCII runs in the sandbox" "$([ "$LINE" = "$WANT" ] || { echo "$LINE" >&2; cat "$R/log" >&2; false; }; echo $?)"
 
 # Two examples in one run: the provider of the first, examples/a, spoils what it may write.
 run2() { # references directory: A and LINE, the records and lines of examples/a and examples/one

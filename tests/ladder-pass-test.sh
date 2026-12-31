@@ -530,6 +530,13 @@ rp() { perl "$TMP/run.pl" "$TMP" "$1" "$2" 2097152 "$TMP/r.out" 131072 "${@:3}";
 check "the runner passes the exit status" "$([ "$(rp 10 1000 sh -c 'exit 3')" = 3 ]; echo $?)"
 check "the runner stops a command at its timeout" "$([ "$(rp 1 1000 sleep 30)" = 124 ]; echo $?)"
 check "the runner stops a command at its output cap" "$([ "$(rp 10 1000 sh -c 'while :; do echo xxxxxxxxxxxxxxxx; done')" = 125 ] && [ "$(wc -c < "$TMP/r.out" | tr -d ' ')" -le 1000 ]; echo $?)"
+rover() { [ "$(rp 10 1000 sh -c 'head -c 1200 /dev/zero')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 610 /dev/zero; head -c 610 /dev/zero >&2')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 500 /dev/zero; head -c 500 /dev/zero >&2')" = 0 ]; }
+rover; check "the runner refuses output over the cap of a command that ended at once, both streams counted together" $?
+cp "$TMP/run.pl" "$TMP/run.keep"
+grep -v '^\$rc = 125 if ' "$TMP/run.keep" > "$TMP/run.pl"; check "the mutation that looks at the cap only while the command runs is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
+perl -pe 's/\(-s \$out \/\/ 0\) \+ \(-s "\$out\.err" \/\/ 0\) > \$cap/(-s \$out \/\/ 0) > \$cap || (-s "\$out.err" \/\/ 0) > \$cap/' "$TMP/run.keep" > "$TMP/run.pl"
+check "the mutation that counts each stream alone is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
+cp "$TMP/run.keep" "$TMP/run.pl"
 rp 10 1000 sh -c "sleep 30 & echo \$! > '$TMP/gc.pid'; exit 0" > /dev/null
 check "the runner kills what the command left in its group" "$(sleep 0.3; ! ps -p "$(cat "$TMP/gc.pid")" > /dev/null 2>&1; echo $?)"
 exec 7> "$TMP/fd7"

@@ -836,10 +836,14 @@ cmd_verify() {
   local vp=(bash "$HERE/verify-pass.sh")
   if [ "$outside" = true ]; then
     [ -f "$RUN/verify.json" ] || fail "verify --outside needs a verify run first"
-    local dirs=() d
-    while IFS= read -r d; do plain_ok "$d" && dirs+=(--dir "$d"); done < <(
-      jq -r '.dirs[] | select(.head.record == "not-run-environment") | .dir' "$RUN/verify.json")
-    [ "${#dirs[@]}" -gt 0 ] || { echo "verify: nothing ended not run: environment"; return 0; }
+    # An example refused after a proven sandbox stays out: this host proves one, so the cause lies in the run
+    local dirs=() d refused=0
+    while IFS= read -r d; do
+      plain_ok "$d" || continue
+      if grep -qxF "refused $d" "$RUN/verify-sandbox.txt" 2> /dev/null; then refused=$((refused + 1)); else dirs+=(--dir "$d"); fi
+    done < <(jq -r '.dirs[] | select(.head.record == "not-run-environment") | .dir' "$RUN/verify.json")
+    [ "$refused" = 0 ] || echo "verify: $refused not run outside the sandbox, which this run proved before: review again"
+    [ "${#dirs[@]}" -gt 0 ] || { [ "$refused" != 0 ] || echo "verify: nothing ended not run: environment"; return 0; }
     rm -f "$RUN/verify-outside.json" "$RUN/verify-merged.json"
     "${vp[@]}" run "$RUN" --files "$RUN/host/files.json" --base "$MB" --out "$RUN/verify-outside.json" \
       --prefix "$PREFIX" --unconfined "${dirs[@]}" > "$RUN/state/verify-outside.out" 2>&1 || fail "verify-pass.sh run outside failed"

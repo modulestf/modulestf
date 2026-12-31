@@ -32,7 +32,7 @@
 #       Exit 0 with the file written, 1 with "tree unusable: <reason>", 2 a usage error.
 #
 #   bash /abs/path/ladder-pass.sh validate <run-dir> --tree <dir> --example <dir> --data <dir> \
-#       --terraform <binary> --tmp <dir> --timeout <seconds> --out <file>
+#       --terraform <binary> --tmp <dir> --timeout <seconds> [--budget <seconds>] --out <file>
 #       For verify-pass.sh: terraform validate of one example in the provider profile, whose
 #       provider tree is the run's plugin cache, plus reads of the tree and the data directory.
 #       Proves that profile first. Writes both streams to --out and exits with terraform's status,
@@ -61,14 +61,14 @@ TPL="$HERE/ladder-templates"
 . "$HERE/facts-resolve.sh" || die "facts-resolve.sh cannot be read"
 
 PINS=; CACHE=; SCHEMA_OUT=; SCHEMA=; BEH=; BASESHA=; HEADSHA=; OUT=; COVER=; OWNER=0
-TREE=; EXAMPLE=; DATA=; TFBIN=; TMPD=; LIMIT=
+TREE=; EXAMPLE=; DATA=; TFBIN=; TMPD=; VBUDGET=; LIMIT=
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$1 needs a value"
   case "$1" in
     --pins) PINS=$2 ;; --cache) CACHE=$2 ;; --schema-out) SCHEMA_OUT=$2 ;; --schema) SCHEMA=$2 ;;
     --behaviour) BEH=$2 ;; --base) BASESHA=$2 ;; --head) HEADSHA=$2 ;;
     --out) OUT=$2 ;; --coverage) COVER=$2 ;; --owner-pid) OWNER=$2 ;;
-    --tree) TREE=$2 ;; --example) EXAMPLE=$2 ;; --data) DATA=$2 ;; --terraform) TFBIN=$2 ;; --tmp) TMPD=$2 ;; --timeout) LIMIT=$2 ;;
+    --tree) TREE=$2 ;; --example) EXAMPLE=$2 ;; --data) DATA=$2 ;; --terraform) TFBIN=$2 ;; --tmp) TMPD=$2 ;; --budget) VBUDGET=$2 ;; --timeout) LIMIT=$2 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift 2
@@ -184,12 +184,13 @@ sub left_alive { # recorded descendants still running with the same start time, 
   my $t = table();
   return ((grep { $t->{$_} && !$t->{$_}[3] && $t->{$_}[2] eq $seen{$_} } keys %seen), swept());
 }
+my $over = sub { (-s $out // 0) + (-s "$out.err" // 0) > $cap }; # both streams together
 my ($end, $rc) = (time + $t, undef);
 while (1) {
   my $w = waitpid($pid, WNOHANG);
   if ($w == $pid) { $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8; last }
   if (time > $end) { $rc = 124; last }
-  if ((-s $out // 0) > $cap || (-s "$out.err" // 0) > $cap) { $rc = 125; last }
+  if ($over->()) { $rc = 125; last }
   if (tree_kb() > $mem) { $rc = 126; last }
   select undef, undef, undef, 0.1;
 }
@@ -199,6 +200,8 @@ waitpid($pid, 0) if $rc >= 124 && $rc <= 126;
 waitpid($anchor, 0);
 my @live = left_alive();
 for my $try (1 .. 10) { last unless @live; kill "KILL", @live; select undef, undef, undef, 0.1; @live = left_alive() }
+# A command that ended by itself between two polls went over the cap all the same
+$rc = 125 if $rc != 124 && $rc != 126 && $over->();
 for my $f ($out, "$out.err") { truncate $f, $cap if (-s $f // 0) > $cap }
 if (@live) { print STDERR "ladder-pass runner: left alive: @live\n"; exit 71 }
 exit $rc;
@@ -568,6 +571,7 @@ fi
 if [ "$CMD" = validate ]; then
   case "$OUT" in /?*) ;; *) die "--out must be an absolute path" ;; esac
   case "$LIMIT" in ''|*[!0-9]*) die "--timeout must be a number of seconds" ;; esac
+  case "$VBUDGET" in *[!0-9]*) die "--budget must be a number of seconds" ;; esac
   for d in "$TREE" "$EXAMPLE" "$DATA" "$TMPD" "$RUN/plugin-cache" "$RUN/verify"; do
     case "$d" in /?*) [ -d "$d" ] ;; *) false ;; esac || die "not a directory: $d"
   done
@@ -587,6 +591,11 @@ if [ "$CMD" = validate ]; then
   sbx provider "$S" 60 "$MIB" "$L/out/version.txt" "$TF" version -json &&
     jq -e '.terraform_version | type == "string"' "$L/out/version.txt" > /dev/null 2>&1 ||
     unproven "terraform does not start in it: MTF_TERRAFORM or PATH must name the native terraform binary itself"
+  # The proof took its part of the budget: validate gets what is left of it now, and none starts on nothing
+  if [ -n "$VBUDGET" ]; then
+    left=$((VBUDGET - SECONDS)); [ "$left" -ge 1 ] || { : > "$OUT"; exit 124; }
+    [ "$LIMIT" -le "$left" ] || LIMIT=$left
+  fi
   MEM_KB=6291456 sbx provider "$EXAMPLE" "$LIMIT" "$MIB" "$L/out/validate.txt" "$TF" validate -no-color; rc=$?
   cat "$L/out/validate.txt" "$L/out/validate.txt.err" > "$OUT" || exit 70
   [ "$rc" != 3 ] || rc=1

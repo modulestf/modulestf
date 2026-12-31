@@ -426,7 +426,16 @@ for my $l (split /\n/, $text) {
 }
 my $env = 0;
 # A diagnostic that names a file and line is the configuration'"'"'s own, whatever stands beside it.
-my @located = grep { $_->{kind} eq "Error" && grep { /\A\s*on .+ line [0-9]+/ } @{$_->{lines}} } @diag;
+# The errors of its dependency graph name no place: the only ones validate prints without one, after
+# an init that passed, that are the configuration'"'"'s (Terraform 1.17 and 1.5 sources).
+my $graph = qr/\A\s*Error: (?:Cycle:|Self reference: )/;
+my @located = grep { $_->{kind} eq "Error" && ($_->{lines}[0] =~ $graph || grep { /\A\s*on .+ line [0-9]+/ } @{$_->{lines}}) } @diag;
+# Terraform 1.17 puts the members of a cycle on lines of their own
+if (@located && $located[0]{lines}[0] =~ /Error: Cycle:\s*\z/) {
+  my ($first, @rest) = @{$located[0]{lines}}; my @names;
+  for (@rest) { last if @names && !/\S/; push @names, $1 if /\A\s*(\S.*?)\s*\z/ }
+  $located[0]{lines}[0] = "$first " . join ", ", @names;
+}
 unless ($infiles || @located) {
   for my $g (grep { $_->{kind} eq "Error" } @diag) {
     my $t = lc join "\n", @{$g->{lines}};
@@ -437,7 +446,7 @@ unless ($infiles || @located) {
     }
   }
 }
-# In the sandbox a failure no diagnostic locates in the configuration can be the sandbox'"'"'s own.
+# In the sandbox a failure no diagnostic lays on the configuration can be the sandbox'"'"'s own.
 $env = 1 if $boxed && !@located;
 my ($line) = @located ? $located[0]{lines}[0] : grep { /\A\s*Error:/ } split /\n/, $text;
 ($line) = reverse grep { /\S/ } split /\n/, $text unless defined $line;
@@ -711,7 +720,7 @@ def bnorm: gate | if IN(classes[]) or IN(base_results[]) then . else "not availa
 # A plan-diff line (plan-pass.md, Plan diff) as {result, reason}; one outside the grammar, a bare
 # unknown with no reason token among them, is unknown with no reason
 def pnorm: if . == "equal" then {result: ., reason: null}
-  elif test("^unknown (errored|deferred|marker|schema|config|configured|block|compare)$") then {result: "unknown", reason: .[8:]}
+  elif test("^unknown (versions|errored|deferred|marker|checks|schema|config|configured|block|compare)$") then {result: "unknown", reason: .[8:]}
   elif test("^differs( [A-Za-z0-9_.-]{1,300}){0,50}$") then {result: "differs", reason: null}
   elif test("^not-run (no-base|absent-at-base|base-plan|head-module-plan|show|budget)$") then {result: "not-run", reason: .[8:]}
   else {result: "unknown", reason: null} end;
@@ -891,23 +900,30 @@ tf() { # seconds, directory, arguments: one terraform command into $W/out.txt, u
 # for each example first (verify-pass.md, Sandbox). Sets BOXED to 1 when it ran there, and UNPROVEN
 # to the reason when none could be proven: then nothing ran, or with --unconfined, which only the
 # user's authorization gives, validate ran as the user.
-BOXED=; UNPROVEN=; PROVEN=
+BOXED=; UNPROVEN=; PROVEN=; REFUSED=
+# What this run knows of its sandbox, for a later run --unconfined of the same directory: "proven", and
+# "refused <example>" for each one whose sandbox failed after that. Such a run never drops the sandbox.
+BOXST="$RRUN/verify-sandbox.txt" # beside the work directory, which goes with this pass
+box_proven() { [ -n "$PROVEN" ] || { PROVEN=1; echo proven >> "$BOXST"; }; }
 validate() { # tree root, example directory
   BOXED=1; UNPROVEN=
   tl=180; bl=$(left); LIMBUDGET=0
   if [ "$bl" -lt "$tl" ]; then tl=$bl; LIMBUDGET=1; fi
   [ "$tl" -ge 1 ] || tl=1
-  # The proof and terraform version have their own limits of 60 seconds each inside this one.
+  # The proof and terraform version have their own limits of 60 seconds each inside the outer one, which
+  # is what is left of the budget at most; validate itself gets what is left after them.
+  [ "$bl" -ge 1 ] || bl=1
+  ol=$((tl + 130)); [ "$ol" -le "$bl" ] || ol=$bl
   mkdir -p "$TFD"; rm -f -- "$W/out.txt" "$W/out.txt.cap"
   # A socket directory of this call alone: the provider may write it, and the next proof uses its own
   VBT="$(mktemp -d /tmp/vp.XXXXXX)" && chmod 700 "$VBT" || { VBT=; UNPROVEN="sandbox unproven: plugin-socket"; return 1; }
-  run_capped $((tl + 130)) "$W/box.txt" / perl -e "$KEEP_PL" "PATH HOME" bash "$HERE/ladder-pass.sh" validate "$RUN" --tree "$1" \
-    --example "$1/$2" --data "$TFD" --terraform "$TFBIN" --tmp "$VBT" --timeout "$tl" --out "$W/out.txt"
+  run_capped "$ol" "$W/box.txt" / perl -e "$KEEP_PL" "PATH HOME" bash "$HERE/ladder-pass.sh" validate "$RUN" --tree "$1" \
+    --example "$1/$2" --data "$TFD" --terraform "$TFBIN" --tmp "$VBT" --timeout "$tl" --budget "$bl" --out "$W/out.txt"
   vrc=$?; drop_tmp "$VBT"; VBT=
   if [ -e "$W/box.txt.cap" ]; then : > "$W/out.txt.cap"; return 124; fi
   case "$vrc" in
-    0 | 1) [ -f "$W/out.txt" ] && { PROVEN=1; return "$vrc"; } ;;
-    124 | 125 | 126) PROVEN=1; : > "$W/out.txt.cap"; return 124 ;;
+    0 | 1) [ -f "$W/out.txt" ] && { box_proven; return "$vrc"; } ;;
+    124 | 125 | 126) [ "$vrc" = 124 ] && [ "$(left)" -le 0 ] || box_proven; : > "$W/out.txt.cap"; return 124 ;;
     3) # the fixed code for the record, which can become public; the full reason for the host's log
       UNPROVEN="$(sed -n 1p "$W/out.txt" 2> /dev/null)"
       echo "verify-pass.sh: $UNPROVEN: $(sed -n 2p "$W/out.txt" 2> /dev/null | tr -c ' -~' ' ')" >&2 ;;
@@ -915,7 +931,7 @@ validate() { # tree root, example directory
   [ -n "$UNPROVEN" ] || UNPROVEN="sandbox unproven: the sandboxed command ended with status $vrc"
   # This run has proven the sandbox on this host, so the fault lies in this run, perhaps in what an
   # earlier example's provider did: no reason to run this one outside.
-  if [ -n "$PROVEN" ]; then UNPROVEN="$UNPROVEN, after a proven sandbox in this run: review again, and do not run it outside the sandbox"; return 1; fi
+  if [ -n "$PROVEN" ]; then REFUSED=1; UNPROVEN="$UNPROVEN, after a proven sandbox in this run: review again, and do not run it outside the sandbox"; return 1; fi
   UNPROVEN="$UNPROVEN; the doctor says what to fix"
   [ -n "$UNCONFINED" ] || return 1
   BOXED=; UNPROVEN=
@@ -1039,6 +1055,13 @@ case "$st" in
     echo "verify-pass.sh: $b" >&2 ;;
 esac
 
+# A path the sandbox's profile cannot hold: every command starts a copy in this run's directory.
+if [ -n "$TFBIN" ] && ! printf '%s\n' "$TFBIN" | LC_ALL=C grep -Eqx '/[A-Za-z0-9/._-]+'; then
+  mkdir -p "$RRUN/verify/bin" && cp -- "$TFBIN" "$RRUN/verify/bin/terraform" && TFBIN="$RRUN/verify/bin/terraform" || echo "verify-pass.sh: no copy of $TFBIN" >&2
+fi
+if [ -z "$UNCONFINED" ]; then rm -f -- "$BOXST"; : > "$BOXST"
+elif [ -f "$BOXST" ] && [ ! -L "$BOXST" ] && grep -qx proven "$BOXST"; then PROVEN=1; fi
+
 TAB="$(printf '\t')"
 : > "$W/dirs.jsonl"
 while IFS="$TAB" read -r reason aff rel; do
@@ -1048,7 +1071,7 @@ while IFS="$TAB" read -r reason aff rel; do
       '{dir:$dir, reason:$reason, affected:$aff, head:null, base:null, outside:false}' >> "$W/dirs.jsonl"
     continue
   fi
-  BASEJ=null
+  BASEJ=null; REFUSED=
   if [ "$HAVE_TF" = 0 ]; then
     HEADJ="$(side "" "" terraform-absent "")"
   else
@@ -1073,6 +1096,7 @@ while IFS="$TAB" read -r reason aff rel; do
   fi
   jq -cn --arg dir "$rel" --arg aff "$aff" --argjson head "$HEADJ" --argjson base "$BASEJ" \
     '{dir:$dir, reason:"verified", affected:$aff, head:$head, base:$base, outside:false}' >> "$W/dirs.jsonl"
+  [ -z "$REFUSED" ] || printf 'refused %s\n' "$rel" >> "$BOXST"
 done < "$W/list.tsv"
 
 if ! { jq -n --arg head "$HEAD" --arg base "$BASESHA" --arg ver "$TFV" --slurpfile dirs "$W/dirs.jsonl" \
