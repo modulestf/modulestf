@@ -154,9 +154,9 @@ def valid_behaviour:
         and ((has("identical") | not) or ((.identical | type == "array" and length > 0 and length <= 20
               and all(.[]; plain_path) and . == unique) and .state == "unverifiable"
               and (has("complete") or has("outstanding") or has("evidence_digest") or has("unexercised") | not)))
-        # Contract 10: a Terraform floor in an example that this very example planned under. Its constraint
-        # says the category too.
-        and ((has("example_floor") | not) or (.example_floor == true and .state == "unverifiable"
+        # Contract 10: a Terraform floor in an example, with the example that planned under it, which is
+        # the trigger's own directory. Its constraint says the category too.
+        and ((has("example_floor") | not) or (.example_floor == (.file | split("/") | .[:-1] | join("/")) and .state == "unverifiable"
               and .constraint == "terraform" and (.file | test("^examples/[A-Za-z0-9._-]+/[^/]+\\.tf$"))
               and (has("also_categories") or has("complete") or has("outstanding") or has("evidence_digest")
                    or has("limit") or has("unexercised") or has("identical") | not))))
@@ -510,7 +510,10 @@ def valid_run:
   and (.triage | type == "boolean") and (.plan_ran | type == "boolean")
   and (.verify_gaps | type == "array" and all(.[]; type == "object"
         and keys == ["dir", "reason"] and (.dir | plain_path) and (.reason | IN(gap_reasons[]))))
-  and (.coverage | type == "object" and (keys - ["covered_skips", "skip_base_sha", "skip_head_sha"]) == ["class", "inert", "unplanned"]
+  and (.coverage | type == "object" and (keys - ["covered_skips", "planned", "skip_base_sha", "skip_head_sha"]) == ["class", "inert", "unplanned"]
+        # The examples whose own plan at the head succeeded: a covered one may have failed as at the base.
+        and ((has("planned") | not) or (.unplanned as $u | .planned | type == "array" and all(.[]; plain_path)
+              and length == (unique | length) and all(.[]; . as $d | all($u[]?; .dir != $d))))
         # covered_skips comes with both SHAs or not at all.
         and ([has("covered_skips", "skip_base_sha", "skip_head_sha")] | unique | length == 1)
         and ((has("covered_skips") | not) or ((.covered_skips | valid_covered) and all(.skip_head_sha, .skip_base_sha; sha40)))
@@ -571,14 +574,15 @@ def mark_floors($findings; $run; $h):
 
 # A Terraform floor in an example (verdict.md, Terraform floors in examples): behaviour-pass.sh marked
 # the trigger from the engine's output and the plan coverage. The run file is held to the same again:
-# the plan pass ran, that example is neither unplanned nor out of scope, there is no module root
+# the plan pass ran, its coverage names that very example as planned, which no example that failed as it
+# did at the base or was never selected is, the example is not out of scope, there is no module root
 # prefix, and no compat.* finding, at any severity, sits in its directory. mark_floors never clears
 # such a trigger: it is on required_version.
 def mark_example_floors($findings; $run; $h):
   if . == null or .status != "ran" or $run.triage or ($run.plan_ran | not) or $h.prefix != "" then . else
-    ([$run.coverage.unplanned[].dir] + ($run.depth.examples_out_of_scope // [])) as $gone
-    | .triggers |= map((.file | file_dir) as $d
-        | if .example_floor == true and ($gone | index($d) == null)
+    ($run.coverage.planned // []) as $planned | ($run.depth.examples_out_of_scope // []) as $out
+    | .triggers |= map((.example_floor // null) as $d
+        | if $d != null and ($planned | index($d) != null) and ($out | index($d) == null)
              and (any($findings[]; (.rule_id | startswith("compat.")) and (.file | file_dir) == $d) | not)
           then . + {example_floor_judged: true} else . end)
   end;
@@ -629,7 +633,7 @@ def added_count: if . == null then 0 else [.triggers[] | select(added_ok)] | len
 # as an unknown instead, which is no approval either.
 # One trigger that is such a cause.
 def rule7_trigger: added_ok or .unexercised == true or (.identical | type == "array")
-  or .example_floor == true
+  or has("example_floor")
   or (.state != "inert" and any(.category, (.also_categories // [])[]; . == "non-hcl-dependency"));
 def run_rule7_cause: behaviour_of(.) as $b
   | ($b != null and $b.status == "ran" and any($b.triggers[]; rule7_trigger))
@@ -840,14 +844,15 @@ def texts: {
   "rule-unregistered": "- `{rule_id}` at {location}: rule not in the registry, so this {severity} finding does not decide the verdict.",
   "rule-unregistered-low": "- `{rule_id}` at {location}: rule not in the registry; this LOW finding counts as any LOW finding.",
   "behaviour-floor-judged": "Provider floor changes judged by Check A, which no behaviour level verifies: {count}.",
-  "behaviour-example-floor": "Terraform version floors in examples, judged by each example's own plan: {count}.",
+  "behaviour-example-judged-one": "1 judged by its example's plan",
+  "behaviour-example-judged-many": "{count} judged by their examples' plans",
   "example-floor-trigger": "- Planned: {location}: `{example}` planned at the head with its new Terraform version floor, on one release that need not be the floor itself.",
   "behaviour-undemonstrated": "Changes to a resource no planned example creates, which no plan can show: {count}.",
   "undemonstrated-trigger": "- Not demonstrated: {location} ({category}): no planned example creates this resource, so no plan shows the change.",
   "added-trigger": "- Added or removed: {location} ({category}): an example plans it; existing callers that reach it get the change on their next apply.",
   "behaviour-identical": "Added inputs the existing examples plan the same as before, on their default only: {count}.",
   "identical-trigger": "- Same plan: {location} ({category}): {examples}, as at the merge base, planned the same with the base and the head module, from empty state; the new path is not shown.",
-  "behaviour-evidence": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
+  "behaviour-evidence": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
   "thread-match": "- {location}: this review has a finding at the same path and line.",
   "thread-no-match": "- {location}: this review has no finding at the same path and line.",
   "todo-lead-block": "To make this mergeable, resolve each checklist item below and push.",
@@ -885,8 +890,8 @@ def texts: {
   "refuse-band": "a `compat.claim-contradicts-analysis` finding is rated above the band of the `compat.*` code finding that refutes it, or has none; send it back to the reviewer",
   "fix-fold": "Fix for each location ({count})",
   "fix-shared": "Fix for each location above: {fix}",
-  "behaviour-evidence-tested": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert, {tested} tested by the unit tests, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
-  "behaviour-evidence-reported": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
+  "behaviour-evidence-tested": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {tested} tested by the unit tests, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
+  "behaviour-evidence-reported": "Behaviour evidence: {changes} classified: {verified} verified, {covered} covered by a plan, {inert} inert{judged}, {reported} reported in a finding, {refuted} refuted, {unverifiable} not verified; {claim_count}: {claims_verified} verified, {claims_refuted} refuted, {claims_unverifiable} not verified.",
   "compact-validate-all": "`validate` passed in all {count} examples; {planned} were planned.",
   "compact-validate-some": "`validate` passed in {validated} of {count} examples; {planned} were planned.",
   "compact-validate-skipped": "`validate` passed in {validated} of {count} examples and {skipped} were skipped as a version bump only; {planned} were planned.",
@@ -1312,8 +1317,9 @@ def evidence_lines($b):
        {changes: one_many("behaviour-changes"; $b.triggers | length),
        claim_count: one_many("behaviour-claims"; $b.claims | length), reported: n($b.triggers; "reported"),
        tested: n($b.triggers; "tested"),
+       judged: ($b | example_floor_count | if . == 0 then "" else ", " + one_many("behaviour-example-judged"; .) end),
        verified: n($b.triggers; "verified"), covered: n($b.triggers; "covered"), inert: n($b.triggers; "inert"),
-       refuted: n($b.triggers; "refuted"), unverifiable: n($b.triggers; "unverifiable"),
+       refuted: n($b.triggers; "refuted"), unverifiable: (n($b.triggers; "unverifiable") - ($b | example_floor_count)),
        claims_verified: n($b.claims; "verified"),
        claims_refuted: n($b.claims; "refuted"), claims_unverifiable: n($b.claims; "unverifiable")})
      # The changes over the classifier cap, reported once beside the classified ones.
@@ -1321,7 +1327,6 @@ def evidence_lines($b):
     + ([$b.triggers[] | select(ci_gated)] | length
        | if . > 0 then ["Changes outside Terraform the Checks signal gates, with no test run of them read: \(.)."] else [] end)
     + ([$b.triggers[] | select(.floor == true)] | length | if . > 0 then [tx("behaviour-floor-judged"; {count: .})] else [] end)
-    + ($b | example_floor_count | if . > 0 then [tx("behaviour-example-floor"; {count: .})] else [] end)
     + ([$b.triggers[] | select(demo_ok)] | length | if . > 0 then [tx("behaviour-undemonstrated"; {count: .})] else [] end)
     + ([$b.triggers[] | select(same_ok)] | length | if . > 0 then [tx("behaviour-identical"; {count: .})] else [] end)
   end;

@@ -1860,7 +1860,9 @@ build_run_file() { # counts JSON -> the run file of render-comment.sh on stdout
        elif \$ver != null then (\$ver | $GAPS_JQ)
        else [\$sel[0].dirs[] | {dir, reason: \"merge base not available\"}] end),
      coverage: (if \$cov == null then {class: \"complete\", inert: true, unplanned: []}
-       else {class: \$cov.class, inert: \$cov.inert, unplanned: \$cov.unplanned} end
+       # planned: the examples whose own plan succeeded, since class counts one that failed as at the base
+       else {class: \$cov.class, inert: \$cov.inert, unplanned: \$cov.unplanned,
+             planned: ([\$cov.examples[] | select(.head | IN(\"planned\", \"planned-no-changes\")) | .dir] | unique)} end
        + (if \$skip != null and (\$skip.covered | length) > 0
           then {covered_skips: \$skip.covered, skip_head_sha: \$skip.head_sha, skip_base_sha: \$skip.base_sha}
           else {} end)),

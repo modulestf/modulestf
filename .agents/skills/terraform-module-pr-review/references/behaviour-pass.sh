@@ -702,7 +702,7 @@ evaluate() {
                     + ($et | with_entries(select(.key | IN("complete", "outstanding", "evidence_digest", "limit"))))
                     + (if unex($t; $et) then {unexercised: true} else {} end)
                     + (identical($t; $et) as $i | if $i != [] and (unex($t; $et) | not) then {identical: $i} else {} end)
-                    + (if example_floor($t; $et) then {example_floor: true} else {} end)],
+                    + (if example_floor($t; $et) then {example_floor: ($t.file | tdir)} else {} end)],
        claims: [$c.claims[] | {claim_id, state: (kstate(.claim_id) | if . == "discarded" then "unverifiable" else . end)}],
        capped: $b.capped},
      record: (["behaviour: ran, \($b.triggers | length) triggers, \($b.capped) over the cap\(if $b.inert then ", inert" else "" end)"]

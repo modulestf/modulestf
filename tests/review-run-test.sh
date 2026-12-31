@@ -945,6 +945,21 @@ t_rf_prefix "$RR"; check "render: the run file names the module root prefix, and
 sed 's/ + (if \\$prefix != \\"\\" then {prefix: \\$prefix} else {} end)$//' "$RR" > "$SK/review-run-norfp.sh"
 check "self-check: the copy that leaves the prefix out of the run file is caught" "$(! cmp -s "$RR" "$SK/review-run-norfp.sh" && ! t_rf_prefix "$SK/review-run-norfp.sh"; echo $?)"
 rm -f "$SK/review-run-norfp.sh"
+# The run file names the examples whose own plan succeeded, so a covered example whose plan failed as it
+# did at the base is not among them (verdict.md, Terraform floors in examples).
+rf_planned() { # review-run.sh copy -> the planned key of the run file it builds from a coverage of every kind
+  local d="$TMP/rfl"; rm -rf "$d"; mkdir -p "$d"; echo '{"dirs": []}' > "$d/selection.json"; echo '[]' > "$d/skipped.json"
+  jq -n '{class: "partial", inert: false, unplanned: [{dir: "examples/d", reason: "budget"}], examples: [
+    {dir: "examples/c", head: "planned-no-changes", base: null}, {dir: "examples/b", head: "code-error", base: "reproduces at base"},
+    {dir: "examples/a", head: "planned", base: null}, {dir: "examples/d", head: "budget", base: null}]}' > "$d/coverage.json"
+  ( export RUN="$d" PREFIX="" TRIAGE=false; bash -c "$(awk '/^build_run_file\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$1")
+    plan_mode() { :; }; floors_of() { return 1; }; needs_tests() { return 1; }; GAPS_JQ='[]'; build_run_file null" ) 2> /dev/null | jq -c '.coverage | [.planned, .class]'
+}
+t_rf_planned() { [ "$(rf_planned "$1")" = '[["examples/a","examples/c"],"partial"]' ]; }
+t_rf_planned "$RR"; check "render: the run file names the examples that planned, and not one that failed as at the base" $?
+sed 's/ | select(.head | IN(\\"planned\\", \\"planned-no-changes\\"))//' "$RR" > "$SK/review-run-allpl.sh"
+check "self-check: the copy that names every example as planned is caught" "$(! cmp -s "$RR" "$SK/review-run-allpl.sh" && ! t_rf_planned "$SK/review-run-allpl.sh"; echo $?)"
+rm -f "$SK/review-run-allpl.sh"
 DEPTH_STUB=deep prep
 SCHEMA_STUB=floorsmany with_tf run_rr schema "$RUN" > /dev/null
 full; run_rr handover "$RUN" > /dev/null; render_to "$TMP/render-flmany"

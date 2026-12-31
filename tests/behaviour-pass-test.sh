@@ -2320,7 +2320,7 @@ ef_eval() {
       {dir: "examples/other", head: "code-error", base: null, addresses: [], module_calls: {}}]}} | '"$l" > "$TMP/ladder-ef.json"
   evalp --ladder "$TMP/ladder-ef.json" "$@"
 }
-floors() { jq -c '[.triggers[] | select(.example_floor == true) | .id]' "$O/run-behaviour.json" 2> /dev/null; }
+floors() { jq -c '[.triggers[] | select(.example_floor == "examples/complete") | .id]' "$O/run-behaviour.json" 2> /dev/null; }
 ef_none() { [ "$(q '.status == "ran"')" = 0 ] && [ "$(floors)" = '[]' ] && ! grep -q 'example floor' "$O/record.txt"; }
 t_ef_mark() {
   ef_eval && [ "$(floors)" = '["T-001"]' ] && [ "$(q '.triggers[1] | has("example_floor") | not')" = 0 ] &&
@@ -2390,7 +2390,7 @@ ef_live() { # sealed or called -> the ids marked
   jq -n --arg h "$HEAD" --arg b "$BASE" '{schema_version: 1, head_sha: $h, base_sha: $b, terraform_version: null, pins: [], runs: [], coverage: {class: "complete",
     examples: [{dir: "examples/complete", head: "planned", base: null, addresses: [], module_calls: {}}]}}' > "$m/ladder.json"
   bash "$BP" eval --facts "$MTF_FACTS_BIN" --out "$m/out" --head "$HEAD" --base-sha "$BASE" --ladder "$m/ladder.json" > /dev/null 2>&1
-  jq -c 'if .status == "ran" and (.triggers | length) == 1 then [.triggers[] | select(.example_floor == true) | .id] else "no" end' "$m/out/run-behaviour.json"
+  jq -c 'if .status == "ran" and (.triggers | length) == 1 then [.triggers[] | select(.example_floor == "examples/complete") | .id] else "no" end' "$m/out/run-behaviour.json"
 }
 if [ -n "${MTF_FACTS_BIN:-}" ] && [ -x "$MTF_FACTS_BIN" ] \
    && "$MTF_FACTS_BIN" version --json 2> /dev/null | jq -e '.features | index("behaviour.example-version-floor") != null' > /dev/null 2>&1; then
