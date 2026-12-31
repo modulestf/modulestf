@@ -283,9 +283,9 @@ run_facts() {
   local f="$1"; shift
   (cd "$out" && exec perl -e 'alarm shift; exec @ARGV or exit 127' "$deadline" "$facts" "$@") 2> /dev/null \
     | head -c $((CAP + 1)) > "$f"
-  local rc="${PIPESTATUS[0]}"
+  local st=("${PIPESTATUS[@]}"); local rc="${st[0]}"
   if [ "$rc" = 142 ]; then echo late   # SIGALRM: the deadline passed
-  elif [ "$(wc -c < "$f")" -gt "$CAP" ]; then echo big; elif [ "$rc" != 0 ]; then echo fail; else echo ok; fi
+  elif [ "$(wc -c < "$f")" -gt "$CAP" ]; then echo big; elif [ "$rc" != 0 ] || [ "${st[1]}" != 0 ]; then echo fail; else echo ok; fi # a write head could not do
 }
 
 # null_vars, for a binary without behaviour.declarations and behaviour.schema-required (decl_vars
