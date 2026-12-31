@@ -2916,41 +2916,53 @@ outcome() { # name, stop or ask, the reason of an ask or "", the finding's place
   fi && [ ! -e "$RUN/pushed.json" ] || { echo "$1: not $2${3:+, $3}"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
   fr cleanup "$RUN" > /dev/null
 }
-t_beside_refuse() { # three outcomes: evidence stops, a doubt asks with its reason, and only what is proven unchanged asks nothing
-  local UNC='s{/\*\n(resource.*?\n)\*/\n}{$1}s' LC='s/\z/\nlocals {\n  instances = 0\n  name      = "x"\n}\n/' TB='s/>= 1\.5/>= 1.5.7/' N='the fix changed other lines of its file, and no block tells whose this one is' got
-  # Evidence: another line of the block the fix changed, the complete address of what it changed, a block it took out of a comment, its terraform block.
-  beside_run "$ONX" "[$(BF structure.z HIGH 7)]" && outcome "a line of a changed block" stop "" extra.tf || return 1
-  beside_run 's/y = "2"/y = null_resource.a.id/' "[$(BF structure.z HIGH 15)]" && outcome "a changed block" stop "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The block repeats `null_resource.a`.')]" && outcome "a whole address" stop "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The block repeats `resource "null_resource" "a"`.')]" && outcome "a whole header" stop "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'With `local.instances` at zero the resource is gone.')]" extra.tf '' "$LC" && outcome "a whole address of a local" stop "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.grouping HIGH 15)]" && outcome "a rule that reads the file" stop "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15), $(BF structure.z HIGH 3 "The block has no owner." F-041)]" && outcome "one tuple on both sides" stop "" extra.tf || return 1
-  beside_run "$UNC" "[$(BC 2)]" cold.tf && outcome "a block out of a comment" stop "" cold.tf || return 1
-  beside_run "$UNC" "[$(BF structure.argument-order MEDIUM 2 | jq -c '.file = "cold.tf"')]" cold.tf && outcome "a block out of a comment, by its text alone" stop "" cold.tf || return 1
-  beside_run 's/\z/\nvariable "one" {}\n/' "[$(BF structure.z HIGH 20)]" && outcome "a block on one line the fix added" stop "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 2 | jq -c '.file = "versions.tf"')]" extra.tf '' "$TB" && outcome "in the changed terraform block" stop "" versions.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The `terraform` block asks for less.')]" extra.tf '' "$TB" && outcome "on the changed terraform block" stop "" extra.tf || return 1
-  # A doubt: a name in prose, whatever its form, no line, a line in no block, a description alone changed. None stops the push, none passes unseen.
-  beside_run "$ONX" "[$(BF structure.z HIGH 15)]" && outcome "an untouched block" ask "" extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'It repeats `a`, another Null_Resource.')]" && outcome "a name and its type in prose" ask 'its text says "a" and "null_resource", and the fix changed null_resource.a' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The local `instances` now evaluates to zero, removing the resource.')]" extra.tf '' "$LC" && outcome "a local in prose" ask 'its text says "instances" and "local", and the fix changed local.instances' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The bucket name comes from `local.bucket_prefix` without a unique suffix.')]" extra.tf '' "$LC" && outcome "another local, and a word that is a name" ask 'its text says "name" and "local", and the fix changed local.name' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'Nothing checks `size` here.')]" extra.tf 's/type        = number/type        = string/' && outcome "a bare name" ask 'its text says "size", and the fix changed var.size' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'Nothing reads `var.size` here.')]" && outcome "an address of which only the description changed" ask 'its text says "size" and "var", and the fix changed var.size' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'Terraform reads this block twice.')]" extra.tf '' "$TB" && outcome "the bare word terraform" ask 'its text says "terraform", and the fix changed a terraform block' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The block sets no size, and variables.tf documents it.')]" && outcome "a file name that holds the word variable" ask 'its text says "size", and the fix changed var.size' extra.tf || return 1
-  local MP='s/\z/\nmodule "this" {\n  source = ".\/x"\n}\n\nprovider "aws" {\n  region = "x"\n}\n/'
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'This module gives the block no owner.')]" extra.tf '' "$MP" && outcome "this module" ask 'its text says "this" and "module", and the fix changed module.this' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 15 'The AWS provider reads no owner here.')]" extra.tf '' "$MP" && outcome "the provider by its name" ask 'its text says "aws" and "provider", and the fix changed provider.aws' extra.tf || return 1
-  # The address of a local is evidence in its own directory alone: an unchanged example that has one of the same name is left as it was.
-  beside_run "$ONX" "[$(BF structure.z HIGH 1 'The example joins `local.name` and `local.instances`.' | jq -c '.file = "examples/complete/main.tf"')]" extra.tf '' "$LC" && ! grep -q 'new or rated higher, and' "$TMP/compare.out" && GATE && fr cleanup "$RUN" > /dev/null || { echo "a local of another directory"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
-  beside_run "$ONX" "[$(BF structure.z HIGH null)]" && outcome "no line" ask 'it cites no line of its file' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 99)]" && outcome "a line past the end" ask 'it cites no line of its file' extra.tf || return 1
-  beside_run "$ONX" "[$(BF structure.z HIGH 13)]" && outcome "a line between two blocks" ask "$N" extra.tf || return 1
-  # Beside the block that left its comment, the one that was code all along is the author's, and a comment rule on it asks nothing.
-  beside_run "$UNC" "[$(BC 5)]" cold.tf && outcome "beside a block out of a comment" ask "" cold.tf || return 1
-  beside_run "$UNC" "[$(BF structure.comment-unsourced MEDIUM 5 "No source." | jq -c '.file = "cold.tf"')]" cold.tf && grep -q ': structure.comment-unsourced cold.tf:5 MEDIUM' "$TMP/compare.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { echo "proven unchanged"; cat "$TMP/compare.out" "$TMP/gate.last"; return 1; }
+rows() { # stop, ask or free, then rows "<rule or ->;<file>;<line>;<summary>;<reason>": one round that edits every file below, its review with one finding for each row, and what became of each
+  local want="$1" r n=0 rc rule file line sum why L='[]' ids=""; shift
+  for r in "$@"; do
+    n=$((n + 1)); IFS=';' read -r rule file line sum why <<< "$r"; [ "$rule" != - ] || rule="structure.r$n"; ids="$ids,R1-F-$((100 + n))"
+    L="$(jq -c --arg i "F-$((100 + n))" --arg r "$rule" --arg f "$file" --argjson l "$line" --arg s "$sum" '. + [{id: $i, rule_id: $r, severity: "HIGH", file: $f, line: $l, summary: $s, suggested_fix: "Add one."}]' <<< "$L")"
+  done
+  fx_default; new_run; round0 "$OUT"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null || return 1
+  # Another argument, a block out of its comment and one on one line, a type and a description, a floor, two locals, a module and a provider.
+  fix_edit; perl -0pi -e "$ONX" "$RUN/clone/extra.tf"; perl -0pi -e 's{/\*\n(resource.*?\n)\*/\n}{$1}s; s/\z/\noutput "one" { value = 1 }\n/' "$RUN/clone/cold.tf"
+  perl -0pi -e 's/type        = number/type        = string/; s/(variable "name" \{\n)/$1  description = "Name."\n/' "$RUN/clone/variables.tf"
+  perl -0pi -e 's/>= 1\.5/>= 1.5.7/; s/\z/\nlocals {\n  instances = 0\n  name      = "x"\n}\n\nmodule "this" {\n  source = ".\/x"\n}\n\nprovider "aws" {\n  region = "x"\n}\n/' "$RUN/clone/versions.tf"
+  fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > "$TMP/c.out" 2>&1 || { cat "$TMP/c.out"; return 1; }
+  printf '%s\n' "$L" > "$TMP/rows.json"; fr compare "$RUN" --round 1 --findings "$TMP/rows.json" > "$TMP/compare.out" 2>&1 || { cat "$TMP/compare.out"; return 1; }
+  GATE; rc=$?; PUSH > "$TMP/p.out" 2>&1; PUSH --confirm-findings "${ids#,}x" >> "$TMP/p.out" 2>&1; [ "$want" != stop ] || PUSH --confirm-findings "${ids#,}" >> "$TMP/p.out" 2>&1
+  [ ! -e "$RUN/pushed.json" ] && { if [ "$want" = stop ]; then [ "$rc" != 0 ]; else [ "$rc" = 0 ]; fi; } || { echo "gate or push, $want"; cat "$TMP/gate.last"; return 1; }
+  n=0
+  for r in "$@"; do
+    n=$((n + 1)); IFS=';' read -r rule file line sum why <<< "$r"; [ "$rule" != - ] || rule="structure.r$n"
+    case "$want" in
+      stop) grep -qxF "new or rated higher, and the fix may be the cause: $rule $file HIGH" "$TMP/gate.last" ;;
+      ask) grep -qxF "confirm by id before a push: R1-F-$((100 + n)) $rule $file$([ "$line" = null ] || echo ":$line") HIGH" "$TMP/gate.last" && [ "$(jq -r --arg i "R1-F-$((100 + n))" '.beside[] | select(.id == $i) | .may.why // ""' "$RUN/rounds/1/review.json")" = "$why" ] && { [ -z "$why" ] || grep -qxF "  may be the fix's: $why" "$TMP/gate.last"; } ;;
+      free) grep -qF ": $rule $file" "$TMP/gate.last" && ! grep -q "confirm by id before a push: R1-F-$((100 + n)) " "$TMP/gate.last" ;;
+    esac || { echo "not $want: $r"; cat "$TMP/gate.last"; jq -c '.beside[]' "$RUN/rounds/1/review.json"; return 1; }
+  done
+  fr cleanup "$RUN" > /dev/null
+}
+t_stop() { # evidence: the gate and the push refuse, whatever ids are named
+  rows stop '-;extra.tf;7;Another line of the block the fix changed.;' '-;extra.tf;15;The block repeats `null_resource.a`.;' '-;extra.tf;15;The block repeats `resource "null_resource" "a"`.;' '-;versions.tf;2;In the changed terraform block.;' \
+    '-;extra.tf;15;With `local.instances` at zero the resource is gone.;' '-;extra.tf;15;The `terraform` block asks for less.;' 'structure.grouping;extra.tf;15;Out of its group.;' 'structure.z;extra.tf;15;The block has no owner.;' 'structure.z;extra.tf;3;The block has no owner.;' \
+    '-;cold.tf;2;A block that was in a comment.;' 'structure.argument-order;cold.tf;2;The same, by its text alone.;' '-;cold.tf;8;A block on one line the fix added.;'
+}
+run t_stop "three outcomes, stop: a line of a changed block, the whole address or header of what the fix changed, a block out of a comment, an added line, the changed terraform block and a rule that reads the changed file, whatever ids are named"
+t_ask() { # a doubt: the gate passes and names the id and the reason, and the push needs the id; what is proven unchanged asks nothing
+  local N='the fix changed other lines of its file, and no block tells whose this one is'
+  rows ask '-;extra.tf;15;The block has no owner.;' '-;extra.tf;15;It repeats `a`, another Null_Resource.;its text says "a" and "null_resource", and the fix changed null_resource.a' \
+    '-;extra.tf;15;The local `instances` now evaluates to zero, removing the resource.;its text says "instances" and "local", and the fix changed local.instances' \
+    '-;extra.tf;15;The bucket name comes from `local.bucket_prefix` without a unique suffix.;its text says "name" and "local", and the fix changed local.name' \
+    '-;extra.tf;15;Nothing checks `size` here.;its text says "size", and the fix changed var.size' '-;extra.tf;15;The block sets no size, and variables.tf documents it.;its text says "size", and the fix changed var.size' \
+    '-;extra.tf;15;Nothing reads `var.name` here.;its text says "name" and "var", and the fix changed var.name' '-;extra.tf;15;Terraform reads its owner twice.;its text says "terraform", and the fix changed a terraform block' \
+    '-;extra.tf;15;This module gives it no owner.;its text says "this" and "module", and the fix changed module.this' '-;extra.tf;15;The AWS provider reads no owner.;its text says "aws" and "provider", and the fix changed provider.aws' \
+    '-;extra.tf;null;No owner.;it cites no line of its file' '-;extra.tf;99;No owner.;it cites no line of its file' "-;extra.tf;13;No owner.;$N" '-;cold.tf;5;Beside a block out of a comment.;' &&
+    rows free '-;examples/complete/main.tf;1;The example joins `local.name` and `local.instances`.;' 'structure.comment-unsourced;cold.tf;5;No source.;' '-;main.tf;1;No owner.;'
+}
+run t_ask "three outcomes, ask: a name in prose in any form, a file name, this module, the AWS provider, a description alone changed, no line and a line in no block never stop the push and ask for the id with the reason; a local of another directory and what is proven unchanged ask nothing"
+t_beside_refuse() { # the functions behind the outcomes, and an outcome that is not remembered
+  local got
   # The functions alone: a block and its state, a whole address in its directory and nowhere else, and no longer name taken for it.
   got="$(JL -n -c 'include "fix-run"; def b($a; $s): {address: $a, status: $s}; def f($p; $b): {path: $p, parsed: true, blocks: $b}; def t($f): {files: $f};
     t([f("m/a.tf"; [b("x.a"; "added"), b("x.b"; "added"), b("locals"; "added"), b("locals"; "added")]), f("n/a.tf"; [b("x.b"; "added")])]) as $all | t([f("m/a.tf"; [b("x.a"; "edited"), b("locals"; "edited")])]) as $ch
@@ -2973,18 +2985,22 @@ t_tie() { # a variable that only gained a validation: its whole address is no ev
 run t_tie "three outcomes: a variable that only gained a validation is no evidence against its own module, one with another default is"
 t_two_locals_() { # two locals blocks in one file, one of them changed by the fix, and a block on one line that was in a comment
   local e
-  for e in "structure.comment-unsourced 7 the facts engine cannot tell whether the fix changed its block, locals" "structure.z 8 the facts engine cannot tell whether the fix changed its block, locals" "structure.argument-order 12 the fix changed other lines of its file, and no block tells whose this one is"; do
-    sq_run "$S2L" "$SR0" && redrive_fix && perl -0pi -e 's/one = 1/one = 2/; s{/\*\n(variable.*?\n)\*/\n}{$1}s' "$RUN/clone/two.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
+  for e in "structure.comment-unsourced 7 the facts engine cannot tell whether the fix changed its block, locals" "structure.z 8 the facts engine cannot tell whether the fix changed its block, locals" "structure.argument-order 11 the fix changed other lines of its file, and no block tells whose this one is" \
+    "structure.comment-unsourced 14 the fix changed other lines of its file, and no block tells whose this one is"; do
+    sq_run "$S2L" "$SR0" && redrive_fix && perl -0pi -e 's/one = 1/one = 2/; s{/\*\n(output.*?\n)\*/}{$1#}s; s/# The end\.\r/# The end./' "$RUN/clone/two.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
     set -- $e; jq -n -c --arg r "$1" --argjson l "$2" '[{id: "F-040", rule_id: $r, severity: "HIGH", file: "two.tf", line: $l, summary: "s", suggested_fix: "f"}]' > "$TMP/tl.json"; shift 2
     sq_compare 1 "$TMP/tl.json" && cp "$TMP/c.out" "$TMP/compare.out" && outcome "$e" ask "$*" two.tf || return 1
   done
+  # The comment at the end of the file, which the fix left as it was, asks nothing.
+  sq_run "$S2L" "$SR0" && redrive_fix && perl -0pi -e 's/one = 1/one = 2/' "$RUN/clone/two.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 && jq -c '.[0].line = 15 | .[0].rule_id = "structure.comment-unsourced"' "$TMP/tl.json" > "$TMP/tl2.json" && sq_compare 1 "$TMP/tl2.json" &&
+    grep -q ': structure.comment-unsourced two.tf:15 HIGH' "$TMP/c.out" && GATE && ! grep -q '^confirm by id' "$TMP/gate.last" && sq_end || { echo "an untouched comment at the end"; cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
   # In the one it changed, the line itself says so.
   sq_run "$S2L" "$SR0" && redrive_fix && perl -0pi -e 's/one = 1/one = 2/' "$RUN/clone/two.tf" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 && jq -c '.[0].line = 3 | .[0].rule_id = "structure.z"' "$TMP/tl.json" > "$TMP/tl2.json" && sq_compare 1 "$TMP/tl2.json" && cp "$TMP/c.out" "$TMP/compare.out" && outcome "a changed line of one of two" stop "" two.tf
 }
 t_two_locals() { pilot t_two_locals_; }
-sq_head two redrive; printf 'locals {\n  # The first.\n  one = 1\n}\n\nlocals {\n  # The second.\n  two = 2\n}\n\n/*\nvariable "q" {}\n*/\n' > "$SQ/two.tf"; RG -C "$SQ" add -A; RG -C "$SQ" commit -qm two; S2L="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
-run t_beside_refuse "three outcomes: a line of a changed block, a whole address or header of what the fix changed, a block out of a comment, an added line and the changed terraform block stop the push whatever ids are named; a name in prose, a description alone changed, no line and a line in no block ask for the id with the reason; what is proven unchanged asks nothing"
-run t_two_locals "three outcomes: with two locals blocks in a file a finding on the one the fix left alone, and one on a block whose text stood in a comment, asks for the id, and one on the line the fix changed stops the push"
+sq_head two redrive; printf 'locals {\n  # The first.\n  one = 1\n}\n\nlocals {\n  # The second.\n  two = "a${"}"}"\n}\n\n/*\noutput "q" { value = 1 }\n*/\n\n# A note.\r\n# The end.\r\n' > "$SQ/two.tf"; RG -C "$SQ" add -A; RG -C "$SQ" commit -qm two; S2L="$(RG -C "$SQ" rev-parse HEAD)"; RG -C "$SQ" checkout -q feat
+run t_beside_refuse "three outcomes: the state of a block and the address that is evidence, each alone, and a finding asked about in one round is the fix's when a later round changes its block"
+run t_two_locals "three outcomes: with two locals blocks in a file a finding on the one the fix left alone, one on a block whose text stood in a comment and one on a comment whose line ending the fix changed, asks for the id, one on the comment it left alone asks nothing, and one on the line it changed stops the push"
 t_named() { # an answer goes from one finding to another, and to the review, only by a block of which a file can hold one
   local d="$TMP/named" k x n got=""; rm -rf "$d"
   # Every kind of block with its number of names: whether the engine takes two blocks of one address in a file, the reader matches a finding on it to a decision, the export writes it, and a later finding on it takes the answer over.
@@ -3001,10 +3017,11 @@ t_named() { # an answer goes from one finding to another, and to the review, onl
   [ "$got" = "$(printf '%s\n' 'action two 000' 'check two 000' 'data one 111' 'ephemeral two 000' 'import two 000' 'list two 000' 'locals two 000' 'module one 111' 'moved two 000' 'output one 111' 'provider two 000' 'removed two 000' 'resource one 111' 'terraform two 000' 'variable one 111')
 " ] || { printf '%s' "$got"; return 1; }
   # A question on a locals block holds the finding on that block, and no other one of its rule in the file while the review has it.
+  # One on a finding with no block holds each finding of its rule in the file: nobody can say whose it is.
   got="$(JL -n -r 'include "fix-run"; def f($i; $a): {id: $i, rule_id: "scope.boundary", severity: "LOW", file: "main.tf", line: 1, summary: "It adds `\($a)`.", suggested_fix: "Fix."} | finding + {source: "finding", origin: "x", apply: true};
-    {records: [], reviewed: [0, 1], refused: [], gone: [], said: [{round: 1, done: true, counted: true, id: "F-1", fingerprint: f("F-1"; "locals").fingerprint, decision: "needs-decision", reason: null, question: "Which name?"}]} | in_force as $f
-    | [f("R1-F-1"; "locals"), f("R1-F-2"; "variable \"x\"")] | with_removes([]; $f) | with_decisions($f) | with_state | map("\(.id) \(.open != null)") | join(" ")')"
-  [ "$got" = 'R1-F-1 true R1-F-2 false' ] || { echo "$got"; return 1; }
+    ("locals", "no block") as $q | {records: [], reviewed: [0, 1], refused: [], gone: [], said: [{round: 1, done: true, counted: true, id: "F-1", fingerprint: f("F-1"; $q).fingerprint, decision: "needs-decision", reason: null, question: "Which name?"}]} | in_force as $f
+    | [f("R1-F-1"; $q), f("R1-F-2"; "variable \"x\"")] | with_removes([]; $f) | with_decisions($f) | with_state | map("\(.id) \(.open != null)") | join(" ")')"
+  [ "$got" = "$(printf '%s\n' 'R1-F-1 true R1-F-2 false' 'R1-F-1 true R1-F-2 true')" ] || { echo "$got"; return 1; }
 }
 run t_named "an answer and its block: over every kind of block the reader matches, the export writes and a later finding takes over only a block of which the engine lets a file hold one, never locals or terraform, and a question on a locals block holds no finding on another block"
 t_whole_() { # a changes report that is partial or of other trees: compare, the gate and the push refuse
@@ -3038,9 +3055,10 @@ t_held_refuse_() { # the nearest shapes: any other code of its block, or the var
     's/(variable "dlq_redrive_allow_policy" \{.*?type\s*= )any/$1map(string)/s;variables.tf' \
     's/(queue_url = aws_sqs_queue.dlq\[0\].url)/$1 # changed/;main.tf' 's/(    var.dlq_redrive_allow_policy\))/    # The policy wins.\n$1/;main.tf' \
     's/(resource "aws_sqs_queue" "dlq" \{.*?fifo_queue\s*= )var.fifo_queue/$1true/s;main.tf' 's/  tags = merge\(var.tags, var.dlq_tags\)\n//;main.tf'; do
-    sq_run "$SR" "$SR0" && redrive_fix && perl -0pi -e "${e%;*}" "$RUN/clone/${e##*;}" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' || return 1
-    sq_ok 1 && jq -c --argjson l "$(awk '/var.dlq_redrive_allow_policy\)/ { print NR }' "$RUN/clone/main.tf")" '.[0].line = $l' <<< "$HELD" > "$TMP/h2.json" && sq_compare 1 "$TMP/h2.json" || return 1
     case "$e" in *fifo_queue* | *"var.tags"*) w=ask ;; esac
+    # The fix drops a comment of the finding's block too; for a doubt that block is as it was.
+    sq_run "$SR" "$SR0" && redrive_fix && { [ "$w" = stop ] || CG checkout -q -- main.tf; } && perl -0pi -e "${e%;*}" "$RUN/clone/${e##*;}" && sq_disp 1 '[{"item": "F-002", "decision": "apply"}]' || return 1
+    sq_ok 1 && jq -c --argjson l "$(awk '/var.dlq_redrive_allow_policy\)/ { print NR }' "$RUN/clone/main.tf")" '.[0].line = $l' <<< "$HELD" > "$TMP/h2.json" && sq_compare 1 "$TMP/h2.json" || return 1
     cp "$TMP/c.out" "$TMP/compare.out"; outcome "$e" "$w" "$([ "$w" = stop ] || echo 'its text says "dlq_redrive_permission" and "var", and the fix changed var.dlq_redrive_permission')" main.tf R1-F-001 || return 1
   done
 }
@@ -3981,9 +3999,9 @@ mutate "A3 at the same severity only" 's/\[\.pinned\[\] \| \[\.rule_id, \.file, 
 mutate "late without the span check" 's/ and \(\$i \| IN\(\$sm\[\]\)\)\) as \$late/) as \$late/' t_late_refuse
 mutate "the span reduced to the reported line" 's/\(\$s, \$e\) = item\(\\\@j, \$l - 1\) if \$kind eq "item";/(\$s, \$e) = (\$l - 1, \$l - 1);/' t_late_refuse
 mutate "a depth-0 comment without its block after a blank line" 's/\(\$blank->\(\$f\) \|\| \$com->\(\$f\)\)/\$com->(\$f)/' t_late_refuse
-mutate "template strings not nested" 's/            if \(\$c2 eq "\\\$\{" \|\| \$c2 eq "%\{"\) \{ push \@st, 0; \$k \+= 2; next \}\n//' t_late_refuse
+mutate "template strings not nested" 's/            if \(\$c2 eq "\\\$\{" \|\| \$c2 eq "%\{"\) \{ push \@st, 0; \$k \+= 2; next \}\n//' t_two_locals
 mutate "a /* */ comment not a comment line" 's/my \$com = sub \{ \$cl->\[\$_\[0\]\] \};/my \$com = sub { \$a->[\$_[0]] =~ m{^\\s*(#|\/\/)} };/' t_late_refuse
-mutate "CR stripped before the span comparison" 's/\$c = "" unless defined \$c;/\$c = "" unless defined \$c; \$c =~ s{\\r}{}g;/' t_late_refuse
+mutate "CR stripped before the span comparison" 's/\$c = "" unless defined \$c;/\$c = "" unless defined \$c; \$c =~ s{\\r}{}g;/' t_two_locals
 mutate "late tuples of two rounds summed" 's/\(\[\$c\[\] \| \.\[\$k\] \/\/ 0\] \| max\)/([\$c[] | .[\$k] \/\/ 0] | add)/' t_late
 mutate "the earlier rounds' late tuples left out" 's/\| mmax\x27 "\$\{fs\[@\]\}"/| [] \x27 "\${fs[@]}"/' t_late_r2
 mutate "the gate counting a surfaced-late finding as introduced" 's/\[\.late\[\]\? \| fp\(""\)\] as \$late/[] as \$late/' t_late_e2e
@@ -4006,20 +4024,20 @@ mutate "an answer carried by a block with no name of its own" 's/if \. == null o
 mutate "a question on a locals block asked at every finding of its rule" 's/if \.\[2\] == "" then null else tojson end end/if .[2] | contains("\\"") then tojson else null end end/' t_named
 mutate "a block with no name of its own exported" 's/elif \.named \| not then/elif false then/' t_named
 mutate "a name with a dot added" 's/; then echo "declarations unreadable: a block the fix adds has a name with a dot"; return 0; fi/; then :; fi/' t_engine
-mutate "a question turned into nothing" 's/      ask\) asked=[^\n]*/      ask) same="\$(jq -c --argjson i "\$i" \x27. + [\$i]\x27 <<< "\$same")" ;;/' t_beside_refuse
+mutate "a question turned into nothing" 's/      ask\) asked=[^\n]*/      ask) same="\$(jq -c --argjson i "\$i" \x27. + [\$i]\x27 <<< "\$same")" ;;/' t_ask
 mutate "a changed block a question" 's/if \(\$new \| n\) == 1 then "changed" else "unclear" end/"unclear"/' t_beside_refuse
-mutate "a whole address a question" 's/if evidence\(\$t;/if false and evidence(\$t;/' t_beside_refuse
-mutate "an added line a question" 's/if added_line "\$p" "\$l"; then/if false; then/' t_beside_refuse
-mutate "a rule that reads the changed file a question" 's/(if \[ "\$same_file" = true \]; then echo \x27\{"r": "same"\}\x27; else) echo \x27\{"r": "stop"\}\x27; fi; return/$1 ask false ""; fi; return/' t_beside_refuse
-mutate "a name in prose stopping the push" 's/then "stop" else hint\(\$t\) \/\/ "" end/then "stop" elif hint(\$t) != null then "stop" else "" end/' t_beside_refuse
-mutate "a changed description stopping the push" 's/, sure: \(\(\$d \| in_dir\) \+ \.address \| IN\(\$n\[\]\)\)\}/, sure: true}/' t_beside_refuse
+mutate "a whole address a question" 's/if evidence\(\$t;/if false and evidence(\$t;/' t_stop
+mutate "an added line a question" 's/if added_line "\$p" "\$l"; then/if false; then/' t_stop
+mutate "a rule that reads the changed file a question" 's/(if \[ "\$same_file" = true \]; then echo \x27\{"r": "same"\}\x27; else) echo \x27\{"r": "stop"\}\x27; fi; return/$1 ask false ""; fi; return/' t_stop
+mutate "a name in prose stopping the push" 's/then "stop" else hint\(\$t\) \/\/ "" end/then "stop" elif hint(\$t) != null then "stop" else "" end/' t_ask
+mutate "a changed description stopping the push" 's/, sure: \(\(\$d \| in_dir\) \+ \.address \| IN\(\$n\[\]\)\)\}/, sure: true}/' t_ask
 mutate "one of two locals blocks taken for the changed one" 's/if \(\$new \| n\) == 1 then "changed" else "unclear" end/"changed"/' t_two_locals
 mutate "text in a comment taken for the block" 's/\@j = marked\(\\\@j\); \@p = marked\(\\\@p\);//' t_two_locals
 mutate "an address of another directory taken for evidence" 's/select\(\.sure and \.d == \$d\)/select(.sure)/' t_beside_refuse
 mutate "a longer name taken for the address" 's/ \+ "\(\?!\[A-Za-z0-9_-\]\)"\)\) end\);/)) end);/' t_beside_refuse
-mutate "the reason not shown" 's/\(\.may\.why \| strings \| "  may be the fix\\u0027s: \\\(shown\)"\), //' t_beside_refuse
+mutate "the reason not shown" 's/\(\.may\.why \| strings \| "  may be the fix\\u0027s: \\\(shown\)"\), //' t_ask
 mutate "a validation taken for a change of the module's own code" 's/\(validation \| not\) as \$sure/true as \$sure/' t_tie
-mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
+mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_stop
 mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
 mutate "the gate capping the surfaced-late lines" 's/\n    cat "\$RUN\/gate\/late\.txt"//' t_late_e2e
 mutate "progress as a strictly smaller open set again" 's/\(msub\(\$h\[\$n - 1\]; \$now\) \| length\) == 0/((\$now | length) >= (\$h[\$n - 1] | length)) or (msub(\$now; \$h[\$n - 1]) | length) > 0/' t_loop
@@ -4142,7 +4160,7 @@ mutate "the refused inputs not told to the next round" 's/    for k in 1 2 3; do
 mutate "a choice for a person shown as carried out" 's/ or \.row\.reason == "wrapper-inputs" or \(\.row\.decision \| closing \| not\)//' t_person
 mutate "keep-inputs ignored" 's/\.decided\.keep_inputs != true/true/' t_person
 mutate "a finding whose file is unchanged introduced" 's/\| late_rules\[\$r\] \/\/ "whole"/| late_rules[\$r] \/\/ "file"/' t_held
-mutate "a changed declaration the file reads not looked at" 's/if names_in "\$\{PREFIX:\+\$PREFIX\/\}\$fl" "\$RD\/span-j"; then/if false; then/' t_held_refuse
+mutate "a changed declaration the file reads not looked at" 's/if names_in "\$\{PREFIX:\+\$PREFIX\/\}\$fl" "\$RD\/span-j"; then/if false; then/' t_cross
 mutate "an added or dropped line ignored" 's/  ! grep -qvE [^\n]* <<< "\$d"\n/  true\n/' t_held_refuse
 mutate "a finding called the pull request's without proof" 's/select\(\.fix_changed_code == false\) \| //' t_held_label
 mutate "changed code not seen" 's/def code_changed: \.capped > 0 or/def code_changed: false and/' t_held_label
@@ -4205,7 +4223,7 @@ mutate "a refused round's answers left out of the drafts' state" 's/counted_tabl
 mutate "drafts spoken of at a gate that refuses" 's/ \|\| \[ -n "\$why" \] \|\| offer_drafts/ || offer_drafts/' t_loop_e2e
 mutate "drafts asked for on path B" 's/  \[ -f "\$d\/key" \] \|\| \[ "\$\(jq -r[^\n]*path B[^\n]*\n//' t_noident_restore
 mutate "a finding that may be the author's called introduced" 's/^NEW_LABEL=.*$/NEW_LABEL=introduced/m' t_held_refuse
-mutate "two findings that name no block told apart by nothing" 's/if \.\[2\] == "" then null else tojson end end/tojson end/' t_force
+mutate "two findings that name no block told apart by nothing" 's/if \.\[2\] == "" then null else tojson end end/tojson end/' t_named
 mutate "an answer lost with other words" 's/\(\(\$b \| IN\(\$two\[\]\) \| not\) or any/(any/' t_reword
 mutate "new words not told after the round" 's/\\\(at\)"\), reworded,/\\(at)"),/' t_reword
 mutate "new words not told by decisions" 's/    reworded, \(\.\[\] \| select\(\.carried\)/    (.[] | select(.carried)/' t_reword
