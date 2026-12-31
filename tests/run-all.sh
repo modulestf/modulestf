@@ -9,9 +9,7 @@ set -uo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")" || exit 2
 CWD="$(pwd -P)"
 cd "$(dirname "$SELF")/.." || exit 2
-PR_FIX_SHARDS=4 # the CI matrix takes the same number from --list
-
-RENDER_SHARDS=3
+PR_FIX_SHARDS=6 # the CI matrix takes the same number from --list
 
 jobs_of() { # the job lines, "suite shard", for the named suites or every tests/*.sh
   local s i count
@@ -22,7 +20,7 @@ jobs_of() { # the job lines, "suite shard", for the named suites or every tests/
     [ -f "tests/$s" ] || { echo "run-all: no suite tests/$s" >&2; return 1; }
     case "$s" in
       pr-fix-test.sh) count="$PR_FIX_SHARDS" ;;
-      render-comment-test.sh) count="$RENDER_SHARDS" ;;
+      render-comment-test.sh) count=3 ;;
       *) echo "$s -"; continue ;;
     esac
     for ((i = 0; i < count; i++)); do echo "$s $i/$count"; done
@@ -34,7 +32,7 @@ if [ "${1-}" = --one ]; then # one job: suite, shard ("-" for none), output dire
   export RENDER_TEST_SHARD="$shard"
   d="$(mktemp -d "$out/$tag.tmp.XXXXXX")" || exit 2
   t0="$(date +%s)"
-  PR_FIX_TEST_SHARD="$shard" TMPDIR="$d" bash "tests/$s" > "$out/$tag.log" 2>&1; rc=$?
+  PR_FIX_TEST_SHARD="$shard" TMPDIR="$d" bash "tests/$s" < /dev/null > "$out/$tag.log" 2>&1; rc=$?
   chmod -R u+w "$d" 2> /dev/null; rm -rf "$d"
   printf '%-34s exit %3d %6ss\n' "$tag" "$rc" "$(($(date +%s) - t0))" | tee "$out/$tag.rc"
   exit 0

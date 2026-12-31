@@ -33,17 +33,17 @@ These tests make no network calls.
   remaining and exhausted capacity, command failure status, non-regular or
   oversized destinations, and complete or oversized multi-example records.
 
+The render comment suite runs in three jobs. With `RENDER_TEST_SHARD=i/N`, each
+job runs every ordinary case and the mutations whose index modulo N is i,
+including their controls. With no shard value, the suite runs all mutations.
+
 The facts engine oracle and merge fixtures, and the checks that hold them to the facts
 schemas, to this repository's `rule-facts.md` and to their own trees, are in the facts
 repository's Go tests; its CI passes them the pinned `rule-facts.md` through
 `MTF_FACTS_REGISTRY`. The layout is in [the oracle README](https://github.com/modulestf/facts/blob/master/testdata/oracle/README.md)
 and [the merge README](https://github.com/modulestf/facts/blob/master/testdata/merge/README.md).
 
-`bash tests/run-all.sh` runs every suite in parallel, each with its own `TMPDIR`, and prints one line per job with its exit status and seconds. `-j N` caps the jobs at a time (default: the CPU count), `-o DIR` keeps the logs in `DIR`, and suite names limit the run. It runs `tests/pr-fix-test.sh` as four jobs: with `PR_FIX_TEST_SHARD=i/N` that suite runs every case but only the negative self-check mutations whose index modulo N is i, and with no value it runs them all. `bash tests/run-all.sh --list` prints the jobs as JSON, and the `Test` workflow runs one job per entry, with a `test` job that passes only when every one did. The skill scripts make their temporary directories under `TMPDIR` when it is set, so suites can run at the same time; a few tests use fixed `/tmp` names that are unique per run. The exceptions in the skill scripts are the plugin socket directories, which keep a socket path short and have unique names: the ladder pass's `/tmp/ladder.XXXXXX`, the verify pass's `/tmp/vp.XXXXXX` and the laptop plan pass's `/tmp/pp.XXXXXX`, each terraform's `TMPDIR` and removed by its exact path.
-
-The render comment suite runs in three jobs. With `RENDER_TEST_SHARD=i/N`, each
-job runs every ordinary case and the mutations whose index modulo N is i,
-including their controls. With no shard value, the suite runs all mutations.
+`bash tests/run-all.sh` runs every suite in parallel, each with its own `TMPDIR`, and prints one line per job with its exit status and seconds. `-j N` caps the jobs at a time (default: the CPU count), `-o DIR` keeps the logs in `DIR`, and suite names limit the run. A suite gets `/dev/null` as its input, here and in the `Test` workflow. It runs `tests/pr-fix-test.sh` as six jobs: with `PR_FIX_TEST_SHARD=i/N` that suite runs only the cases and the negative self-check mutations whose index modulo N is i, so each runs in one job, and with no value it runs them all. `bash tests/run-all.sh --list` prints the jobs as JSON, and the `Test` workflow runs one job per entry, with a `test` job that passes only when every one did. The skill scripts make their temporary directories under `TMPDIR` when it is set, so suites can run at the same time; a few tests use fixed `/tmp` names that are unique per run. The exceptions in the skill scripts are the plugin socket directories, which keep a socket path short and have unique names: the ladder pass's `/tmp/ladder.XXXXXX`, the verify pass's `/tmp/vp.XXXXXX` and the laptop plan pass's `/tmp/pp.XXXXXX`, each terraform's `TMPDIR` and removed by its exact path.
 
 The suites below run with `bash` from a clean checkout, with no setup step and no network calls. They need the base toolchain: `bash`, `git`, `awk` and `grep`, plus `jq` for the plan pass, verify pass and render comment tests, `tar`, `gzip` and `jq` for the terraform-docs pass test, `zsh` and `perl` for the plan pass and verify pass tests, and `perl` for the render comment test.
 
