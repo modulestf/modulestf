@@ -162,8 +162,9 @@ unset MTF_TERRAFORM # tests/tf-resolve-test.sh has the setting and the version m
 bash "$(cd "$(dirname "$0")" && pwd -P)/native-stub/make.sh" "$BIN/terraform" "$BIN/terraform" || exit 1
 bash "$(dirname "$0")/sandbox-stub/make.sh" "$BIN" # verify-pass.sh validates in it
 # mtf-facts: the real one answers the version, changes and behaviour commands fix-run.sh reads; affected
-# fails, so verify-pass.sh selects every example. The rest of PATH stays whole.
-printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; esac\nexit 1\n' "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
+# fails, so verify-pass.sh selects every example. The rest of PATH stays whole. While $TMP/facts-jq exists, a changes
+# report goes through that jq program, with $b and $h the names of the two trees.
+printf '#!/bin/bash\n[ ! -e "%s/facts-fail" ] || exit 1\nif [ "$1" = changes ] && [ -s "%s/facts-jq" ]; then "%s" "$@" | jq --arg b "${4##*/}" --arg h "${2##*/}" -f "%s/facts-jq"; exit; fi\ncase "$1" in version | changes | behaviour) exec "%s" "$@" ;; esac\nexit 1\n' "$TMP" "$TMP" "$REALFACTS" "$TMP" "$REALFACTS" > "$BIN/mtf-facts"; chmod +x "$BIN/mtf-facts"
 export PATH="$BIN:$PATH"
 # terraform-docs: the maintainer's pass installs nothing and downloads nothing. Its per-user cache
 # holds a stub under the real profile's hash, and its curl fails. The stub writes the region from
@@ -2935,7 +2936,7 @@ t_beside_refuse() { # the fix's lines, and what it dropped or changed, still sto
        (t($ch.files + [{path: "m/e.tf", parsed: false, blocks: []}]) | left_alone("m/a.tf"; "x.b"; $all; $all)), ($ch | left_alone("m/a.tf"; "x.b"; t($all.files | map(.parsed = false)); $all)), (t([]) | left_alone("m/a.tf"; "x.b"; $all; $all)),
        (t([f("a.tf"; [b("x.b"; "edited")])], [f("a.tf"; [])], [f("a.tf"; [b("x.b"; "edited"), b("x.c"; "edited")])], [f("a.tf"; [b("x.b"; "added")])]) | one_edited)]')"
   [ "$got" = '[true,false,false,false,false,false,false,false,"x.b","","",""]' ] || { echo "$got"; return 1; }
-  got="$(JL -n -r 'include "fix-run"; def ch($a): {files: [{blocks: [{address: $a}]}]};
+  got="$(JL -n -r 'include "fix-run"; def ch($a): {files: [{blocks: [{address: $a, kind: ({data: "data", var: "variable", locals: "locals", module: "module"}[$a | split(".")[0]] // "resource")}]}]};
     [(ch("aws_sqs_queue.dlq") | names_one("the `dlq` of aws_sqs_queue", "dlq alone", "aws_sqs_queue_policy.dlq", "aws_sqs_queue.dlq2")), (ch("var.size") | names_one("variable \"size\"", "input `size`", "the size")),
      (ch("data.aws_x.y") | names_one("data \"aws_x\" \"y\"", "aws_x")), (ch("locals") | names_one("local.a", "a")), (ch("module.m") | names_one("`m`, a module", "modules m"))] | map(if . then "y" else "n" end) | join("")')"
   [ "$got" = ynnnyynynynyn ] || { echo "$got"; return 1; }
@@ -2946,6 +2947,42 @@ t_beside_refuse() { # the fix's lines, and what it dropped or changed, still sto
   grep -q '^round 2: verdict open, 1 open, 1 new or rated higher$' "$TMP/c2.out" && ! grep -q '^not mergeable' "$TMP/c2.out" && ! GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c2.out"; return 1; }
 }
 run t_beside_refuse "on the fix's lines: another line of a changed block, a name of what the fix changed or added in any form and order, a block that left a comment, a line between blocks, a null or impossible line, a rule that reads the file, the same tuple twice, and an item a later round changed stop the push, whatever ids are named"
+t_kinds() { # every kind of block as the engine itself names it: the text that names it, texts that do not, and what a tree without it lacks
+  local d="$TMP/kinds" got; rm -rf "$d"; mkdir -p "$d/a" "$d/b"
+  { for got in resource data ephemeral action list; do printf '%s "a_%s" "n" {}\n' "$got" "$got"; done; for got in provider module variable output check; do printf '%s "n_%s" {}\n' "$got" "$got"; done
+    for got in locals terraform moved import removed; do printf '%s {}\n' "$got"; done; printf 'novel "x" "y" {}\nmodule "one" "two" {}\n'; } > "$d/b/main.tf"
+  "$BIN/mtf-facts" changes "$d/b" --base "$d/a" --json --timeout 60s > "$d/r.json" || return 1
+  got="$(JL -r 'include "fix-run"; def only($i): .files[0].blocks |= [.[$i]];
+    . as $r | (.files[0].blocks | to_entries[] | .key as $i | .value.kind as $k | $r | only($i)
+      | "\($k) " + ([names_one(({"0": $k, "1": "the `n_\($k)` \($k)", "2": "`n` of a_\($k)"}[block_kinds[$k] // 0 | tostring])), names_one("a_\($k), n_\($k)x and n-1"), names_one("nothing here")] | map(if . then "y" else "n" end) | join(""))),
+      (net.added | sort | join(" "))' "$d/r.json")"
+  [ "$got" = "$(printf '%s\n' 'resource ynn' 'data ynn' 'ephemeral ynn' 'action ynn' 'list ynn' 'provider ynn' 'module ynn' 'variable ynn' 'output ynn' 'check ynn' 'locals ynn' 'terraform ynn' 'moved ynn' 'import ynn' 'removed ynn' 'novel yyy' 'module yyy' \
+    'a_resource.n action.a_action.n check.n_check data.a_data.n ephemeral.a_ephemeral.n import list.a_list.n module.n_module module.one.two moved novel.x.y output.n_output provider.n_provider removed var.n_variable')" ] || { echo "$got"; return 1; }
+}
+run t_kinds "the kinds of block, each as the engine names it: a text that holds the type and the name, or the kind and the name, names it, a part of them does not, and a kind the table does not hold, or other labels, is named by any text and counts as removed"
+t_whole_() { # a changes report that is partial or of other trees: compare, the gate and the push refuse
+  local e N='declarations unreadable: the mtf-facts changes report is not of the whole change' Z='("0" * 64)' ref
+  sq_run "$SR" "$SR0" && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 || return 1
+  printf 'if $b == "head" and $h == "new" then .files |= .[1:] else . end\n' > "$TMP/facts-jq"
+  sq_compare 1 "$TMP/empty.json" > /dev/null; local rc=$?; rm "$TMP/facts-jq"; [ "$rc" = 1 ] && sq_has "$TMP/c.out" "fix-run.sh: $N" && [ ! -e "$RUN/rounds/1/review.json" ] || { cat "$TMP/c.out"; return 1; }
+  sq_compare 1 "$TMP/empty.json" && GATE || return 1
+  ref="$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)"
+  # One file left out of either pair, a digest of another tree on either side, no digest at all, and a list of a tree that is not all of it.
+  for e in 'if $b == "head" and $h == "new" then .files |= .[1:] else . end' 'if $b == "base" and $h == "head" then .files |= .[1:] else . end' \
+    'if $b == "head" and $h == "new" then .base.tree_sha256 = '"$Z"' else . end' 'if $b == "head" and $h == "new" then .head_tree_sha256 = '"$Z"' else . end' 'del(.base.tree_sha256, .head_tree_sha256)' \
+    'if $b == "none" and $h == "new" then .files |= .[1:] else . end'; do
+    printf '%s\n' "$e" > "$TMP/facts-jq"
+    case "$e" in *none*) N='declarations unreadable: the mtf-facts changes report is not of the whole tree' ;; esac
+    PUSH > "$TMP/p.out" 2>&1; rc=$?
+    [ "$rc" != 0 ] && grep -qF -- "$N" "$TMP/p.out" && [ ! -e "$RUN/pushed.json" ] && [ "$(RG --git-dir="$REM/o/r.git" rev-parse refs/heads/feat)" = "$ref" ] && fr gate "$RUN" > "$TMP/g.out" 2>&1; [ "$?" = 1 ] && sq_has "$TMP/g.out" "$N" || { rm -f "$TMP/facts-jq"; echo "$e"; cat "$TMP/p.out" "$TMP/g.out"; return 1; }
+  done
+  rm "$TMP/facts-jq"
+  # A file Terraform ignores is in no such report; it asks for nothing.
+  [ "$(JL -n -c 'include "fix-run"; {files: [{path: "a.tf"}]} | [holds("a.tf\u0000m/.b.tf\u0000c.md\u0000"), holds("a.tf\u0000b.tf\u0000"), holds("m/a.tf\u0000")]')" = '[true,false,false]' ] || return 1
+  GATE && sq_end
+}
+t_whole() { pilot t_whole_; }
+run t_whole "declarations: a changes report that leaves a changed file out, or whose digests are missing or of other trees, and a list of blocks that is not of the whole tree stop compare, the gate and the push"
 t_held_refuse_() { # the nearest shapes that stay introduced: any other code of the file, or what the file reads was dropped or changed
   local e
   for e in 's/redrivePermission = var.dlq_redrive_permission/redrivePermission = "denyAll"/;main.tf' \
@@ -3504,7 +3541,7 @@ t_owner_() { # after a push the user's answers that keep the pull request are a 
     '  F-011 scope.new-submodule main.tf variable "create": no round carried the answer out' '  F-012 scope.new-module main.tf output "queue": a round edited the code on this answer' '  F-013 scope.new-module main.tf output "dlq": the review would not find it by its block')
   # The final step: what a later review takes, how to run it, and what it may ask again. The user's words are not in it.
   fr checks "$RUN" > "$TMP/k.out" 2>&1; sq_has "$TMP/k.out" "owner decisions: 1 kept as you decided, in $f" '  F-002 scope.boundary main.tf resource "aws_cloudwatch_metric_alarm" "dlq"' \
-    "a later review of o/r#7 at $n that is given this file states these findings and does not ask for them again; it never approves because of them" \
+    "a later review of o/r#7 at $n that is given this file does not ask again for a finding it reports under the same rule and the same block; it never approves because of the file" \
     "to run it: ask for a review of o/r#7 with the owner decisions $f (review-run.sh prepare --repo o/r --pr 7 --owner-decisions $f)" 'your own words in the file stay out of the comment unless you ask that review to show them' \
 "${L[@]}" && sq_has "$TMP/p.out" "${L[@]}" && ! grep -q 'PRIVATE' "$TMP/k.out" "$TMP/p.out" && [ "$(wc -l < "$TMP/k.out")" -le 30 ] || { cat "$TMP/k.out"; return 1; }
   # The real reader: taken for this pull request, head and user, refused for another head and user; and it matches the finding.
@@ -3521,8 +3558,8 @@ t_owner_more_() { # which answers go in: by what the round did, the rule, the bl
     def s($i; $w): {id: "F-\($i)", fingerprint: null, round: 1, done: true, counted: true, decision: $w, reason: null, question: null};
     {records: [d(1; []; []), d(2; ["a"]; []), d(3; []; []), d(4; []; []), d(5; []; ["b"]), d(6; []; []), (d(6; []; []) | .choice = "again"), (d(7; []; []) | .fingerprint = null), d(8; []; []), d(10; []; ["z"]), d(11; ["z"]; []), d(12; []; []), d(13; []; [])],
      reviewed: [0, 1], refused: [], gone: [], said: [s(1; "reject"), s(2; "apply"), s(3; "apply"), s(4; "already-addressed"), s(5; "reject"), s(6; "out-of-scope"), s(7; "reject"), s(8; "needs-decision"), s(10; "reject"), s(11; "reject"), s(12; "duplicate")]}
-    | . as $l | in_force | owner_candidates | (if length == ($l.records | length) then empty else "lost" end), (.[] | "\(.item) \(.acted)")')"
-  [ "$R" = "$(printf '%s\n' 'F-1 null' 'F-2 null' 'F-3 a round edited the code on this answer' 'F-4 the round closed the finding as already-addressed, not on this answer' 'F-5 the answer lets an address go' 'F-6 you answered this finding again later' 'F-6 null' \
+    | . as $l | in_force | owner_candidates | (if length + 1 == ($l.records | length) then empty else "lost" end), (.[] | "\(.item) \(.acted)")')"
+  [ "$R" = "$(printf '%s\n' 'F-1 null' 'F-2 null' 'F-3 a round edited the code on this answer' 'F-4 the round closed the finding as already-addressed, not on this answer' 'F-5 the answer lets an address go' 'F-6 null' \
     'F-7 an answer on a comment, and the review reads findings' 'F-8 no round carried the answer out' 'F-10 a later answer took part of it back' 'F-11 null' 'F-12 the round closed the finding as duplicate, not on this answer' 'F-13 no round carried the answer out')" ] || { echo "$R"; return 1; }
   R="$(JL -n -r 'include "fix-run"; def a($i; $r; $b; $s; $w; $f): {item: "F-\($i)", rule_id: $r, file: "main.tf", address: $b, severity: $s, choice: "c", keep: [], remove: [], round: 1, acted: $w, fits: $f};
     {rules: ["r.a"], answers: [a(1; "r.a"; "x"; "HIGH"; null; true), a(2; "r.b"; "x"; "HIGH"; null; true), a(3; "r.a"; "y"; "CRITICAL"; null; true), a(4; "r.a"; ""; "LOW"; null; true), a(7; "r.a"; "w"; "LOW"; "why"; true), a(8; "r.a"; "v"; "LOW"; null; false)]}
@@ -3535,14 +3572,20 @@ t_owner_more_() { # which answers go in: by what the round did, the rule, the bl
     sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/empty.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
   sq_has "$TMP/p.out" 'the next review may ask again: 2' '  F-002 scope.boundary main.tf resource "aws_cloudwatch_metric_alarm" "dlq": a later answer took part of it back' '  F-004 coverage.attribute-not-output main.tf: the review takes no decision on this rule' &&
     sq_not "$TMP/p.out" 'owner decisions:' 'OLD' && [ ! -e "$OUT/owner-decisions.json" ] && sq_end || { cat "$TMP/p.out"; return 1; }
-  # The last review has another finding of the rule in the file, one that names no block: the review would take the answer for it.
+  # The last review has another finding of the rule in the file: one that names no block takes no answer, so this one is written; one on
+  # the same block, where round 0 held two of them, would take it, so it is not.
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
     jq -c '[.[0] | .id = "F-007" | .summary = "The module does two jobs." | .suggested_fix = "Split it."]' <<< "$SQ0" > "$TMP/f7.json" && sq_compare 1 "$TMP/f7.json" && GATE && sq_has "$TMP/gate.last" '  not taken over: your answer on F-002: Keep it.' && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
+  grep -q '^owner decisions: 1 kept as you decided, in ' "$TMP/p.out" && ! grep -q 'may ask again' "$TMP/p.out" && sq_end || { cat "$TMP/p.out"; return 1; }
+  local one="$SQ0" SQ0="$(jq -c '. + [.[0] | .id = "F-003" | .summary = "The alarm is a second concern."]' <<< "$SQ0")"
+  sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-003", "decision": "needs-decision"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
+    jq -c '[.[0] | .id = "F-007" | .summary = "The module does two jobs."]' <<< "$SQ0" > "$TMP/f7.json" && sq_compare 1 "$TMP/f7.json" && GATE && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
   sq_has "$TMP/p.out" 'the next review may ask again: 1' '  F-002 scope.boundary main.tf resource "aws_cloudwatch_metric_alarm" "dlq": the review would take it for another finding' && [ ! -e "$OUT/owner-decisions.json" ] && sq_end || { cat "$TMP/p.out"; return 1; }
-  # The finding itself back in the last review: the answer is matched to it and written. Then another receipt: nothing is written, the good file stays.
+  SQ0="$one"
+  # The finding itself back in the last review: the answer is matched to it and written, and the one it replaced is in no list. Then another receipt: nothing is written, the good file stays.
   for f in trust head; do
-    sq1_run && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
-      printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && GATE && PUSH > "$TMP/p.out" 2>&1 && grep -q '^owner decisions: 1 kept as you decided, in ' "$TMP/p.out" && cp "$OUT/owner-decisions.json" "$TMP/good.json" || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
+    sq1_run && fr decide "$RUN" --item F-002 --choice "Not sure, OLD." > /dev/null 2>&1 && fr decide "$RUN" --item F-002 --choice "Keep it." --keep "$ALARM" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "C-801", "decision": "apply"}]' && sq_ok 1 &&
+      printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && GATE && PUSH > "$TMP/p.out" 2>&1 && grep -q '^owner decisions: 1 kept as you decided, in ' "$TMP/p.out" && sq_not "$TMP/p.out" 'may ask again' && ! grep -q OLD "$OUT/owner-decisions.json" && cp "$OUT/owner-decisions.json" "$TMP/good.json" || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
     chmod u+w "$RUN/pushed.json"; jq --arg s "$SA" '.sha = $s' "$RUN/pushed.json" > "$TMP/pj" && cat "$TMP/pj" > "$RUN/pushed.json"; [ "$f" = trust ] || retrust
     pages "repos/o/r/commits/$SA/check-runs" '[{"total_count": 0, "check_runs": []}]'; pages "repos/o/r/commits/$SA/statuses" '[[]]'
     fr checks "$RUN" > "$TMP/k.out" 2>&1; cmp -s "$OUT/owner-decisions.json" "$TMP/good.json" || { echo "$f"; cat "$TMP/k.out"; return 1; }
@@ -3898,6 +3941,17 @@ mutate "a block the pinned head lacks taken for the author's" 's/ and \(\$pin \|
 mutate "an address there twice taken for one" 's/\| length\) == 1;\n  \(\[here/| length) >= 1;\n  ([here/' t_beside_refuse
 mutate "the last line of a block not taken for the block's" 's/for w in 0 1; do\n    rm -rf "\$d"/for w in 0; do\n    rm -rf "\$d"/' t_beside
 mutate "what the finding names not read" 's/\n  names_in "\$1" "\$RD\/words"; \[ \$\? = 1 \][^\n]*//' t_beside_refuse
+mutate "a report that leaves a changed file out taken" 's/\n  holds\(\$paths\) and /\n  /' t_whole
+mutate "a report of another base tree taken" 's/ and \.base\.tree_sha256 == \$a\.head_tree_sha256//' t_whole
+mutate "a report of another head tree taken" 's/ and \.head_tree_sha256 == \$b\.head_tree_sha256//' t_whole
+mutate "a report with no digest taken" 's/ and \(\.base\.tree_sha256 \| sum\) and \(\.head_tree_sha256 \| sum\)//' t_whole
+mutate "a list of blocks that is not of the whole tree taken" 's/include "fix-run"; holds\(\$p\)/include "fix-run"; true/' t_whole
+mutate "a file Terraform ignores asked for" 's/ and \(split\("\/"\)\[-1\] \| startswith\("\."\) \| not\)\)\] - /)] - /' t_whole
+mutate "the prefix of an address taken for its type" 's/if \$k == "resource" then \. else \.\[1:\] end/if \$k != "data" then . else .[1:] end/' t_kinds
+mutate "a kind the table does not hold named by nothing" 's/if \$n == null or \(\$l \| length\) != \$n then true/if \$n == null or (\$l | length) != \$n then false/' t_kinds
+mutate "a block with other labels than its kind has named by its kind" 's/if \$n == null or \(\$l \| length\) != \$n then true/if \$n == null then true/' t_kinds
+mutate "a kind left out of the table" 's/ephemeral: 2, //' t_kinds
+mutate "a block of a kind the table does not hold not counted as removed" 's/select\(\.kind \| IN\("locals", "terraform"\) \| not\)/select(.kind | IN("locals", "terraform") or (IN(block_kinds | keys[]) | not) | not)/' t_kinds
 mutate "a name in another form not seen" 's/names_one\(\$t\) \| not/true/' t_beside_refuse
 mutate "the finding's own words not read" 's/\x27\.\[\$i\] \| \.summary, \.suggested_fix\x27/\x27""\x27/' t_beside_refuse
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
@@ -4128,7 +4182,8 @@ mutate "an answer replaced for its block alone" 's/\| \[\$near\[\] \| select\(\.
 mutate "an answer that changed the pull request handed on" 's/elif \.state == "held" or \.row\.decision == "apply" then "a round edited the code on this answer"/elif false then ""/' t_owner
 mutate "an answer that lets an address go handed on" 's/elif \.remove != \[\] then "the answer lets an address go"/elif false then ""/' t_owner_more
 mutate "words a later answer took back handed on" 's/elif \.lost != \[\] then "a later answer took part of it back"/elif false then ""/' t_owner_more
-mutate "an answer in neither list" 's/  \| \[\.decisions\[\] \| \(\(\.last/  | [.decisions[] | select(.row.decision != "duplicate") | ((.last/' t_owner_more
+mutate "an answer in neither list" 's/  \| \[\.decisions\[\] \| select\(\.replaced \| not\) \| \(\(\.last/  | [.decisions[] | select((.replaced | not) and .row.decision != "duplicate") | ((.last/' t_owner_more
+mutate "an answer given again later listed too" 's/  \| \[\.decisions\[\] \| select\(\.replaced \| not\) \| \(\(\.last/  | [.decisions[] | ((.last/' t_owner_more
 mutate "the review's match not asked" 's/if \$m == \[\] then \$o/if true then \$o/' t_owner_more
 mutate "a match with another finding not seen" 's/select\(\(\$hit \| sort\) != \(\$own \| sort\)\)/select(\$own - \$hit != [])/' t_owner_more
 mutate "push without the list" 's/owner_decisions "\$sha"\n  else/owner_decisions "\$sha" | sed -n 1p\n  else/' t_owner

@@ -1061,13 +1061,17 @@ fix_tf() { # tree: the .tf paths that differ between the pinned head and the tre
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$1" 2> /dev/null | tr '\0' '\n' | { grep '\.tf$' || true; }
 }
 facts_tree() { # name, tree-ish: the tree as files under $RUN/facts/<name>, each link a file that holds its target
-  [ -d "$RUN/facts/$1" ] || { mkdir -p "$RUN/facts/$1" && export_tree "$2" "$RUN/facts/$1" "$RUN/facts/$1.idx" nolinks; }
+  [ -d "$RUN/facts/$1" ] || { mkdir -p "$RUN/facts/$1" && printf '%s\n' "$2" > "$RUN/facts/$1.sha" && export_tree "$2" "$RUN/facts/$1" "$RUN/facts/$1.idx" nolinks; }
 }
 # facts_pair <base name> <head name>: the engine's changes and behaviour reports of the two trees, into
-# <base>-<head>.c and .b. FACTS_NO says why there is none.
+# <base>-<head>.c and .b, the first one whole and of exactly these trees. FACTS_NO says why there is none.
 facts_pair() {
   local d="$RUN/facts" o="$RUN/facts/$1-$2" c
   for c in "changes c" "behaviour b"; do facts_report "${c% *}" "$d/$1" "$d/$2" "$o.${c#* }" || return 1; done
+  all_blocks "$1" && all_blocks "$2" || return 1
+  G diff-tree -r -z --name-only --no-renames "$(cat "$d/$1.sha")" "$(cat "$d/$2.sha")" > "$d/paths" 2> /dev/null &&
+    J -e --rawfile p "$d/paths" --slurpfile a "$d/$1.all" --slurpfile b "$d/$2.all" 'include "fix-run"; whole($p; $a[0]; $b[0])' "$o.c" > /dev/null 2>&1 ||
+    { FACTS_NO="declarations unreadable: the mtf-facts changes report is not of the whole change"; return 1; }
 }
 facts_report() { # command, base tree, head tree, output: one report of the engine, whole and in its shape
   (cd / && FACTS_RUN_NOERR=1 facts_run 60 16777216 env -i PATH="$PATH" HOME="$RUN/home" "$FACTS_BIN" "$1" "$3" --base "$2" --json --timeout 60s) > "$4" &&
@@ -1087,8 +1091,12 @@ line_block() { # path, its text as a file, line
   done
   return 1
 }
-all_blocks() { # tree name: the engine's report of that tree against an empty one, which lists every block, once a run of fix_facts
-  [ -f "$RUN/facts/$1.all" ] || { mkdir -p "$RUN/facts/none" && facts_report changes "$RUN/facts/none" "$RUN/facts/$1" "$RUN/facts/$1.tmp" && mv -- "$RUN/facts/$1.tmp" "$RUN/facts/$1.all"; }
+all_blocks() { # tree name: the engine's report of that tree against an empty one, which lists every block, once a run of facts_open
+  local f="$RUN/facts/$1"
+  [ ! -f "$f.all" ] || return 0
+  mkdir -p "$RUN/facts/none" && facts_report changes "$RUN/facts/none" "$f" "$f.tmp" || return 1
+  G ls-tree -r -z --name-only --full-tree "$(cat "$f.sha")" > "$f.paths" 2> /dev/null && J -e --rawfile p "$f.paths" 'include "fix-run"; holds($p)' "$f.tmp" > /dev/null 2>&1 && mv -- "$f.tmp" "$f.all" ||
+    { FACTS_NO="declarations unreadable: the mtf-facts changes report is not of the whole tree"; return 1; }
 }
 facts_open() { # tree: the merge base, the pinned head and the tree, for facts_pair
   rm -rf "$RUN/facts"; mkdir "$RUN/facts"
@@ -2148,8 +2156,8 @@ owner_decisions() { # pushed SHA
         | $d + {why: (if any(.[]; length > 0) then "the review would take it for another finding" else "the review would not find it by its block" end)}];
       def agreed: . as $o | ($o.take | misses) as $m | if $m == [] then $o else {take: [$o.take[] | select(.item | IN($m[].item) | not)], left: ($o.left + $m)} | agreed end;
       agreed' "$RUN/owner-s.json" > "$RUN/owner.json" &&
-    # Every answer of the user is in the file or in the list.
-    jq -e --slurpfile f "$RUN/in-force.json" '(.take + .left | length) == ($f[0].decisions | length)' "$RUN/owner.json" > /dev/null || { echo "$no"; return 0; }
+    # Every answer that no later one on the same finding replaced is in the file or in the list.
+    jq -e --slurpfile f "$RUN/in-force.json" '(.take + .left | length) == ($f[0].decisions | map(select(.replaced | not)) | length)' "$RUN/owner.json" > /dev/null || { echo "$no"; return 0; }
   if jq -e '.take == []' "$RUN/owner.json" > /dev/null; then rm -f -- "$f"
   else
     # mktemp makes the file for this user alone; it takes its name only when the review's own check passes.
@@ -2162,7 +2170,7 @@ owner_decisions() { # pushed SHA
   J -r --arg f "$f" --arg h "$1" --arg t "$(jq -r '"\(.repo)#\(.number)"' "$RUN/state.json")" 'include "fix-run";
     def where: "\(.item | shown)" + (if .rule_id == "" then "" else " \(.rule_id) \(.file | shown)" end) + (if .address == "" then "" else " \(.address | shown)" end);
     ([.take[] | "  \(where)"] | select(length > 0) | "owner decisions: \(length) kept as you decided, in \($f)", .[],
-      "a later review of \($t) at \($h) that is given this file states these findings and does not ask for them again; it never approves because of them",
+      "a later review of \($t) at \($h) that is given this file does not ask again for a finding it reports under the same rule and the same block; it never approves because of the file",
       "to run it: ask for a review of \($t) with the owner decisions \($f) (review-run.sh prepare --repo \($t | split("#")[0]) --pr \($t | split("#")[1]) --owner-decisions \($f))",
       "your own words in the file stay out of the comment unless you ask that review to show them"),
     ([.left[] | "  \(where): \(.why)"] | select(length > 0) | "the next review may ask again: \(length)", .[])' "$RUN/owner.json"

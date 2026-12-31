@@ -364,11 +364,11 @@ def decision($t): . as $c | [$t.entries[] | {kind: "decision"} + . + $c];
 # each under its finding's own rule, file and block, ids every id the finding had, round the counted round that acted on
 # it, and acted why its state keeps it out of the file, or null: a round left the pull request as it is on that answer.
 def owner_candidates: .links as $k | . as $f
-  | [.decisions[] | ((.last.fingerprint // "[\"\",\"\",\"\",\"\"]") | fromjson) as $p | .finding as $g
+  | [.decisions[] | select(.replaced | not) | ((.last.fingerprint // "[\"\",\"\",\"\",\"\"]") | fromjson) as $p | .finding as $g
      | {item: .last.id, ids: ([.finding] + [$k | keys[] | select(root($k) == $g)] | unique), rule_id: $p[0], file: $p[1], address: $p[2], severity: $p[3], choice, keep, remove,
         round: (if .state == "done" then .row.round else null end),
         acted: (if .fingerprint == null then "an answer on a comment, and the review reads findings"
-          elif .replaced then "you answered this finding again later" elif .lost != [] then "a later answer took part of it back"
+          elif .lost != [] then "a later answer took part of it back"
           elif .state == "open" then "no round carried the answer out" elif .remove != [] then "the answer lets an address go"
           elif .row.decision == "apply" and .state == "done" and .keep != [] then null
           elif .state == "held" or .row.decision == "apply" then "a round edited the code on this answer"
@@ -456,11 +456,21 @@ def behaviour_ok: type == "object" and .schema_version == 1 and (.capped | type 
     and (.change_kind | type == "string") and (.address == null or (.address | type == "string"))));
 # An address in the form it is shown, taken and compared in: "[<directory>:]<address>", one line of plain characters.
 def address_ok: test("\\A([A-Za-z0-9_][A-Za-z0-9._/-]*:)?[A-Za-z][A-Za-z0-9_.-]*\\z");
+# The top-level blocks of the Terraform language, by the kind the engine gives: how many labels each has. The engine names
+# a block of any kind by its kind and labels joined with dots, but a resource without its kind and a variable as var.<name>.
+def block_kinds: {resource: 2, data: 2, ephemeral: 2, action: 2, list: 2, provider: 1, module: 1, variable: 1, output: 1, check: 1,
+  locals: 0, terraform: 0, moved: 0, import: 0, removed: 0};
+# Input: a changes report of two trees, $paths the NUL-separated paths git says differ, $a and $b the reports that list every
+# block of the two. Whether it holds each .tf file of them, those Terraform ignores aside, and is of exactly these trees.
+def holds($paths): [$paths | split("\u0000")[] | select(endswith(".tf") and (split("/")[-1] | startswith(".") | not))] - [.files[].path] == [];
+def whole($paths; $a; $b): def sum: type == "string" and test("\\A[0-9a-f]{64}\\z");
+  holds($paths) and (.base.tree_sha256 | sum) and (.head_tree_sha256 | sum) and .base.tree_sha256 == $a.head_tree_sha256 and .head_tree_sha256 == $b.head_tree_sha256;
 # The addresses a changes report adds and removes, per directory. A block that moves to another file of its
-# directory is neither. moved, import, removed and provider blocks share an address, so they are counted.
+# directory is neither. moved, import, removed and provider blocks share an address, so they are counted, and so
+# is a block of a kind the table does not hold.
 def net:
   [.files[] | (.path | dir_of | in_dir) as $d | .blocks[]
-   | select(.kind | IN("resource", "data", "ephemeral", "action", "variable", "output", "module", "moved", "import", "removed", "check", "provider"))
+   | select(.kind | IN("locals", "terraform") | not)
    | {a: ($d + .address), n: (if .status == "added" then 1 elif .status == "removed" then -1 else 0 end)}]
   | group_by(.a) | map({a: .[0].a, n: (map(.n) | add)})
   | {added: map(select(.n > 0) | .a), removed: map(select(.n < 0) | .a)};
@@ -498,12 +508,14 @@ def one_edited: if (.files | length) == 1 and .files[0].parsed and (.files[0].bl
 def left_alone($p; $a; $new; $pin): ($p | dir_of) as $d | def here: .files[] | select((.path | dir_of) == $d);
   def once: ([here | .parsed] | all) and ([here | .blocks[] | select(.address == $a)] | length) == 1;
   ([here | .parsed] | length > 0 and all) and ($new | once) and ($pin | once) and ([here | .blocks[] | select(.address == $a)] == []);
-# Input: that report. Whether the text $t holds the type and the name of a declaration the fix changed, dropped or added,
-# as whole words in any order.
+# Input: that report. Whether the text $t names a declaration the fix changed, dropped or added, as whole words in any order:
+# its type and its name, or its kind and its name where the kind has one label, or its kind. A block of a kind the table
+# does not hold, or with other labels than its kind has, may be named by any text.
 def names_one($t): [$t | ascii_downcase | scan("[a-z0-9_-]+")] as $w
-  | any(.files[].blocks[].address; ascii_downcase | split(".") | (if .[0] == "data" then .[1:] else . end)
-      | ({var: ["var", "variable", "input"], locals: ["local", "locals"]}[.[0]] // [.[0]]) as $type
-      | any($type[]; IN($w[])) and (length == 1 or (.[-1] | IN($w[]))));
+  | any(.files[].blocks[]; block_kinds[.kind] as $n | .kind as $k | (.address | ascii_downcase | split(".") | if $k == "resource" then . else .[1:] end) as $l
+      | if $n == null or ($l | length) != $n then true
+        elif $n == 2 then all($l[]; IN($w[]))
+        else any({variable: ["var", "variable", "input"], locals: ["local", "locals"]}[$k] // [$k] | .[]; IN($w[])) and all($l[]; IN($w[])) end);
 # Whether the fix changed any Terraform code, comments and descriptions aside.
 def code_changed: .capped > 0 or any(.entries[]; (.path | endswith(".tf")) and ((.inert | not) or (.trigger_ids | length) > 0));
 # Whether the engine sees no change of one file's code and no changed description: the caller compares the lines.
