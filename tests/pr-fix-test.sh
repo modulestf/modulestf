@@ -3708,7 +3708,7 @@ t_final() { # a clean review asks for one more; the second reviewer is told noth
   done
   rm "$RUN/rounds/2/findings.json"; ln -s "$TMP/empty.json" "$RUN/rounds/2/findings.json"; ! fr compare "$RUN" --round 2 --findings "$RUN/rounds/2/findings.json" > "$TMP/t.out" 2>&1 && grep -q 'the findings are not a file of their own' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   rm "$RUN/rounds/2/findings.json"; echo '[]' > "$RUN/rounds/2/findings.json"; fin && [ ! -e "$RUN/rounds/2/findings.json" ] || return 1
-  echo '[]' > "$RUN/rounds/2/findings.json"; printf '# x\n' >> "$RUN/clone/main.tf"; ! fr compare "$RUN" --round 2 --findings "$RUN/rounds/2/findings.json" > "$TMP/t.out" 2>&1 && grep -q 'the work tree is no longer the one the final review was given; nothing compared' "$TMP/t.out" && [ ! -e "$RUN/rounds/2/review.json" ] && CG checkout -q -- main.tf || { cat "$TMP/t.out"; return 1; }
+  echo '[]' > "$RUN/rounds/2/findings.json"; printf '# x\n' >> "$RUN/clone/main.tf"; ! fr compare "$RUN" --round 2 --findings "$RUN/rounds/2/findings.json" > "$TMP/t.out" 2>&1 && grep -q 'the work tree is no longer the one the final review was given; nothing compared' "$TMP/t.out" && [ ! -e "$RUN/rounds/2/review.json" ] && CG checkout -q HEAD -- main.tf || { cat "$TMP/t.out"; return 1; }
   cmp_n 2 "$FMED" && sq_has "$TMP/c.out" 'round 2: verdict open, 1 open, 1 new or rated higher' 'loop: the next round may start' && sq_not "$TMP/c.out" 'final review: needed' 'one extra round' || return 1
   ! fin && grep -q 'this run had its one final review, round 2' "$TMP/fin.out" || return 1
   GATE; sq_not "$TMP/gate.last" 'no final review ran' || return 1
@@ -3805,7 +3805,7 @@ t_public_words() { # the check on a text that becomes public, sentence by senten
   # Ordinary words of a change, among them those of a module's users and owners.
   says - t $'feat: expose the alarm ARN\n\nCallers had no way to subscribe to it.' 'Keep the alarm, and say which queues it reads' 'The bucket owner keeps full control' 'set to bucket owner preferred' 'use the KMS key chosen by the user' "respect the user's choice of encryption" \
     'create the alarm only when requested by the user' 'fix: set Content-Disposition on S3 objects' 'the content-disposition: attachment header' 'GuardDuty findings go to the topic' 'Sizes above 256 KiB need F-size' 'as decided in the provider documentation: 14 days' 'one key per owner' \
-    'the metric twice a day already, as before' 'the queue owner reads it' 'Fixed in <sha>: the review of the plan output is easier now' || return 1
+    'metric twice a day already, as before' 'the queue owner reads it' 'Fixed in <sha>: the review of the plan output is easier now' || return 1
   says I t 'F-002 apply' 'Closes T-601' 'see R1-F-002' 'F-123' && says R t 'scope.boundary: keep it' && says T t $'fix\n\n| a | b |\n|---|---|' && says - r $'fix\n\n| a | b |\n|---|---|' || return 1
   says P o 'Duplicate of the review finding above.' 'The review also questioned the alarm.' 'A finding of the last review' "the reviewer's finding" 'see the disposition table' $'fix: x\n\nDisposition: apply' || return 1
   # Who decided, and five words in a row of an answer that nothing else holds.
