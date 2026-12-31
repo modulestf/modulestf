@@ -3978,7 +3978,7 @@ mutate "a report of another base tree taken" 's/ and \.base\.tree_sha256 == \$a\
 mutate "a report of another head tree taken" 's/ and \.head_tree_sha256 == \$b\.head_tree_sha256//' t_whole
 mutate "a report with no digest taken" 's/ and \(\.base\.tree_sha256 \| sum\) and \(\.head_tree_sha256 \| sum\)//' t_whole
 mutate "a list of blocks that is not of the whole tree taken" 's/include "fix-run"; holds\(\$p \| tf_paths\)/include "fix-run"; true/' t_whole
-mutate "a changed file with nothing changed in it taken" 's/\n  and all\(\.files\[\] \| select\(\.path \| IN\(\$paths\[\]\)\); [^\n]*//' t_whole
+mutate "a changed file with nothing changed in it taken" 's/\n  and all\(\.files\[\] \| select\(\.path \| IN\(\$paths\[\]\)\); \.outside == true or \.blocks != \[\]\)//' t_whole
 mutate "a file with another mode alone asked for" 's/select\(\$r\[\.\] \| split\(" "\) \| \.\[2\] != \.\[3\]\) \| //' t_whole
 mutate "a file Terraform ignores asked for" 's/ and \(split\("\/"\)\[-1\] \| startswith\("\."\) \| not\)\)\];\ndef tf_changed/)];\ndef tf_changed/' t_whole
 mutate "the prefix of an address taken for its type" 's/then select\(\.\[0\] == "var"\) \| \.\[1:\] else \.\[1:\] end\) \/\/ null/then select(.[0] == "var") | .[1:] elif \$k != "data" then . else .[1:] end) \/\/ null/' t_block_kinds
