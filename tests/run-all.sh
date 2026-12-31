@@ -28,7 +28,7 @@ if [ "${1-}" = --one ]; then # one job: suite, shard ("-" for none), output dire
   s="$2"; shard="${3#-}"; out="$4"; tag="${s%.sh}${shard:+-${shard%/*}}"
   d="$(mktemp -d "$out/$tag.tmp.XXXXXX")" || exit 2
   t0="$(date +%s)"
-  PR_FIX_TEST_SHARD="$shard" TMPDIR="$d" bash "tests/$s" > "$out/$tag.log" 2>&1; rc=$?
+  PR_FIX_TEST_SHARD="$shard" TMPDIR="$d" bash "tests/$s" < /dev/null > "$out/$tag.log" 2>&1; rc=$?
   chmod -R u+w "$d" 2> /dev/null; rm -rf "$d"
   printf '%-34s exit %3d %6ss\n' "$tag" "$rc" "$(($(date +%s) - t0))" | tee "$out/$tag.rc"
   exit 0

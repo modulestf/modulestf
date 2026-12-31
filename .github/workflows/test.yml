@@ -62,7 +62,7 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
           PR_FIX_TEST_SHARD: ${{ matrix.shard }}
-        run: bash "tests/$SUITE"
+        run: bash "tests/$SUITE" < /dev/null
 
   # One stable check name over the whole matrix.
   test:

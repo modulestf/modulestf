@@ -218,36 +218,14 @@ def held_lines($proven; $all): ($proven | counts) as $c | ($all | map(fp("")) | 
 
 # --- The user's decisions (write-path.md, Decisions) -------------------------------------------
 
-# What names a finding: its fingerprint without the severity, which one review and the next may rate apart, or null
-# for a comment item, which keeps its id.
-def lineage: if . == null then null else fromjson | .[0:3] | tojson end;
-# The same with the rule and the file alone.
-def fkey: if . == null then null else fromjson | .[0:2] | tojson end;
-# Input: the findings of one review. unique: no other one has its lineage; alone: none has its rule and file.
-def marks: ([.[].fingerprint | lineage // empty] | counts) as $n | ([.[].fingerprint | fkey // empty] | counts) as $m
-  | map(.lineage = (.fingerprint | lineage) | .fkey = (.fingerprint | fkey)
-    | .unique = (.lineage != null and $n[.lineage | tojson] == 1) | .alone = (.fkey != null and $m[.fkey | tojson] == 1));
-
-# Input {reviews, said}: every review of the run in order, {round, findings: [{id, fingerprint}]}. Output {<id>: {root,
-# name, fkey, lineage, ...}}: findings with one root are certainly one finding. A finding takes the root of an earlier
-# one in two cases only:
-# - both name the same block, and it is the only one of its rule, file and block in each review;
-# - it is the only one of its rule and file in this review and in the one just before, no round whose work is in the
-#   tree applied the earlier one, and at most one block name was ever given to the two.
-# An empty block name is no name, so two findings without one are never the same by that alone.
-def findings_of_run:
-  .said as $said
-  | reduce .reviews[] as $r ({of: {}, roots: {}, before: null};
-      .roots as $roots | .before as $p | ($r.findings | marks) as $f
-      | [$f[] | . as $x | (if .lineage | fromjson | .[2] != "" then .lineage else null end) as $nm
-         | ([$roots[] | select($nm != null and $x.unique and .sure and .name == $nm)]
-            + [$roots[] | . as $e | select($x.alone and .alone and .seen == $p and .fkey == $x.fkey and (.name == null or $nm == null)
-                and (any($said[]; .done and .id == $e.id and .decision == "apply") | not))] | first) as $e
-         | {id, root: ($e.root // .id), name: ($nm // $e.name), fkey, lineage, alone, sure: (if $nm == null then .alone else .unique end), seen: $r.round}] as $n
-      | [$f[] | select(.unique | not) | .lineage] as $twice
-      | .before = $r.round | .of += ($n | map({(.id): .}) | add // {})
-      | .roots |= (map_values(if .name | IN($twice[]) then .sure = false else . end) + ($n | map({(.root): .}) | add // {})))
-  | .of;
+# Input: every review of the run, {round, findings: [{id, fingerprint, text}]}. Output {<id>: {key, rule, text}}: one key is
+# one finding. A finding that names a block has its rule, file, block and own words as its key, whatever its severity,
+# unless one review holds two of those; any other has its own id, so it is no finding of another review. rule is the
+# rule and the file.
+def keys_of_run: def full: (.fingerprint | fromjson | .[0:3]) + [.text] | tojson;
+  [.[].findings | map(full) | counts | to_entries[] | select(.value > 1) | .key | fromjson] as $twice
+  | [.[].findings[] | full as $k | (.fingerprint | fromjson) as $p
+     | {(.id): {key: (if $p[2] == "" or ($k | IN($twice[])) then .id else $k end), rule: $p[0:2], text}}] | add // {};
 
 # The one answer to "which decision is in force for which finding". decide, the round's items and task, the gate, compare
 # and the drafts all read this output and nothing else. Input {reviews, said, refused, decisions, gone}: said is every
@@ -255,27 +233,24 @@ def findings_of_run:
 # the tree and counted when it was reviewed too; refused the addresses a commit was refused for, {round, address};
 # decisions what the user said, in order, never changed; gone what the pull request adds and the tree lost. Output
 # {of, said, decisions, open_removals}. Each decision has:
-# - root, the finding or comment it is about; replaced, a later one is about the same;
-# - remove and keep, the addresses it still lets go or keeps: the last decision about an address wins, and a later one on
-#   the same finding, or on one named alike, takes its permissions back; lost, the others, {address, was, by};
+# - key, the finding or comment it is about; replaced, a later one is about the same;
+# - remove and keep, the addresses it still lets go or keeps, until a later decision names the address the other way;
+#   lost, those, {address, was, by};
 # - held: the tree has it already, since a round applied it or an address it let go is gone;
-# - row, the latest counted round's answer after it; state: replaced, held, open (no counted round acted on it),
-#   closed (one closed it with no edit) or applied.
+# - row, the latest counted round's answer after it; state: replaced, held, open (no counted round acted on it)
+#   or done.
 def in_force:
-  . as $l | findings_of_run as $of | def root($id): $of[$id].root // $id;
-  [$l.said[] | .root = root(.id)] as $said
-  | [range($l.decisions | length) as $k | $l.decisions[$k] | . as $x | root(.item) as $r | $of[.item].lineage as $n
-     | [$l.decisions[$k + 1:][] | .about = (root(.item) == $r) | .alike = (.about or ($n != null and $of[.item].lineage == $n))] as $later
-     | [$said[] | select(.root == $r and .round > $x.rounds)] as $rows
-     | .root = $r | .fkey = $of[.item].fkey | .replaced = any($later[]; .about)
-     | .lost = [($x.remove[] as $a | [$later[] | select(.alike or (.keep | index($a)))] | last | select(.) | {address: $a, was: "remove", by: .item}),
-                ($x.keep[] as $a | [$later[] | select(.remove | index($a))] | last | select(.) | {address: $a, was: "keep", by: .item})]
+  . as $l | (.reviews | keys_of_run) as $of | def key($id): $of[$id].key // $id;
+  [$l.said[] | .key = key(.id)] as $said
+  | [range($l.decisions | length) as $k | $l.decisions[$k] | . as $x | key(.item) as $r | $l.decisions[$k + 1:] as $later
+     | [$said[] | select(.key == $r and .round > $x.rounds)] as $rows
+     | .key = $r | .rule = $of[.item].rule | .replaced = any($later[]; key(.item) == $r)
+     | .lost = [("remove", "keep") as $was | $x[$was][] as $a | [$later[] | select(.[{remove: "keep", keep: "remove"}[$was]] | index($a))] | last | select(.) | {address: $a, $was, by: .item}]
      | .remove -= [.lost[] | select(.was == "remove") | .address] | .keep -= [.lost[] | select(.was == "keep") | .address]
      | .held = (any($rows[]; .done and .decision == "apply") or any($x.remove[]; IN($l.gone[])))
      | .row = ([$rows[] | select(.counted)] | last)
      | .state = (if .replaced then "replaced" elif .held and .row.decision != "apply" then "held"
-         elif .row == null or .row.reason == "wrapper-inputs" or (.row.decision | closing | not) then "open"
-         elif .row.decision == "apply" then "applied" else "closed" end)] as $d
+         elif .row == null or .row.reason == "wrapper-inputs" or (.row.decision | closing | not) then "open" else "done" end)] as $d
   | [$d[].remove[]] as $may
   | [$l.refused[] | select(.address | IN($may[]) | not)] as $no
   | {$of, decisions: $d, open_removals: ([$no[].address] | unique),
@@ -283,36 +258,35 @@ def in_force:
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
-# Whether two findings with different roots may still be one: the rule and file are the same, and no two block names differ.
-def may_be($a; $b): $a.fkey == $b.fkey and ($a.name == null or $b.name == null or $a.name == $b.name);
-# Input: a round's items; $f the output of in_force, $at the reviewed round they come from. decided: the decision in force
-# for the item, with earlier, the item it was made on, when that is another id. answered: the choice on a finding of the
-# same rule and file that is not certainly this one. rows: the latest round's answers on the item, or on a finding of an
-# earlier review that may be it while no decision is in force.
-def with_decisions($f; $at):
-  [.[].id | $f.of[.].root // .] as $here
-  | map($f.of[.id] as $n | ($n.root // .id) as $r | .id as $id
-    | ([$f.decisions[] | select(.root == $r and (.replaced | not))] | last) as $d
-    | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove, state: $d.state, held: $d.held}
-        + (if $d.item == $id then {} else {earlier: $d.item} end) end)
+# Input: a round's items; $f the output of in_force. decided: the decision in force for the item. answered: the user's last
+# answer on another finding of the same rule and file, {item, text, choice}, offered as a choice and never taken. rows: the latest round's
+# answers on the item, and what a round left open on such a finding that this review no longer has.
+def with_decisions($f):
+  [.[].id | $f.of[.].key // .] as $here
+  | map($f.of[.id] as $n | ($n.key // .id) as $r
+    | ([$f.decisions[] | select(.key == $r and (.replaced | not))] | last) as $d
+    | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove} + (if $d.item == .id then {} else {earlier: $d.item} end) end)
     | .carried = ($d != null and $d.held)
-    | .answered = (if $d != null or $n == null then null else [$f.decisions[] | select((.replaced | not) and .fkey == $n.fkey and .basis < $at) | words] | last end)
-    | .rows = ([$f.said[] | .own = (.root == $r)
-        | select(.own or ($d == null and $n != null and (.root | IN($here[]) | not) and $f.of[.id] != null and may_be($f.of[.id]; $n)))]
+    | .answered = (if $d != null or $n == null then null else [$f.decisions[] | select((.replaced | not) and .rule == $n.rule) | {item, text: $f.of[.item].text, choice: words}] | last end)
+    | .rows = ([$f.said[] | .own = (.key == $r)
+        | select(.own or ($d == null and $n != null and $f.of[.id].rule == $n.rule and (.key | IN($here[]) | not) and (.removal or (.decision | IN("needs-decision", "unclear")))))]
         | (map(.round) | max) as $l | map(select(.round == $l))));
 # Input: a round's items. What a decision on $id with these addresses meets: {id, was} to record it on that item, was the
-# id the user named when an earlier review gave it, or {refuse}. An id of an earlier review is taken only for a finding
-# that is certainly the same and that no round applied.
-def take($f; $id; $addresses; $gone): [.[].id] as $now | ($f.of[$id].root // $id) as $r
-  | ([$now[] | select(($f.of[.].root // .) == $r)] | first) as $same
-  | [$now[] | select($f.of[.] != null and $f.of[$id] != null and $f.of[.].fkey == $f.of[$id].fkey)] as $like
-  | if any($addresses[]; IN($gone[])) or any($f.decisions[]; .root == $r and .held)
+# id the user named when an earlier review gave it, or {refuse}. An id of an earlier review is taken only for the same
+# finding, and only when no round applied it.
+def take($f; $id; $addresses; $gone): [.[].id] as $now | ($f.of[$id].key // $id) as $r
+  | ([$now[] | select(($f.of[.].key // .) == $r)] | first) as $same
+  | [$now[] | select($f.of[$id] != null and $f.of[.].rule == $f.of[$id].rule)] as $like
+  | ([$f.decisions[] | select(.key == $r) | .remove[]] - $addresses | unique) as $unsaid
+  | if any($addresses[]; IN($gone[])) or any($f.decisions[]; .key == $r and .held)
     then {refuse: "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"}
-    elif $id | IN($now[]) then {$id}
-    elif $same != null and (any($f.said[]; .done and .root == $r and .decision == "apply") | not) then {id: $same, was: $id}
-    elif ($like | length) > 0
+    elif $same == null and ($like | length) == 0 or ($f.of[$id] == null and ($id | IN($now[]) | not))
+    then {refuse: "no open item \($id), so nothing is recorded: for another answer on an item this run has closed, do not push, start a new run and give the answer there"}
+    elif ($id | IN($now[]) | not) and ($same == null or any($f.said[]; .done and .key == $r and .decision == "apply"))
     then {refuse: "\($id) is a finding of an earlier review. \($like | join(" or ")) may be another one, or a round worked on it since, so nothing is recorded: ask the user about \($like | join(" or ")) and give that id"}
-    else {refuse: "no open item \($id), so nothing is recorded: for another answer on an item this run has closed, do not push, start a new run and give the answer there"} end;
+    elif ($unsaid | length) > 0
+    then {refuse: "an earlier answer on this item lets \($unsaid | join(", ")) go, so nothing is recorded: ask the user about each address and name it with --keep or --remove"}
+    else {id: $same} + (if $same == $id then {} else {was: $id} end) end;
 # The permissions that stand, a line each.
 def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | shown))";
 # The addresses of $added, what the pull request adds, that a finding's fix says to remove: a sentence that opens with
@@ -330,26 +304,20 @@ def with_removes($added; $f): . as $all | map(. as $i | .removes = (if .source !
   | "\($a[0:4] | join(", "))" + (if ($a | length) > 4 then " and \(($a | length) - 4) more" else "" end)
     + (if ($by | length) == 0 then "" else "; named by " + ($by[0:6] | join(", ")) end) end end));
 # person: the item's fix changes the inputs of a module with a generated wrapper, which no round can do;
-# it is then no item to edit for. open: why the item waits for the user, or null. settled: no round has work on it, since
-# the user answered it and a counted round closed it on that answer with no edit, or it is a person's. One a round edited
-# for and the review raises again still has work, and so has one that only a refused round answered.
+# it is then no item to edit for. open: why the item waits for the user, or null.
 def with_state:
   map(.rows as $rows | (.decided.rounds // -1) as $dr
     | .person = (any($rows[]; .own and .reason == "wrapper-inputs") and (.decided.keep_inputs != true or any($rows[]; .round > $dr)))
     | .open = (if (.apply | not) then null
         elif any($rows[]; .round > $dr and (.decision | IN("needs-decision", "unclear"))) then "the last round left it to the user"
         elif any($rows[]; .round > $dr and .removal) then "commit refused a removal that this item may have asked for"
-        elif .answered != null then "you answered a finding of this rule in this file before: \(.answered | shown); does it hold here?"
+        elif .answered != null then "you answered a finding of this rule in this file before, and this one may be another"
         elif .decided == null and .source == "finding" and (.text | test("\nFix: needs decision:")) then "its fix is a choice"
         elif .decided == null and .removes != null then "its fix removes what the pull request adds: \(.removes | shown)"
         else null end)
     | .question = ([$rows[].question | strings] | first // null)
-    | .settled = (.person or (.open == null and .decided.state == "closed"))
-    | del(.answered, .removes, .rows, .decided.state?, .decided.held?)
+    | del(.removes, .rows)
     | if .person then .apply = false else . end);
-# Input: the items after a comparison. Whether the next round would have nothing to do for any item that blocks.
-def no_work: [.[] | select(if .source == "finding" then .fingerprint | fromjson[3] | open_sev else .apply or .person end)] | length > 0 and all(.[]; .settled);
-
 # --- What the facts engine reports (write-path.md, Declarations) --------------------------------
 
 def changes_ok: type == "object" and .schema_version == 1 and (.files | type == "array" and all(.[]; type == "object"
@@ -565,14 +533,27 @@ def reply_drafts($state; $want): [.[] | {item, body} | .endpoint = (.item as $i 
 
 # Input: the behaviour report of the merge base against the tree to push; $pinned the same against the pinned head. A
 # line for each provider or Terraform minimum and each default that differs, outside examples, tests and wrappers. Only a
-# provider's constraint is read down to its version: a default with a version attribute is a value like any other.
+# provider's constraint is read down to its version: a default with a version attribute is a value like any other. Of a
+# value it shows the part that differs, line by line when it has several, with ... where it was cut.
 def caller_lines($pinned):
   def ver($t): . as $e | (select($t.address == "terraform" and ($t.attribute // "" | startswith("required_providers."))) // "none" | capture("version\\s*=\\s*\"(?<v>[^\"]*)\"").v) // ($e // "none");
   def key: [.file, .address, .attribute, .head_expr];
+  def vis: gsub("\t"; "\\t") | gsub("\r"; "\\r") | shown;
+  # 80 characters of a line, from just before the first one that differs in $o.
+  def part($o): explode as $m | ($o | explode) as $n | (first(range(0; $m | length) | select($m[.] != $n[.])) // ($m | length)) as $p
+    | (if $p < 60 then 0 else $p - 20 end) as $i | (if $i > 0 then "..." else "" end) + (.[$i:$i + 80] | vis) + (if length > $i + 80 then "..." else "" end);
+  # The lines of a value that differ, with one line before and after them: $i lines are the same before, $s after.
+  def side($t; $m; $n; $i; $s): ([$i - 1, 0] | max) as $a | ([($m | length) - $s + 1, ($m | length)] | min) as $z
+    | "  \($t) | " + ((if $a > 0 then "..." else empty end), (range($a; [$z, $a + 12] | min) | . as $j | $m[$j] | part($n[$j] // "")), (if $z < ($m | length) or $z > $a + 12 then "..." else empty end));
   [$pinned.triggers[] | key] as $k
   | (.triggers[] | select([.category, .also_categories[]?] | any(IN("provider-version-floor-change", "default-change")))
     | select(.file | test("(^|/)(examples|tests|wrappers)/") | not) | . as $t | (.base_expr | ver($t)) as $b | (.head_expr | ver($t)) as $h | select(.base_expr != null and $b != $h)
-    | ("every caller: \(.file | dir_of | in_dir)\(.address) \(.attribute // "")" | .[0:200]) + ": \($b[0:80]) -> \($h[0:80])" + (if key | IN($k[]) then "" else ", by the fix" end) | shown),
+    | ("every caller: \(.file | dir_of | in_dir)\(.address) \(.attribute // "")" | .[0:200] | shown) as $what | (if key | IN($k[]) then "" else ", by the fix" end) as $by
+    | ($b | split("\n")) as $x | ($h | split("\n")) as $y
+    | if ($x | length) == 1 and ($y | length) == 1 then "\($what): \($b | part($h)) -> \($h | part($b))\($by)"
+      else (first(range(0; $x | length) | select($x[.] != $y[.])) // ($x | length)) as $i
+        | (first(range(0; [($x | length), ($y | length)] | min - $i) | select($x[-1 - .] != $y[-1 - .])) // ([($x | length), ($y | length)] | min - $i)) as $s
+        | "\($what)\($by):", side("old"; $x; $y; $i; $s), side("new"; $y; $x; $i; $s) end),
     (if .capped > 0 then "every caller: more changes than mtf-facts reports" else empty end);
 # Input: text. Whether it names the path $p, whole or relative to the module root $x.
 def names_path($p; $x): [splits("[^A-Za-z0-9._/-]+") | sub("[.]+$"; "")] | any(.[]; . == $p or ($x != "" and $x + "/" + . == $p));

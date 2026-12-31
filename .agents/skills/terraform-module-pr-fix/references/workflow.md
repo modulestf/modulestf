@@ -60,13 +60,13 @@ Otherwise `items` prints each item id with its origin and whether it is applied 
 
 ### Decisions
 
-Whenever `items` or `compare` prints `open decisions: <n>` or `answered before: <n>`, or `commit` refuses with `removes what the pull request adds:`, run:
+Whenever `items` or `compare` prints `open decisions: <n>`, or `commit` refuses with `removes what the pull request adds:`, run:
 
 ```
 fix-run.sh decisions "$RUN"
 ```
 
-Show the user each decision it prints, as quoted data, with its options and every address its choice would remove, and ask. A finding printed under `answered before:` is no new question: show the user its text and their earlier answer, and say that the answer stands unless they say otherwise. It may be another finding than the one they answered, so show it also when the loop stopped. Then wait. Take the answer only from the user's own new message; never choose for them, not even an option a finding recommends ([Decisions](write-path.md#decisions)). Record each answer in the user's words, with one `--remove` for each address they agreed to lose, and `--keep-inputs` for an item with the note about a generated wrapper when the answer changes no input:
+Show the user each decision it prints, as quoted data, with its options and every address its choice would remove, and ask. With a `before |` line the user answered a finding of the same rule in the same file, and this one may be another: show the words of both and offer the earlier answer as one choice, `the same answer as before`, beside the options of the finding. Never take it without the user; when they choose it, record its words as the `--choice`. A `same words again` line of `compare` needs no answer: tell the user in one line and go on. Then wait. Take the answer only from the user's own new message; never choose for them, not even an option a finding recommends ([Decisions](write-path.md#decisions)). Record each answer in the user's words, with one `--remove` for each address they agreed to lose, and `--keep-inputs` for an item with the note about a generated wrapper when the answer changes no input:
 
 ```
 fix-run.sh decide "$RUN" --item <id> --choice "<the user's words>" [--remove <address>]... [--keep <address>]... [--keep-inputs]
@@ -130,7 +130,7 @@ Start one subagent with the `terraform-module-reviewer` skill, read-only. Its wo
 fix-run.sh compare "$RUN" --round <n> --findings "$RUN/rounds/<n>/findings.json"
 ```
 
-It prints the local verdict, the open count, each introduced tuple as `new or rated higher, and the fix may be the cause:`, each `unattributed:` finding, each finding on code the fix left byte-identical, as `already in the pull request:` or `on code the fix did not change; the cause may be the fix:`, and the loop decision of [Loop](write-path.md#loop). The verdict, the open set and the loop read only the findings the fix could have caused, as [Fingerprints and the Local Verdict](write-path.md#fingerprints-and-the-local-verdict) says. When it prints `open decisions:`, make the [decision](#decisions) step. When it says the next round may start, go back to Step 7. When it says stop, go to Step 9b. `every blocking item has the user's answer` is such a stop: a round would change nothing.
+It prints the local verdict, the open count, each introduced tuple as `new or rated higher, and the fix may be the cause:`, each `unattributed:` finding, each finding on code the fix left byte-identical, as `already in the pull request:` or `on code the fix did not change; the cause may be the fix:`, and the loop decision of [Loop](write-path.md#loop). The verdict, the open set and the loop read only the findings the fix could have caused, as [Fingerprints and the Local Verdict](write-path.md#fingerprints-and-the-local-verdict) says. When it prints `open decisions:`, make the [decision](#decisions) step. When it says the next round may start, go back to Step 7. When it says stop, go to Step 9b, but first, when it printed `open for a new run:`, show the user each finding under that line in its own words and say that no answer of theirs covers it and that a new run asks about it: do this before the gate.
 
 ## Step 9b
 
