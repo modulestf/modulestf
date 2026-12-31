@@ -902,6 +902,8 @@ cmd_verify() {
       --prefix "$PREFIX" > "$RUN/state/verify.out" 2>&1 || fail "verify-pass.sh run failed (state/verify.out)"
   fi
   note verify ran
+  # What stands in the way on this machine, such as a terraform that is only a shim: for the user, never the record
+  if [ "$outside" = true ]; then grep '^verify-pass.sh: ' "$RUN/state/verify-outside.out"; else grep '^verify-pass.sh: ' "$RUN/state/verify.out"; fi | sort -u | head -n 3
   jq -r '"verify: " + ([.dirs[] | if .reason != "verified" then .reason
       elif .head.record == "code-result" then (if .head.validate == 0 then "validate passed" else "validate failed" end)
       else .head.record end] | group_by(.) | map("\(length) \(.[0])") | join(", ") | if . == "" then "no example" else . end)' "$RUN/verify.json"
@@ -1949,7 +1951,24 @@ cmd_cleanup() { # github-io.md, Cleanup; the runner's Docker objects first when 
   case "$rid" in
     '' | *[!a-z0-9]*) ;;
     *) docker rm -f "plan-runner-$rid" "plan-proxy-init-$rid" "plan-proxy-plan-$rid" > /dev/null 2>&1
-       docker volume rm "plan-work-$rid" "plan-saved-$rid" > /dev/null 2>&1
+       # After SIGKILL the runner's private directory still holds the exact
+       # names it registered before creation. Release slot mounts first.
+       (
+         set +f
+         for d in "$RUN"/plan-runner.??????; do
+           [ -d "$d" ] && [ ! -L "$d" ] && [ "$(basename "$d" | tr -dc '[:alnum:]' | tr '[:upper:]' '[:lower:]')" = "$rid" ] || continue
+           for k in 2 3 4 5 6 7 8; do
+             docker rm -f "plan-runner-$rid-$k" "plan-proxy-plan-$rid-$k" > /dev/null 2>&1
+             docker network rm "plan-int-$rid-$k" > /dev/null 2>&1
+           done
+           for mark in "$d"/volume.*; do
+             name=${mark##*/volume.}
+             [[ "$name" =~ ^plan-saved-$rid-[1-9][0-9]*-(plan|base-plan|diff-plan|mixed-plan|base-show|head-show)$ ]] &&
+               docker volume rm "$name" > /dev/null 2>&1
+           done
+         done
+       )
+       docker volume rm "plan-work-$rid" > /dev/null 2>&1
        docker network rm "plan-int-$rid" "plan-ext-$rid" > /dev/null 2>&1 ;;
   esac
   rid="$(cat "$RUN/tests-record/run-id.txt" 2> /dev/null)"

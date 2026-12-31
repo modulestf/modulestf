@@ -9,6 +9,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/depth-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
 [ -z "${KEEP:-}" ] || echo "kept: $TMP" >&2
@@ -147,10 +148,14 @@ jq '.extra = 1' "$L1" > "$RUN/v-key.json"; verify "$RUN/v-key.json"
 check "verify: an unknown key is refused" "$([ "$ST" = 2 ]; echo $?)"
 jq '.depth = "shallow"' "$L1" > "$RUN/v-val.json"; verify "$RUN/v-val.json"
 check "verify: an unknown value is refused" "$([ "$ST" = 2 ]; echo $?)"
-printf 'later\n' > "$C/later.md"; G -C "$C" add -A; G -C "$C" commit -qm later
-t_vhead() { verify "$L1"; [ "$ST" = 1 ] && printf '%s' "$MSG" | grep -qF 'the head moved'; }
+t_vhead() {
+  printf 'later\n' > "$C/later.md"
+  G -C "$C" add -A && G -C "$C" commit -qm later || return 1
+  verify "$L1"
+  G -C "$C" reset -q --hard "$HEADSHA" || return 1
+  [ "$ST" = 1 ] && printf '%s' "$MSG" | grep -qF 'the head moved'
+}
 t_vhead; check "verify: a moved head aborts" $?
-G -C "$C" reset -q --hard "$HEADSHA"
 verify "$L1"; check "verify: back at the head it passes again" "$([ "$ST" = 0 ]; echo $?)"
 
 # --- Escalate.
@@ -330,15 +335,56 @@ t_lazy() {
 t_lazy; check "a missing base on a partial clone: no lazy fetch" $?
 
 # --- Negative self-check: each mutation of a temp copy must make its named case fail.
+guard="$TMP/mutation-guard"
+mkdir -p "$guard/original" "$guard/copy"
+printf 'true\n' > "$guard/original/sample.sh"
+printf 'def sample: true;\n' > "$guard/original/sample.jq"
+printf 'sub sample { return 1; }\n' > "$guard/original/sample.pl"
+printf 'original\n' > "$guard/original/sample.txt"
+guard_refuses() { # description, expected diagnostic, mutation, file
+  local msg status
+  cp "$guard/original/$4" "$guard/copy/$4"
+  msg="$(mutate_files "$1" "$3" "$guard/original" "$guard/copy" "$4" 2>&1)"; status=$?
+  check "mutation guard: $1" "$([ "$status" = 1 ] && [[ "$msg" == *"($2)"* ]]; echo $?)"
+}
+guard_refuses "unchanged" "unchanged mutant" 's/absent/false/' sample.sh
+guard_refuses "empty" "empty mutant: sample.sh" 's/.*//s' sample.sh
+guard_refuses "invalid Bash" "mutant does not parse: sample.sh" 's/true/if/' sample.sh
+guard_refuses "invalid jq" "mutant does not parse: sample.jq" 's/true//' sample.jq
+guard_refuses "invalid Perl mutant" "mutant does not parse: sample.pl" 's/return 1;/return ( ;/' sample.pl
+guard_refuses "unsupported extension" "unsupported mutant extension: sample.txt" 's/original/modified/' sample.txt
+guard_refuses "invalid Perl substitution" "mutation command failed" 's/[' sample.sh
+guard_refuses "undeclared Perl variable" "mutation command failed" 's/true/$v/' sample.sh
+guard_refuses "uninitialized Perl sort variable" "mutation command failed" 's/true/true$b/' sample.sh
+cp "$guard/original/sample.sh" "$guard/copy/sample.sh"
+msg="$(check_mutant comparison "$guard/missing" "$guard/copy/sample.sh" 2>&1)"; s=$?
+check "mutation guard: a comparison error is refused" \
+  "$([ "$s" = 1 ] && [[ "$msg" == *'(cannot compare mutant: sample.sh)'* ]]; echo $?)"
+
+control_probe() {
+  control_calls=$((control_calls + 1))
+  [ "$1" = pass ]
+}
+t_control_cache() (
+  local control_calls=0 fails=0
+  mutation_control "first pass" control_probe pass &&
+    mutation_control "cached pass" control_probe pass || return 1
+  { mutation_control "first failure" control_probe fail; [ $? = 1 ]; } > "$guard/failure.log" || return 1
+  { mutation_control "cached failure" control_probe fail; [ $? = 1 ]; } > "$guard/cached.log" || return 1
+  [ "$control_calls" = 2 ] && [ "$fails" = 1 ] && [ ! -s "$guard/cached.log" ] &&
+    rg -qxF 'FAIL self-check: first failure (original case control_probe failed)' "$guard/failure.log"
+)
+t_control_cache; check "mutation guard: a failing control is reported and both results are cached by arguments" $?
+
 mutate() { # name, perl substitution, case function
   local d="$TMP/mut-$oc"; oc=$((oc + 1)); mkdir -p "$d"; cp "$REF/depth.sh" "$REF/render-comment.jq" "$REF/facts-resolve.sh" "$d/"
-  perl -0pi -e "$2" "$d/depth.sh" "$d/render-comment.jq"
-  if cmp -s "$d/depth.sh" "$REF/depth.sh" && cmp -s "$d/render-comment.jq" "$REF/render-comment.jq"; then
-    check "self-check: $1 (the mutation changed nothing)" 1; return
-  fi
-  local keep="$DS" before="$fails"; DS="$d/depth.sh"
+  local DS="$d/depth.sh"
+  mutation_control "$1" "$3" || return 1
+  mutate_files "$1" "$2" "$REF" "$d" depth.sh render-comment.jq ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  local before="$fails"
   "$3" > /dev/null 2>&1; local s=$?
-  DS="$keep"; fails="$before"
+  fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 mutate "the diff hash without --binary" 's/ --binary "\$2"/ "\$2"/' t_bind
@@ -356,7 +402,7 @@ mutate "a refused version report run anyway" 's/case "\$FACTS_STATE" in ok \| ol
 mutate "an old binary with no version report refused" 's/ok \| old\) facts=/ok) facts=/' t_vold
 mutate "the output cap dropped" 's/facts_run "\$deadline" "\$CAP"/facts_run "\$deadline" 999999999/' t_cap
 mutate "standard error of the report kept in its output" 's/FACTS_RUN_NOERR=1 //' t_bind
-mutate "a missing classifier not raised" 's/\|\| raise="\$\(jq -c .\. \+ \["deep-classifier-unavailable"\]. <<< "\$raise"\)"\n//' t_noclass
+mutate "a missing classifier not raised" 's/\|\| raise="\$\(jq -c .\. \+ \["deep-classifier-unavailable"\]. <<< "\$raise"\)"/|| :/' t_noclass
 mutate "an empty affected output accepted" 's/ and \. != \{\}//' t_affempty
 mutate "a failed git diff hashed" 's/> "\$f" 2> \/dev\/null && h=/> "\$f" 2> \/dev\/null; h=/' t_brokendiff
 mutate "a schema_version in the report refused" 's/if \$bound then keys else keys - \["schema_version"\] end/keys/' t_sv1

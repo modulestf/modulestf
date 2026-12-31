@@ -323,7 +323,8 @@ leftover() { # ids...: prints each of those runs' containers, networks and volum
       docker network inspect "$n" > /dev/null 2>&1 && echo "network $n"
     done
     docker volume inspect "plan-work-$id" > /dev/null 2>&1 && echo "volume plan-work-$id"
-    docker volume inspect "plan-saved-$id" > /dev/null 2>&1 && echo "volume plan-saved-$id"
+    docker volume ls --format '{{.Name}}' | awk -v id="$id" '
+      $0 ~ ("^plan-saved-" id "-[0-9]+-(plan|base-plan|diff-plan|mixed-plan|base-show|head-show)$") { print "volume " $0 }'
     for n in "test-runner-$id" "test-proxy-$id"; do
       docker container inspect "$n" > /dev/null 2>&1 && echo "container $n"
     done

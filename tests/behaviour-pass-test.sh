@@ -9,6 +9,7 @@
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$SRC/tests/helpers/mutations.sh" || { echo "FAIL cannot load the mutation helper"; exit 1; }
 REF="$SRC/.agents/skills/terraform-module-pr-review/references"
 BP="$REF/behaviour-pass.sh"
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/behaviour-pass-test.XXXXXX")" && pwd -P)" && [ -n "$TMP" ] || { echo "FAIL no temporary directory"; exit 1; }
@@ -854,8 +855,8 @@ t_pd_dirs() { local SCHEMA="$TMP/schema-u.json"; setup
                    {path: "modules/c/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-023"]},
                    {path: "modules/d/variables.tf", change_kind: "modified", inert: false, trigger_ids: ["T-024"]}]' "$TMP/behaviour-unex.json" > "$TMP/behaviour.out"
   jq '. + [{filename: "modules/a/main.tf", status: "modified"}, {filename: "modules/b/variables.tf", status: "modified"},
-    {filename: "modules/c/variables.tf", status: "modified"}, {filename: "modules/d/variables.tf", status: "modified"}]' "$TMP/files-unex.json" > "$TMP/files-dirs.json"
-  local keep="$MOD"; MOD="$UMOD"; DIFF="$TMP/files-dirs.json" classify; MOD="$keep"
+    {filename: "modules/c/variables.tf", status: "modified"}, {filename: "modules/d/variables.tf", status: "modified"}]' "$TMP/files-unex.json" > "$TMP/files-plan-dirs.json"
+  local keep="$MOD"; MOD="$UMOD"; DIFF="$TMP/files-plan-dirs.json" classify; MOD="$keep"
   [ "$(bash "$BP" diff-dirs --out "$O")" = "$(printf '.\nmodules/b\nmodules/c')" ] \
     && [ "$(bash "$BP" diff-dirs --out "$O" --prefix mods/x/)" = "$(printf 'mods/x\nmods/x/modules/b\nmods/x/modules/c')" ]; }
 t_pd_dirs; check "identical: diff-dirs prints the directories of the closed list and of the variables the change adds, repository-relative" $?
@@ -1494,12 +1495,13 @@ t_wr_render; check "wrappers render: a run whose only trigger is a derived wrapp
 mn=0
 wmutate() { # name, perl substitution, case function [, file mutated, behaviour-pass.sh by default]
   mn=$((mn + 1)); local d="$TMP/wmut-$mn"; mkdir -p "$d"
+  mutation_control "$1" "$3" || return 1
   cp "$REF/behaviour-pass.sh" "$REF/wrapper-derive.pl" "$REF/facts-resolve.sh" "$REF/module-files.jq" "$d/"
-  local f="${4:-behaviour-pass.sh}"; perl -0pi -e "$2" "$d/$f"
-  if cmp -s "$d/$f" "$REF/$f"; then check "self-check: $1 (the mutation changed nothing)" 1; return; fi
-  local keep="$BP" before="$fails"; BP="$d/behaviour-pass.sh"
+  mutate_files "$1" "$2" "$REF" "$d" "${4:-behaviour-pass.sh}" ||
+    { check "self-check: $1 (invalid mutation)" 1; return 1; }
+  local BP="$d/behaviour-pass.sh" before="$fails"
   "$3" > /dev/null 2>&1; local s=$?
-  BP="$keep"; fails="$before"
+  fails="$before"
   check "self-check: $1 is caught" "$([ "$s" != 0 ]; echo $?)"
 }
 # Claim scopes: the record line of a scoped claim names what the scope leaves out.
