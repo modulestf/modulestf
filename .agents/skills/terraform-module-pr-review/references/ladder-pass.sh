@@ -124,6 +124,8 @@ errline() { # file: first non-empty line of a sandbox error, control characters 
 RUN_PL='
 use strict; use warnings; no warnings "exec"; use POSIX qw(:sys_wait_h setpgid);
 my ($dir, $t, $cap, $mem, $out, $blocks, @cmd) = @ARGV;
+# Emptied before the command starts: the first poll must not count what an earlier command left there
+for my $f ($out, "$out.err") { open my $h, ">", $f or exit 70 }
 my $anchor = fork // exit 70;
 # The anchor ends its group when the runner is gone, so a killed pass leaves no command behind.
 if (!$anchor) { my $pp = getppid; setpgid(0, 0); while (1) { sleep 1; kill "KILL", 0 if getppid != $pp } }

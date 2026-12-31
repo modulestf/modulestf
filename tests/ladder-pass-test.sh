@@ -532,7 +532,11 @@ check "the runner stops a command at its timeout" "$([ "$(rp 1 1000 sleep 30)" =
 check "the runner stops a command at its output cap" "$([ "$(rp 10 1000 sh -c 'while :; do echo xxxxxxxxxxxxxxxx; done')" = 125 ] && [ "$(wc -c < "$TMP/r.out" | tr -d ' ')" -le 1000 ]; echo $?)"
 rover() { [ "$(rp 10 1000 sh -c 'head -c 1200 /dev/zero')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 610 /dev/zero; head -c 610 /dev/zero >&2')" = 125 ] && [ "$(rp 10 1000 sh -c 'head -c 500 /dev/zero; head -c 500 /dev/zero >&2')" = 0 ]; }
 rover; check "the runner refuses output over the cap of a command that ended at once, both streams counted together" $?
+# Output an earlier command left at the same path is not this one's: a child held back before it opens its files
+rstale() { sed 's/^  setpgid(0, \$anchor) or/  select undef, undef, undef, 0.4; setpgid(0, $anchor) or/' "$1" > "$TMP/run.pl"; head -c 900 /dev/zero > "$TMP/r.out"; cp "$TMP/r.out" "$TMP/r.out.err"; [ "$(rp 10 1000 true)" = 0 ]; }
 cp "$TMP/run.pl" "$TMP/run.keep"
+rstale "$TMP/run.keep"; check "the runner does not count what an earlier command left at its output path" "$([ $? = 0 ] && ! cmp -s "$TMP/run.keep" "$TMP/run.pl"; echo $?)"
+grep -v '^for my \$f (.*open my \$h' "$TMP/run.keep" > "$TMP/run.old"; check "the mutation that leaves it there is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.old" && ! rstale "$TMP/run.old"; echo $?)"
 grep -v '^\$rc = 125 if ' "$TMP/run.keep" > "$TMP/run.pl"; check "the mutation that looks at the cap only while the command runs is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
 perl -pe 's/\(-s \$out \/\/ 0\) \+ \(-s "\$out\.err" \/\/ 0\) > \$cap/(-s \$out \/\/ 0) > \$cap || (-s "\$out.err" \/\/ 0) > \$cap/' "$TMP/run.keep" > "$TMP/run.pl"
 check "the mutation that counts each stream alone is caught" "$(! cmp -s "$TMP/run.keep" "$TMP/run.pl" && ! rover; echo $?)"
