@@ -127,7 +127,7 @@ The guards for Terraform floors in examples, undemonstrated features and identic
 
 - An exact file match counts only in that file's directory. Only an exact file match can name the provider trigger for the exception below.
 - A directory with a known file anywhere below it counts in that directory and its descendants. Match whole path segments.
-- Under a module root prefix, a path that starts with the prefix and a slash counts in every directory, even when the module has a nested file of that name: it can also be a path of the repository.
+- Under a module root prefix, a path that starts with the prefix and a slash, the prefix itself and a directory above it count in every directory, even when the module has a nested file or directory of that name: each can also be a path of the repository.
 - Every other path, including `.`, counts in every directory. Keep the finding as written in the comment.
 
 ### Terraform floors in examples

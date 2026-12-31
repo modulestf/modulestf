@@ -3632,7 +3632,18 @@ t_ux_compat_prefix() {
   done
 }
 ordinary_case "undemonstrated: a compat path that starts with the module root prefix stops the clearing everywhere" t_ux_compat_prefix
-mutate "a path under the prefix read as the nested file" 's/if \$root != "" and \(\$path \| startswith\(\$root\)\) then \{\}\n\s+elif/if/' t_ux_compat_prefix
+mutate "a path under the prefix read as the nested file" 's/if \$root != "" and [^\n]* then \{\}\n\s+elif/if/' t_ux_compat_prefix
+# The prefix itself and a directory above it name the root too, or a nested directory of the module.
+t_ux_compat_prefix_dir() {
+  local p r; r="$(RUX cq '.behaviour.triggers += [("a", "b") as $d | (.behaviour.triggers[0] | .id = (if $d == "a" then "T-003" else "T-004" end) | .file = "modules/\($d)/main.tf" | .state = "inert" | del(.unexercised))]')"
+  for p in "modules/b 7" "modules/a 4" "modules 4"; do
+    render "$(cmpx compat.expression-behaviour-changed LOW "${p% *}")" "$(host uxcq '.prefix = "modules/a"')" "" "$r"
+    [ "$ST" = 0 ] && [ "$(rule)" = "${p#* }" ] || return 1
+  done
+}
+ordinary_case "undemonstrated: a compat path that is the module root prefix or a directory above it stops the clearing everywhere" t_ux_compat_prefix_dir
+mutate "the prefix itself read as a nested directory" 's/ or \(\$root \| startswith\(\$path \+ "\/"\)\)//' t_ux_compat_prefix_dir
+mutate "a directory above the prefix read as a nested directory" 's/\(\$root \| startswith\(\$path \+ "\/"\)\)/(\$root == \$path + "\/")/' t_ux_compat_prefix_dir
 t_ux_one() { render "$NONE" "" "" "$(RUX o '.behaviour.triggers[1] |= del(.unexercised)')"; [ "$(rule)" = 4 ] && grep -qF 'Not demonstrated: `main.tf:266`' "$O/comment.md" && grep -qE '^- Behaviour change at `main\.tf:267`' "$O/comment.md"; }
 if ordinary_cases; then
   t_ux_one; check "undemonstrated: each trigger is read alone; an unmarked one beside a marked one stays an unknown" $?
