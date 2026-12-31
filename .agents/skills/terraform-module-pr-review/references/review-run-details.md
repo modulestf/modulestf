@@ -47,7 +47,7 @@ With a profile and no plan record, `plan` writes `plan pass did not run: refused
 - `plan --not-run` runs no plan pass, with or without a profile, and writes `coverage.json` with every example not planned for `plan pass not run: <token>`. At light the reason stays `plan pass skipped at light depth`, since the pass is out of scope there. `ladder` then runs as after any plan: the ladder levels get coverage with no planned example, and the behaviour and claims evaluation still run, so their evidence is kept.
 - `ladder --not-run` runs neither the ladder levels nor the evaluation, and writes the behaviour object `{status: "not-run", reason: "ladder not run: <token>"}` and the record line `behaviour: not run: ladder not run: <token>`. A ladder whose levels alone cannot run needs no token: it leaves no ladder record and the evaluation runs, every trigger that needs a level then not verified.
 
-The render reads a plan not run as examples not planned with that reason, and a ladder not run as a behaviour step that did not run. Each is an unknown at rule 4 of [verdict.md](verdict.md#the-ladder), even for an inert change or one whose behaviour triggers are all inert: never approve and never approve with nits. `host-pass.sh accept --run <run file>` reads the run file the same way ([host-pass.md](host-pass.md#incremental-review)).
+The render reads a plan not run as examples not planned with that reason, and a ladder not run as a behaviour step that did not run. Each is an unknown at rule 4 of [verdict.md](verdict.md#the-ladder), even for an inert change or one whose behaviour triggers are all inert: never approve and never approve with nits.
 
 ## Owner Decisions
 
