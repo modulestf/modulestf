@@ -48,8 +48,12 @@ tmp_root="$(CDPATH= cd -- "${TMPDIR:-/tmp}" 2> /dev/null && pwd -P)" && [ -n "$t
 d="" # the probe's run directory while it exists
 cleanup() { [ -z "$d" ] || { chmod -R u+w "$d" 2> /dev/null; rm -rf -- "$d"; }; d=""; }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The probe runs in the background and is waited for, so these traps run at once and not when it ends. Its
+# supervisor, $!, the one background job of this script, ends the probe's group on TERM before itself.
+probing="" # set while the probe runs
+stop() { trap '' INT TERM; [ -z "$probing" ] || [ -z "${!-}" ] || { kill -TERM "$!"; wait "$!"; } 2> /dev/null; exit "$1"; }
+trap 'stop 130' INT
+trap 'stop 143' TERM
 
 fails=0
 NL=$'\n'
@@ -60,9 +64,11 @@ note() { echo "note $1: $2"; fixes "$3"; }
 # seconds, command...: the command in its own process group, the whole group ended at the time
 # limit, which then exits 124, or on INT or TERM. Always perl, never timeout: GNU timeout moves
 # itself and the command out of the terminal's foreground group, where Ctrl-C does not reach them.
-limit() {
-  perl -e 'use POSIX qw(setpgid WNOHANG); my $s = shift; my $pid = fork; defined $pid or exit 125;
-    if (!$pid) { setpgid(0, 0); exec @ARGV or POSIX::_exit(127) }
+LIMIT=(perl -e 'use POSIX qw(:signal_h setpgid WNOHANG); my $s = shift;
+    # Held back until the handlers are set: a signal in between would leave the command without its parent.
+    my $sigs = POSIX::SigSet->new(SIGINT, SIGTERM); sigprocmask(SIG_BLOCK, $sigs);
+    my $pid = fork; defined $pid or exit 125;
+    if (!$pid) { setpgid(0, 0); $SIG{$_} = "DEFAULT" for qw(INT TERM); sigprocmask(SIG_UNBLOCK, $sigs); exec @ARGV or POSIX::_exit(127) }
     setpgid($pid, $pid);
     # TERM first, so the probe removes what it made outside its run directory, then KILL within 3 seconds.
     my $end = sub { $SIG{$_} = "IGNORE" for qw(INT TERM ALRM); kill "TERM", -$pid;
@@ -72,8 +78,9 @@ limit() {
     # INT and TERM reach this parent, not the group it made: it ends that group before itself.
     $SIG{INT} = sub { $end->(130) };
     $SIG{TERM} = sub { $end->(143) };
-    alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
-}
+    sigprocmask(SIG_UNBLOCK, $sigs);
+    alarm $s; waitpid($pid, 0); alarm 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)')
+limit() { "${LIMIT[@]}" "$@"; }
 needs() { # check, tool...: 0 when each tool is installed, else the check's fixed FAIL line
   local c="$1" t; shift
   for t in "$@"; do
@@ -202,7 +209,9 @@ else
   # not end, may keep it open, and a pipe it held would keep the doctor waiting. The file is
   # opened inside the limit, so the shell's own note of a killed job stays out of it. 360
   # seconds hold the probe's sandboxed steps of 60 seconds each.
-  limit 360 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null; rc=$?
+  probing=1
+  "${LIMIT[@]}" 360 bash -c 'exec bash "$1" probe "$2" > "$2/probe.out" 2>&1 < /dev/null' bash "$HERE/ladder-pass.sh" "$d" > /dev/null 2>&1 < /dev/null &
+  wait "$!"; rc=$?; probing=""
   proven="$(grep '^sandbox proven' "$d/probe.out" 2> /dev/null | head -n 1 | cut -c1-200)"
   why="$(grep '^sandbox unproven:' "$d/probe.out" 2> /dev/null | head -n 1)"
   [ -n "$why" ] || why="$(grep -v '^canary' "$d/probe.out" 2> /dev/null | grep . | tail -n 1)"

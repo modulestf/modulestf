@@ -128,7 +128,7 @@ if [ "${PROBE:-ok}" = ok ]; then echo "canary: denied"; echo "sandbox proven ${S
 [ "${PROBE-}" = empty ] && exit 1
 [ "${PROBE-}" = status ] && { echo "sandbox proven sandbox-exec"; exit 1; }
 if [ "${PROBE-}" = tidy ]; then # what the probe made outside its run directory goes with its own TERM trap
-  : > "$STUB_LOG.sock"; trap 'rm -f "$STUB_LOG.sock"; exit 143' TERM; echo $$ > "$STUB_LOG.child"; sleep 30 > /dev/null 2>&1; exit 1
+  : > "$STUB_LOG.sock"; trap 'rm -f "$STUB_LOG.sock"; exit 143' TERM; echo $$ > "$STUB_LOG.child"; sleep 300 > /dev/null 2>&1; exit 1
 fi
 if [ "${PROBE-}" = hang ]; then # a child in the probe's process group, then a wait that holds no output
   sleep 300 > /dev/null 2>&1 &
@@ -316,34 +316,45 @@ c_facts_nofeat() { go FACTS_FEAT=flag:affected:module-root FACTS_V=v99.0.0; [ "$
 c_no_sbx_os() { go STUB_OS=FreeBSD; [ "$RC" = 1 ] && fixafter "FAIL sandbox: no sandbox for FreeBSD" "review on macOS or Linux" && ! grep -q '^probe' "$TMP/log"; }
 c_probe_empty() { go PROBE=empty; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe gave no output" "restore /usr/bin/sandbox-exec, which macOS ships" && clean; }
 c_probe_status() { go PROBE=status; [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe ended with status 1" "restore /usr/bin/sandbox-exec, which macOS ships"; }
+# seconds: waits that long for the background doctor, its status in RC; one still there is ended with its
+# supervisor and its probe, whose group is the last pid of log.child, and RC is hung.
+ended() {
+  local t="$((SECONDS + $1))" child; child="$(cat "$TMP/log.child" 2> /dev/null)"
+  while alive "$BGPID" && [ "$SECONDS" -lt "$t" ]; do sleep 0.1; done
+  if ! alive "$BGPID"; then wait "$BGPID"; RC=$?; return 0; fi
+  kill -KILL -- "-$BGPID" ${child:+"-${child##* }"} 2> /dev/null; wait "$BGPID" 2> /dev/null; RC=hung; return 1
+}
+# In the two signal cases the limit is 60 seconds and the doctor has 10 to end, so only the signal can end it.
 c_probe_tidy() { # INT, TERM and the time limit let the probe remove what it made elsewhere
-  local cp="$TMP/ty.sh" keep="$DOC" s=0 sig
-  perl -pe 's/limit 360 bash/limit 4 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  local cp="$TMP/ty.sh" keep="$DOC" s=0 sig lim
   for sig in INT TERM limit; do
+    lim=60; [ "$sig" != limit ] || lim=4
+    LIM="$lim" perl -pe 's/ 360 bash -c/ $ENV{LIM} bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
     mkskill "$TMP/ty" "$cp"; DOC="$TMP/ty/doctor.sh"; rm -f "$TMP/log.child" "$TMP/log.sock"
     go bg=1 PROBE=tidy; DOC="$keep"
     for _ in $(seq 100); do [ -s "$TMP/log.child" ] && break; sleep 0.1; done
     [ -e "$TMP/log.sock" ] || return 1
     case "$sig" in INT) kill -INT -- "-$BGPID" ;; TERM) kill -TERM "$BGPID" ;; esac
-    wait "$BGPID"; [ ! -e "$TMP/log.sock" ] || s=1
+    ended 10 && [ ! -e "$TMP/log.sock" ] && ! alive "$(cat "$TMP/log.child")" || s=1
+    case "$sig" in INT) [ "$RC" = 130 ] ;; TERM) [ "$RC" = 143 ] ;; *) [ "$RC" = 1 ] ;; esac || s=1
   done
   rm -f "$TMP/log.sock"; return "$s"
 }
-c_probe_term() { # TERM during the probe: the run directory goes with the doctor
+c_probe_term() { # TERM to the doctor's own process during the probe ends the probe, its child and the run directory at once
   local cp="$TMP/tt.sh" keep="$DOC" s=1 child
-  perl -pe 's/limit 360 bash/limit 3 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/ 360 bash -c/ 60 bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/tt" "$cp"; DOC="$TMP/tt/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=hang; DOC="$keep"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
-  kill -TERM "$BGPID"; wait "$BGPID"; RC=$?
-  [ "$RC" = 143 ] && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
-  child="$(cat "$TMP/log.child" 2> /dev/null)"; [ -z "$child" ] || kill $child 2> /dev/null
-  sleep 3 # a weakened copy leaves its probe to the limit
+  child="$(cat "$TMP/log.child" 2> /dev/null)"
+  kill -TERM "$BGPID"; ended 10
+  [ "$RC" = 143 ] && [ -n "$child" ] && ! alive $child && [ -z "$(ls -A "$TMP/tmpd")" ] && s=0
+  [ -z "$child" ] || kill $child 2> /dev/null
   return "$s"
 }
 c_probe_int() { # Ctrl-C: INT to the doctor's group ends the probe's group and the doctor at once, not at the limit
   local cp="$TMP/ti.sh" keep="$DOC" s=1 child t0
-  perl -pe 's/limit 360 bash/limit 20 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/ 360 bash -c/ 60 bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/ti" "$cp"; DOC="$TMP/ti/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=hang ${INT_WITH-}; DOC="$keep"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/log.child" ] && break; sleep 0.2; done
@@ -370,7 +381,7 @@ c_tmpdir_ro() { # refused at the start, before any check line
 }
 c_probe_timeout() { # the time limit lowered in a copy: the probe's whole process group ends with it
   local cp="$TMP/to.sh" keep="$DOC" t0=$SECONDS s=1 child
-  perl -pe 's/limit 360 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/ 360 bash -c/ 2 bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/to" "$cp"; DOC="$TMP/to/doctor.sh"; rm -f "$TMP/log.child"
   go PROBE=hang; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
   [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
@@ -390,7 +401,7 @@ chmod 755 "$TMP/t/gnutimeout/timeout"
 c_timeout_unused() { go with=gnutimeout; [ "$RC" = 0 ] && has "doctor: ready" && ! grep -q '^timeout used' "$TMP/log"; }
 c_probe_orphan() { # a probe child in a process group of its own holds stdout open: the doctor still ends at the limit
   local cp="$TMP/po.sh" keep="$DOC" s=1 child
-  perl -pe 's/limit 360 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/ 360 bash -c/ 2 bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/po" "$cp"; DOC="$TMP/po/doctor.sh"; rm -f "$TMP/log.child"
   go bg=1 PROBE=orphan; DOC="$keep"
   for _ in $(seq 100); do grep -q '^doctor: ' "$TMP/out" && break; sleep 0.2; done
@@ -402,7 +413,7 @@ c_probe_orphan() { # a probe child in a process group of its own holds stdout op
 }
 c_probe_deaf() { # TERM ignored: the limit ends the probe all the same
   local cp="$TMP/pd.sh" keep="$DOC" t0=$SECONDS s=1 child
-  perl -pe 's/limit 360 bash/limit 2 bash/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
+  perl -pe 's/ 360 bash -c/ 2 bash -c/' "$DOC" > "$cp"; cmp -s "$cp" "$DOC" && return 1
   mkskill "$TMP/pd" "$cp"; DOC="$TMP/pd/doctor.sh"; rm -f "$TMP/log.child"
   go PROBE=deaf; DOC="$keep"; child="$(cat "$TMP/log.child" 2> /dev/null)"
   [ "$RC" = 1 ] && fixafter "FAIL sandbox: probe timed out" "restore /usr/bin/sandbox-exec, which macOS ships" &&
@@ -644,6 +655,9 @@ mutate "an unresolved TMPDIR taken" 's/\|\| die "TMPDIR is not a writable direct
 # A case that skips passes; its mutation runs only where the case runs.
 [ "$(id -u)" = 0 ] || mutate "a TMPDIR that is not writable taken" 's/ &&\n  \[ -w "\$tmp_root" \] \|\|/ ||/' c_tmpdir_ro
 mutate "a probe killed before it can clean up" 's/kill "TERM", -\$pid;/kill "KILL", -\$pid;/' c_probe_tidy
+mutate "the probe's supervisor in the foreground" 's/(probe "\$2" > [^\n]*) &\n  wait "\$!"; rc=/$1; rc=/' c_probe_tidy
+mutate "a signal to the doctor not passed on to the supervisor" 's/kill -TERM "\$!"; //' c_probe_term
+mutate "the supervisor not waited for after the signal" 's/(kill -TERM "\$!";) wait "\$!";/$1/' c_probe_tidy
 mutate "no INT handler in limit" 's/^    \$SIG\{INT\} = sub[^\n]*\n//m' c_probe_int
 mutate "the probe given a run directory of another shape" 's/\/pr-review\.XXXXXX/\/doctor.XXXXXX/' c_probe_dir
 mutate "the probe directory kept" 's/rm -rf -- "\$d"; \}; d=""; \}/:; }; d=""; }/' c_probe_dir
@@ -661,7 +675,7 @@ mutate "an empty, . or .. install segment taken" 's/^  case "\$install\/" in[^\n
 mutate "a multi-line gh api user answer taken" 's/^    case "\$id" in[^\n]*\n//m' c_gh_multiline
 mutate "a timeout on PATH taken" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_timeout_unused
 [ -z "$GNU_TIMEOUT" ] || mutate "GNU timeout taken, out of the foreground group" 's/^limit\(\) \{\n/limit() {\n  if command -v timeout > \/dev\/null 2>&1; then timeout -k 2 "\$@"; return; fi\n/m' c_probe_int_timeout
-mutate "the probe output read through a pipe" 's/^  limit 360 bash -c [^\n]*/  out="\$(limit 360 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out"/m' c_probe_orphan
+mutate "the probe output read through a pipe" 's/^  "\$\{LIMIT\[@\]\}" 360 bash -c [^\n]*\n  wait "\$!"; rc=\$\?;/  out="\$(limit 360 bash "\$HERE\/ladder-pass.sh" probe "\$d" 2>&1)"; rc=\$?; printf "%s\\n" "\$out" > "\$d\/probe.out";/m' c_probe_orphan
 mutate "the exit status ignores failures" 's/^echo "doctor: \$fails check\(s\) failed"; exit 1$/echo "doctor: \$fails check(s) failed"; exit 0/m' c_git
 mutate "a bash below the minimum taken" 's/else bad bash "\$\{v:-not installed\}/else note bash "\${v:-not installed}/' c_bash_old
 mutate "the jq presence dropped" 's/^if ! command -v jq > \/dev\/null 2>&1; then bad jq "not installed" "\$\(pkg jq jq jq\)"\nelif/if/m' c_jq_missing
