@@ -1,3 +1,12 @@
+# [0.28.0](https://github.com/modulestf/modulestf/compare/v0.27.1...v0.28.0) (2026-12-31)
+
+
+### Features
+
+* **pr-fix:** Hand the user's decisions on and let them decide on findings beside the fix ([#409](https://github.com/modulestf/modulestf/issues/409)) ([ca147bf](https://github.com/modulestf/modulestf/commit/ca147bf8c2b3c7c0807647bc9f4f511d7f64d4f6)), closes [#392](https://github.com/modulestf/modulestf/issues/392) [o/r#7](https://github.com/o/r/issues/7) [o/r#7](https://github.com/o/r/issues/7)
+
+
+
 ## [0.27.1](https://github.com/modulestf/modulestf/compare/v0.27.0...v0.27.1) (2026-12-31)
 
 
