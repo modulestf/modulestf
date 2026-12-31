@@ -109,6 +109,12 @@ def check_one($id; $reg; $refuted; $vequal):
     ( (required_keys - keys)[] | viol($id; .; "missing") ),
     ( if has("id") then bad((.id | type == "string" and test("^F-[0-9]{3,}$") | not); $id; "id"; "not of the form F-001") else empty end ),
     ( if has("file") then bad((.file | plain_path | not); $id; "file"; "not a path relative to the module root, or `.`, with no backtick or control character") else empty end ),
+    # The checker has no host prefix. A nested path can be right, so ask the reviewer to check it.
+    ( if (.file | plain_path and . != "." and (split("/") | any(. == "" or . == "."))) then
+        viol($id; "file"; "remove empty and dot segments and write the path from the module root")
+      elif (.file | plain_path and contains("/")) and (.rule_id | type == "string" and startswith("compat.")) then
+        note($id; "file"; "check that the path starts at the module root. Omit the repository path to that root")
+      else empty end ),
     ( if has("line") then bad((.line == null or (.line | nat and . > 0) | not); $id; "line"; "neither null nor a 1-based line number") else empty end ),
     text_check($id; "summary"; summary_cap),
     text_check($id; "suggested_fix"; fix_cap),

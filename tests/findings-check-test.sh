@@ -94,6 +94,8 @@ differential "a field outside the schema" '.[0].remediation = "x"' no 1
 differential "a line of 0" '.[0].line = 0' no 1
 differential "a line that is a string" '.[0].line = "3"' no 1
 differential "an absolute file" '.[0].file = "/etc/passwd"' no 1
+differential "dot segments in a file" '.[0].file = "././main.tf"' yes 1
+differential "an empty segment in a file" '.[0].file = "modules//main.tf"' yes 1
 differential "a file that climbs out" '.[0].file = "../x.tf"' no 1
 differential "a file with a backtick" '.[0].file = "a`b.tf"' no 1
 differential "an id of the wrong form" '.[0].id = "F-1"' no 1
@@ -463,6 +465,16 @@ mutate "the explains shape test dropped" 's/bad\(\(\.explains \| type == "array"
   'rejects "$fex1"'
 mutate "the digest test dropped" 's/bad\(\(\.evidence_digest \| digest \| not\)/bad(false/' \
   'rejects "$fex2"'
+fdots="$(listf m-dots '.[0].file = "././main.tf"')"
+fslash="$(listf m-slash '.[0].file = "modules//main.tf"')"
+fnested="$(listf m-nested '.[0] |= (.rule_id = "compat.provider-floor-raised" | .severity = "LOW" | .file = "modules/x/main.tf")')"
+nested_advice() {
+  [ "$(rc_of checker "$fnested")" = 0 ] && rg -Fq 'note F-001 file: check that the path starts at the module root' <<< "$(said "$fnested")"
+}
+nested_advice; check "a nested compatibility path gets advice to omit the repository prefix" $?
+mutate "dot segments passed" 's/any\(\. == "" or \. == "\."\)/any(. == "")/' 'rejects "$fdots"'
+mutate "empty segments passed" 's/any\(\. == "" or \. == "\."\)/any(. == ".")/' 'rejects "$fslash"'
+mutate "nested path advice dropped" 's/elif \(\.file \| plain_path and contains/elif false and (.file | plain_path and contains/' nested_advice
 mutate "the path test dropped" 's/bad\(\(\.file \| plain_path \| not\)/bad(false/' \
   'rejects "$fpath"'
 mutate "the exit status on violations dropped" 's/if \[ "\$nviol" != 0 \]; then exit 1; fi/if [ "$nviol" != 0 ]; then exit 0; fi/' \

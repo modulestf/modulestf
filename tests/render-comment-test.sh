@@ -3532,8 +3532,8 @@ mutate "any category cleared" 's/and \(\[\.category, \(\.also_categories \/\/ \[
 mutate "a literal argument change cleared" 's/def demo_categories: \["dynamic-block-change"/def demo_categories: ["literal-argument-change", "dynamic-block-change"/' t_ux_lit
 mutate "the merged categories not read" 's/\[\.category, \(\.also_categories \/\/ \[\]\)\[\]\] - demo_categories/[.category] - demo_categories/' t_ux_also
 mutate "a triage run accepted" 's/\(\(\$run\.triage \| not\) and \$run\.plan_ran/(\$run.plan_ran/' t_ux_triage
-mutate "a compat finding at LOW ignored" 's/\(\.rule_id \| startswith\("compat\."\)\) and (?=\(\.file \| file_dir\) == \(\$t\.file)/(.rule_id | startswith("compat.")) and .severity != "LOW" and /' t_ux_compat_low
-mutate "only a compat finding at the same file read" 's/and \(\.file \| file_dir\) == \(\$t\.file \| file_dir\)/and .file == \$t.file/' t_ux_compat_low
+mutate "a compat finding at LOW ignored" 's/\[\.\[\] \| select\(\.rule_id \| startswith\("compat\."\)\)\n/[.[] | select(.severity != "LOW" and (.rule_id | startswith("compat.")))\n/' t_ux_compat_low
+mutate "only a compat finding at the same file read" 's/or \(\.file \| file_dir\) == \(\$t\.file \| file_dir\)/or .file == \$t.file/' t_ux_compat_low
 mutate "cleared triggers counted as gaps" 's/select\(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\), \.claims/select((ci_gated or floor_ok or same_ok) | not)), .claims/' t_ux
 mutate "cleared triggers listed as not verified" 's/select\(\.state == "unverifiable" and \(\(ci_gated or floor_ok or demo_ok or same_ok\) \| not\)\)/select(.state == "unverifiable" and ((ci_gated or floor_ok or same_ok) | not))/' t_ux
 mutate "rule 7 not reached by undemonstrated coverage" 's/ or \.undemonstrated > 0 or / or /' t_ux
@@ -3650,7 +3650,7 @@ t_pair_unex() {
     ! rg -Fq "$EQUAL_FLOOR" "$O/comment.md"
 }
 t_pair_prefix() {
-  render "$FLF" "$(host pair '.prefix = "modules/x"')" "" "$(pair_run '.prefix = "modules/x" | .floors.dirs[0].dir = .prefix
+  render "$FLF" "$(host pair '.prefix = "modules/x"')" "" "$(pair_run '.floors.dirs[0].dir = "modules/x"
     | .floors.dirs += [(.floors.dirs[0] | .dir = "." | .read = false)]')"
   [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
 }
@@ -3718,7 +3718,7 @@ ordinary_case "a new minimum keeps the gap" pair_gap '.floors.dirs[0] |= (.old_f
 ordinary_case "a removed provider keeps the gap" pair_gap '.behaviour.triggers += [(.behaviour.triggers[2] | .id = "T-004" | .constraint = "hashicorp/random" | .floor_move = "other")]'
 ordinary_case "a finding without a floor trigger keeps the gap" pair_gap '.behaviour.triggers |= .[:2]'
 ordinary_case "an unread floor also keeps unexercised changes open" pair_gap '.floors.dirs[0].read = false | .behaviour.triggers[:2] |= map(del(.identical) | .unexercised = true)'
-mutate "equal plans never count beside a raise" 's/elif beside_raise\([^\n]+/elif false/' t_pair
+mutate "equal plans never count beside a raise" 's/or beside_raise\([^\n]+/or false/' t_pair
 mutate "any compatibility rule beside equal plans" 's/ and \$compat\[0\]\.rule_id == "compat.provider-floor-raised"//' t_pair_rule
 mutate "any severity beside equal plans" 's/ and \$compat\[0\]\.severity == "LOW"//' t_pair_sev
 mutate "a second compatibility finding ignored" 's/\(\$compat \| length\) == 1/true/' t_pair_extra
@@ -3733,11 +3733,86 @@ mutate "an unjudged version change beside equal plans" 's/and all\(\$moves\[\]; 
 mutate "a major change beside equal plans" 's/\.\[0\]\[0\] == \.\[1\]\[0\] and //' t_pair_major
 mutate "a merged version change ignored beside equal plans" 's/and any\(\.category, \(\.also_categories \/\/ \[\]\)\[\]; \. == "provider-version-floor-change"\)\)\] as \$moves/and .category == "provider-version-floor-change")] as \$moves/' t_pair_merged
 mutate "the warning for equal plans dropped" 's/then \[tx\("behaviour-equal-floor"\)\]/then []/' t_pair
-mutate "an unexercised change said to have equal plans" 's/\.beside_raise and same_ok/.beside_raise/' t_pair_unex
+mutate "an unexercised change said to have equal plans" 's/; same_ok\) then \[tx\("behaviour-equal-floor"\)/; same_ok or demo_ok) then [tx("behaviour-equal-floor")/' t_pair_unex
 mutate "only one provider allowed" 's/and all\(\$moves\[\]; .floor == true\)/and (\$moves | length) == 1/' t_pair_two
 mutate "one matching floor suffices" 's/and all\(\$run.floors.dirs/and any(\$run.floors.dirs/' t_pair_orphan
 mutate "checking version moves of every directory" 's/\(\.file \| file_dir\) == \$dir\n          and any/true and any/' t_pair_other_dir
-mutate "a warning from the floor trigger itself" 's/if \. == \{\} or \$compat/if \$compat/' t_pair_none
+mutate "a warning from the floor trigger itself" 's/elif any\(\$b.triggers\[\]; demo_ok\) then/elif true then/' t_pair_none
+
+# Both the ordinary guard and the exception must see an ambiguous path.
+# Mix the two marks so an unknown on one cannot mask a cleared trigger.
+ambiguous_path() {
+  local mode r h update
+  h="$(host amb '.prefix = "modules/x"')"
+  update='.floors.dirs[0].dir = "modules/x" | .behaviour.triggers[1] |= (del(.identical) | .unexercised = true)'
+  for mode in alone beside; do
+    jq --arg file "$1" --arg mode "$mode" '(.[0] | .id = "F-002" | .rule_id = "compat.default-changed" | .file = $file) as $bad
+      | if $mode == "alone" then [$bad] else . + [$bad] end' "$FLF" > "$TMP/amb-f.json"
+    if [ "$mode" = alone ]; then r="$(pair_run "$update | del(.floors) | .behaviour.triggers |= .[:2]")"
+    else r="$(pair_run "$update")"; fi
+    render "$TMP/amb-f.json" "$h" "" "$r"
+    [ "$ST" = 0 ] && [ "$(rule)" = 4 ] &&
+      [ "$(rg -c '^- Behaviour change at ' "$O/comment.md")" = 2 ] &&
+      ! rg -Fq 'same provider version' "$O/comment.md" || return 1
+  done
+}
+t_amb_prefix() { ambiguous_path modules/x/main.tf; }
+t_amb_dots() { ambiguous_path ././main.tf; }
+t_amb_slash() { ambiguous_path modules//other/main.tf; }
+t_amb_equal() { ambiguous_path modules/x; }
+t_amb_near() {
+  render "$(cmpx compat.default-changed LOW modules/xy/main.tf)" "$(host near '.prefix = "modules/x"')" "" "$(RID near)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$IDL" "$O/comment.md"
+}
+t_amb_floor() {
+  render "$(cmpx compat.provider-floor-raised LOW modules/x/versions.tf)" "$(host nested '.prefix = "modules/x"')" "" \
+    "$(pair_run '.behaviour.triggers[].file |= "modules/x/" + . | .floors.dirs[0].dir = "modules/x/modules/x"')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && [ "$(rg -c '^- Behaviour change at ' "$O/comment.md")" = 2 ]
+}
+ordinary_case "a repeated module prefix counts against both marks with and without a raise" t_amb_prefix
+ordinary_case "dot segments count against both marks with and without a raise" t_amb_dots
+ordinary_case "an empty segment counts against both marks with and without a raise" t_amb_slash
+ordinary_case "the module prefix alone cannot name a file" t_amb_equal
+ordinary_case "an unrelated module name starting with the same letters stays separate" t_amb_near
+ordinary_case "a repeated prefix cannot supply the finding for the exception" t_amb_floor
+ordinary_case "a dot followed by an empty segment counts everywhere" ambiguous_path .//main.tf
+if ordinary_cases; then refused "a compatibility path with a parent segment" "$(cmpx compat.default-changed LOW modules/../main.tf)"; fi
+mutate "a repeated module prefix ignored" 's/ and \(startswith\(\$prefix \+ "\/"\) \| not\)//' t_amb_prefix
+mutate "a path equal to the module prefix taken" 's/\. != \$prefix and //' t_amb_equal
+mutate "a partial segment taken as the module prefix" 's/startswith\(\$prefix \+ "\/"\)/startswith(\$prefix)/' t_amb_near
+mutate "dot segments ignored by the directory guard" 's/canon_path and \(\$prefix/plain_path and (\$prefix/' t_amb_dots
+mutate "empty segments ignored by the directory guard" 's/canon_path and \(\$prefix/(plain_path and all(split("\/")[]; . != ".")) and (\$prefix/' t_amb_slash
+mutate "ambiguous paths supply the exception" 's/then \. else \.file = null end\]/then . else . end]/' t_amb_floor
+
+# The warning describes the comparison across the whole run, wherever the
+# floor moved and whether or not a compatibility finding names the move.
+t_warn_no_finding() {
+  render "$NONE" "" "" "$(pair_run .)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_warn_submodule() {
+  render "$FLF" "" "" "$(pair_run '.behaviour.triggers[:2] |= map(.file |= "modules/a/" + .)')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_warn_root() {
+  render "$FLX" "" "" "$(pair_run '.behaviour.triggers[2].file = "modules/a/versions.tf" | .floors.dirs[0].dir = "modules/a"')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && rg -Fqx "$EQUAL_FLOOR" "$O/comment.md"
+}
+t_warn_no_move() {
+  render "$NONE" "" "" "$(RID no-move)"
+  [ "$ST" = 0 ] && [ "$(rule)" = 7 ] && ! rg -Fq 'same provider version' "$O/comment.md"
+}
+t_warn_other() {
+  render "$NONE" "" "" "$(pair_run '.behaviour.triggers[2].floor_move = "other"')"
+  [ "$ST" = 0 ] && [ "$(rule)" = 4 ] && rg -Fqx "$IDL" "$O/comment.md" && ! rg -Fq 'same provider version' "$O/comment.md"
+}
+ordinary_case "a read floor raise needs no finding for the warning" t_warn_no_finding
+ordinary_case "a root raise warns beside equal plans in a submodule" t_warn_submodule
+ordinary_case "a submodule raise warns beside equal plans in the root" t_warn_root
+ordinary_case "equal plans alone give no floor warning" t_warn_no_move
+ordinary_case "a constraint change other than a raise gives no floor warning" t_warn_other
+mutate "equal plans warn with no floor change" 's/if any\(\$b\.triggers\[\]; \.floor_move == "raised"\) then/if true then/' t_warn_no_move
+mutate "any constraint change warns" 's/; \.floor_move == "raised"\) then/; .floor_move != null) then/' t_warn_other
 
 # --- Added resources (verdict.md, Added resources): a covered resource-added-or-removed trigger
 # shows the new resource plans, not that existing callers keep what they had: approve with nits at
@@ -5030,7 +5105,7 @@ t_ag_pair() {
   ag yes "$FLF" "" "$(pair_run .)" && ag no "$FLF" "" "$(pair_run '.floors.dirs[0].read = false')"
 }
 ordinary_case "accept agrees on equal plans with a read and an unread provider floor raise" t_ag_pair
-mutate_hp "accept ignores the exception" 's/elif beside_raise\([^\n]+/elif false/' t_ag_pair
+mutate_hp "accept ignores the exception" 's/or beside_raise\([^\n]+/or false/' t_ag_pair
 
 echo
 if [ "$fails" -eq 0 ]; then echo "render comment: all checks hold"; else echo "render comment: $fails failed"; exit 1; fi

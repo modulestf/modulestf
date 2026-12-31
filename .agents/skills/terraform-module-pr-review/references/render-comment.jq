@@ -603,6 +603,13 @@ def beside_raise($compat; $findings; $run; $h; $dir; $triggers):
          and all($run.floors.dirs[] | select(.dir == ($dir | repo_path($h.prefix)));
                  .read and (.provider | IN($moves[].constraint))));
 
+# Only a canonical module-relative file can confine a compatibility finding
+# to one directory or name the floor trigger. Keep the original for the body.
+def compat_files($prefix):
+  [.[] | select(.rule_id | startswith("compat."))
+   | if (.file | canon_path and ($prefix == "" or (. != $prefix and (startswith($prefix + "/") | not))))
+     then . else .file = null end];
+
 # Both marks require the whole selection and the same compatibility check. Only
 # identical can also cover an added resource, and only on its own.
 def demo_categories: ["dynamic-block-change", "unclassified-change"];
@@ -611,9 +618,10 @@ def mark_undemonstrated($findings; $run; $h):
   if . == null or .status != "ran" then . else
     (($run.triage | not) and $run.plan_ran and $run.coverage.class == "complete"
      and (($run.depth.examples_out_of_scope // []) == [])) as $whole
+    | ($findings | compat_files($h.prefix)) as $files
     | .triggers as $triggers
     | .triggers |= map(. as $t
-        | [$findings[] | select((.rule_id | startswith("compat.")) and (.file | file_dir) == ($t.file | file_dir))] as $compat
+        | [$files[] | select(.file == null or (.file | file_dir) == ($t.file | file_dir))] as $compat
         | if $whole and .state == "unverifiable" and .unexercised == true
              and ([.category, (.also_categories // [])[]] - demo_categories == [])
           then {demo: true}
@@ -622,9 +630,9 @@ def mark_undemonstrated($findings; $run; $h):
                   # A managed resource the change adds, gated on new variables alone, never merged.
                   or (.category == "resource-added-or-removed" and ((.also_categories // []) == [])))
           then {same: true} else {} end
-        | if . == {} or $compat == [] then $t + .
-          elif beside_raise($compat; $findings; $run; $h; ($t.file | file_dir); $triggers)
-          then $t + . + {beside_raise: true} else $t end)
+        | if . == {} or $compat == []
+             or beside_raise($compat; $findings; $run; $h; ($t.file | file_dir); $triggers)
+          then $t + . else $t end)
   end;
 # Every reading that clears or refutes a trigger, in the render's order, on the module-relative
 # findings. The render calls it with the host file and the checks; host-pass.sh accept, through
@@ -1343,8 +1351,10 @@ def evidence_lines($b):
     + ([$b.triggers[] | select(.floor == true)] | length | if . > 0 then [tx("behaviour-floor-judged"; {count: .})] else [] end)
     + ([$b.triggers[] | select(demo_ok)] | length | if . > 0 then [tx("behaviour-undemonstrated"; {count: .})] else [] end)
     + ([$b.triggers[] | select(same_ok)] | length | if . > 0 then [tx("behaviour-identical"; {count: .})] else [] end)
-    + (if any($b.triggers[]; .beside_raise and same_ok) then [tx("behaviour-equal-floor")]
-       elif any($b.triggers[]; .beside_raise) then [tx("behaviour-unexercised-floor")]
+    + (if any($b.triggers[]; .floor_move == "raised") then
+         if any($b.triggers[]; same_ok) then [tx("behaviour-equal-floor")]
+         elif any($b.triggers[]; demo_ok) then [tx("behaviour-unexercised-floor")]
+         else [] end
        else [] end)
   end;
 
