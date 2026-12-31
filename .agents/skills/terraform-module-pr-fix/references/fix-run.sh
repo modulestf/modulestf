@@ -1666,7 +1666,8 @@ span_same() {
 # File): its repository-relative path, line, index, the findings file, the judged blob and the pinned blob.
 beside_fix() {
   [[ "$1" == *.tf ]] && ! cmp -s "$5" "$6" && [ "$(span_same item "$5" "$6" "$2" "$RD/span-t")" = same ] &&
-    jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" >> "$RD/span-t" && ! names_in "$1" "$RD/span-t"
+    jq -r --argjson i "$3" '.[$i] | .summary, .suggested_fix' "$4" >> "$RD/span-t" || return 1
+  names_in "$1" "$RD/span-t"; [ $? = 1 ] # 1 is a plain no; a check that could not run leaves the finding on the fix's lines
 }
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
 NEW_LABEL="new or rated higher, and the fix may be the cause"

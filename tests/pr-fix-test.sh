@@ -3843,8 +3843,8 @@ mutate "checks silent on what stays open" 's/\(\[\$v\[0\]\.asks\[\]\?\] \| selec
 mutate "a LOW finding asked about" 's/asks: \[\.beside\[\]\? \| select\(fp\(""\) \| IN\(\$all\[\]\)\)/asks: [.beside[]?/' t_beside
 mutate "a finding on the author's lines refused" 's/\$late \+ \$bs\)/\$late)/' t_beside
 mutate "a changed block taken for the author's lines" 's/\[ "\$\(span_same item "\$5" "\$6" "\$2" "\$RD\/span-t"\)" = same \]/span_same item "\$5" "\$6" "\$2" "\$RD\/span-t" > \/dev\/null/' t_beside_refuse
-mutate "what the finding names not read" 's/ \&\& ! names_in "\$1" "\$RD\/span-t"$//m' t_beside_refuse
-mutate "the finding's own words not read" 's/    jq -r --argjson i "\$3" \x27\.\[\$i\] \| \.summary, \.suggested_fix\x27 "\$4" >> "\$RD\/span-t" \&\&/    true \&\&/' t_beside_refuse
+mutate "what the finding names not read" 's/\n  names_in "\$1" "\$RD\/span-t"; \[ \$\? = 1 \][^\n]*//' t_beside_refuse
+mutate "the finding's own words not read" 's/    jq -r --argjson i "\$3" \x27\.\[\$i\] \| \.summary, \.suggested_fix\x27 "\$4" >> "\$RD\/span-t" \|\| return 1/    true/' t_beside_refuse
 mutate "a second finding on the fix's lines covered by the first" 's/introduced: introduced_late\(\$pin; \$lb; \$now; \$late \+ \$bs\)/introduced: ([\$now, \$bs] as [\$n, \$b] | introduced_late(\$pin; \$lb; [\$n[] | select(IN(\$b[]) | not)]; \$late))/' t_beside_refuse
 mutate "an earlier round speaking for a changed item" 's/\[\.\[\] \| \[\.late\[\]\? \| fp\(""\)\]\] \| mmax/[.[] | [(.late[]?, .beside[]?) | fp("")]] | mmax/' t_beside_refuse
 mutate "the gate capping the surfaced-late lines" 's/\n    cat "\$RUN\/gate\/late\.txt"//' t_late_e2e
@@ -3974,7 +3974,8 @@ mutate "a second finding of a proven tuple called proven" 's/if \$n\[\$k\] <= \(
 mutate "a pinned tuple counted twice across rounds" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/msub(\$pin + \$lb; \$late)/' t_late
 mutate "a pinned tuple covering a second finding" 's/msub\(\[\$pin, \$lb\] \| mmax; \$late\)/([\$pin, \$lb] | mmax)/' t_late
 mutate "the gate leaving out what an earlier round found there" 's/map\(fp\(""\)\)\) \+ \$lb\) as \$p/map(fp("")))) as \$p/g' t_late_r2
-mutate "the gate silent on what is not mergeable" 's/"not mergeable: /"note: /' t_held
+mutate "the gate silent on what is not mergeable" 's/"not mergeable: \\\(length\) blocking /"note: \\(length) blocking /' t_held
+mutate "compare silent on what is not mergeable" 's/"not mergeable: \\\(length\) to confirm /"note: \\(length) to confirm /' t_beside
 mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | select/; s/, \(\$un\[\] \| "unattributed[^\n]*?\\\(\.severity\)"\)\x27/\x27/' t_cross
 mutate "a question of an earlier finding lost beside the item's own row" 's/\+ \[\$f\.said\[\] \| \(\.fingerprint \| block_of\) as \$sb/+ [\$f.said[] | select([\$f.said[] | select(.finding == \$g)] == []) | (.fingerprint | block_of) as \$sb/' t_prop
 mutate "a decision taken for a twin" 's/\(\$b \| IN\(\$two\[\]\) \| not\) or/true or/' t_force
