@@ -3802,7 +3802,7 @@ t_final() { # a clean review asks for one more; the second reviewer is told noth
     GATE && sq_has "$TMP/gate.last" 'final review: round 2, and a round after it changed the tree; the review of round 3 judged this one' || { cat "$TMP/gate.last"; return 1; }
   PUSH > "$TMP/p.out" 2>&1 && c="$(CG rev-parse HEAD)" || { cat "$TMP/p.out"; return 1; }
   pages "repos/o/r/commits/$c/check-runs" '[{"total_count": 1, "check_runs": [{"id": 4, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$c/statuses" '[[]]'
-  fr checks "$RUN" > "$TMP/k.out" 2>&1; grep -q '^finished: clean, checks passing; checked: the last round review and the checks, and a round after the final review changed the tree; not checked: ' "$TMP/k.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/k.out"; return 1; }
+  fr checks "$RUN" > "$TMP/k.out" 2>&1; grep -q '^finished: clean, checks passing; checked: the last round review and the checks; a round after the final review changed the tree; not checked: ' "$TMP/k.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/k.out"; return 1; }
 }
 run t_final "final review: a clean loop asks for it; its task holds the same tree, base and record, the texts of the fix and nothing of the first result; it edits nothing and runs once; its result is the one file its task names, for the tree it was given, and until then none ran; its findings are the next round's items"
 t_final_open() { # what the first review found and the second does not repeat is still open; a loop that stopped gets none
@@ -4351,7 +4351,7 @@ mutate "a linked findings file taken" 's/  local d real; \[ -n [^\n]*or no file"
 mutate "a result nothing compared deleted by final" 's/    ! there "\$RUN\/rounds\/\$f\/findings\.json" \|\| fail "round \$f, the final[^\n]*\n/    rm -f -- "\$RUN\/rounds\/\$f\/findings.json"\n/' t_final
 mutate "a result nothing compared called none at the gate" 's/ && there "\$RUN\/rounds\/\$f\/findings\.json"; then echo "no final review ran/ \&\& false; then echo "no final review ran/' t_final
 mutate "the gate's copy of another round taken" 's/ \| "\$OUT"\/findings-round-\*//' t_final
-mutate "checks silent on a round after the final review" 's/fr=", and a round after the final review changed the tree"/:/' t_final
+mutate "checks silent on a round after the final review" 's/af="; a round after the final review changed the tree"/:/' t_final
 mutate "a second list after a clean one taken" 's/length == 1 and \(\.\[0\] \| findings_ok\)\x27 "\$f"/any(.[]; findings_ok)\x27 "\$f"/' t_final
 mutate "a final result for another tree" 's/  ! there "\$RD\/final\.txt" \|\| \[ "\$tree" = [^\n]*nothing compared"\n//' t_final
 mutate "a final review that only started counted" 's/ && \[ -f "\$RUN\/rounds\/\$f\/review\.json" \]; \} # a final/; } # a final/' t_final

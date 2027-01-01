@@ -2525,18 +2525,18 @@ cmd_checks() {
   local oi='[]'
   if [ "$last" = 0 ]; then echo '{"verdict": "generated-only"}' > "$RAW/v.json"; vf="$RAW/v.json"
   else oi="$(open_items "$last" | jq -c 'map(.id)')"; fi
-  local fr=""; final_done || fr=", and no final review ran"
-  ! final_done || [ "$(jq -r '.tree' "$RUN/rounds/$(final_round)/review.json")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fr=", and a round after the final review changed the tree"
+  local fr="" af=""; final_done || fr=", and no final review ran"
+  ! final_done || [ "$(jq -r '.tree' "$RUN/rounds/$(final_round)/review.json")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || af="; a round after the final review changed the tree"
   local ff='[]'; [ "$last" = 0 ] || ff="$(earlier_findings)" || ff=null
-  J -n -r --argjson ok "$ok" --arg fr "$fr" --argjson ff "$ff" --argjson oi "${oi:-["unknown"]}" --slurpfile r "$RAW/runs.json" --slurpfile s "$RAW/statuses.json" --slurpfile st "$RUN/state.json" \
+  J -n -r --argjson ok "$ok" --arg fr "$fr" --arg af "$af" --argjson ff "$ff" --argjson oi "${oi:-["unknown"]}" --slurpfile r "$RAW/runs.json" --slurpfile s "$RAW/statuses.json" --slurpfile st "$RUN/state.json" \
     --slurpfile v "$vf" 'include "fix-run"; include "stage-contract";
     ({ok: $ok, runs: ($r[0] // []), statuses: ($s[0] // []), pinned_total: $st[0].checks_pinned.total} | checks_class) as $c |
     "checks: \($c.class), \($c.reason)",
     ([$v[0].unattributed[]? | select(.severity | open_sev)] | length) as $un | (if $ff then [$ff[] | select(.severity | open_sev)] | length else null end) as $en |
-    (if $c.class == "passing" and $un == 0 and $en == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks\($fr); not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
+    (if $c.class == "passing" and $un == 0 and $en == 0 and ($oi | length) == 0 and ($v[0].verdict | IN("clean", "nits")) then "finished: \($v[0].verdict), checks passing; checked: the last round review and the checks\($fr)\($af); not checked: a full review of the pushed head, with its plan when the AWS profile and review role are named; only that review, Step 12, decides whether the pull request is mergeable"
      else "not finished: verdict \($v[0].verdict), checks \($c.class)" + (if $v[0].verdict == "generated-only" then "" else $fr end) + (if $un > 0 then ", \($un) unattributed of MEDIUM or higher open" else "" end)
        + (if $en == null then ", the findings of the earlier reviews of this tree cannot be read" elif $en > 0 then ", \($en) of MEDIUM or higher open that a later review of this same tree does not repeat" else "" end)
-       + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) end),
+       + (if ($oi | length) > 0 then ", open items: \($oi | join(", ") | shown)" else "" end) + $af end),
     ([$v[0].asks[]?] | select(length > 0) | "not mergeable: \(map(shown) | join(", ")) still open, and the fix may be the cause")'
   ! jq -e '.remote_ok' "$RUN/pushed.json" > /dev/null || owner_decisions "$sha"
 }
