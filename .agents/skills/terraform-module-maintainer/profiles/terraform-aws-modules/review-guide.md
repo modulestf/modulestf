@@ -225,6 +225,7 @@ Every level-2 section of the profile files this guide draws on is either a sourc
 | [What this profile defines](PROFILE.md#what-this-profile-defines) | An index of the profile, no rule | `c5143087ef65` |
 | [Profile constants](PROFILE.md#profile-constants) | Values restated for tools from the rules above, no rule of its own | `7dfc731d5bc7` |
 | [Plan providers](PROFILE.md#plan-providers) | Providers the review's plan pass admits in runner mode, no review rule | `ff3b742aade6` |
+| [Service documentation](PROFILE.md#service-documentation) | Where the reviewer looks up what a service restricts, no review rule | `a1fe543e28cc` |
 | [Generated artifacts](PROFILE.md#generated-artifacts) | Generators the pull request fix skill's generated-only mode runs, no review rule | `92b8d97c4547` |
 | [What stays out of a profile](PROFILE.md#what-stays-out-of-a-profile) | About the profile itself, no rule | `4f65d3a61af9` |
 | [Adding another profile](PROFILE.md#adding-another-profile) | About the profile itself, no rule | `3730c3ab0e01` |

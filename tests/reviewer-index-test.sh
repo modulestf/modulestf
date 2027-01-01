@@ -248,6 +248,61 @@ index_check() {
         printf 'sentences\t%s\t%s sentences differ from the recorded base and the record\n' "$g" "$(grep -c '^[<>]' "$TMP/ix-sdiff")"
     done
   fi
+  # The service restriction lookup of Check B: each of its limits stays in its section.
+  awk '/^## / { on = ($0 == "## Service restrictions") } on' "$d/references/check-b-coverage.md" > "$TMP/ix-service"
+  while IFS= read -r gp; do
+    grep -qF -- "$gp" "$TMP/ix-service" || printf 'service lookup\treferences/check-b-coverage.md\tmissing: %s\n' "$gp"
+  done <<'SERVICE'
+Two arguments with one tie are one question.
+counted by the lead across every pass
+Advice to set a value is neither `restricts` nor `accepts`.
+A caller whose raw policy input sends the same pair at the base and at the head is a note; the new input's finding stays.
+else it is left out, and a `Check B` note says so, or the reply where the run writes no notes.
+The judgment variant never runs it.
+also when a `local` or an expression that feeds it changes, or a guard goes.
+sends argument A outside the value or mode the module's tie names
+quoted with its file and line
+A recommendation is no tie
+quoted from the base when the change removes it
+words that say `only` or `applies`, or name a refusal, are one, as in `should be set only if`
+(c) what the same input sends at the base;
+(d) the provider page of the type, read, leaves the question open.
+Without all four there is no lookup.
+that stops the path ends it.
+only when the same input of the caller sent it at the base: another input that could send it then changes nothing.
+At most 3 a run
+order by resource type, argument name, then the tie's file and line, and answer every later one `silent`.
+reads the page, never the run's own context.
+never code, a file path, a repository name or other workspace text
+on the profile's host only.
+no sentence, or a URL off the host, is `silent`.
+marked `as fetched` and never called a quotation, and never supports `accepts`.
+`accepts` counts only when it says the service takes the argument with those values, and `restricts` only when it covers that combination. Anything else is `silent`.
+`restricts`, the page saying the service ignores the argument: `structure.input-ignored-in-branch`, by its bands.
+or said to apply only there: `coverage.mutual-exclusion-unguarded`
+The `summary` holds the sentence and its URL.
+only when the page says so or the API reference lists the error, in a LOW too, in place of the statement above that the call is rejected.
+when a refusal would not be LOW, its `suggested_fix` naming the service documentation to read.
+its `suggested_fix` naming the service documentation to read
+Two optional arguments that never stand together, by the page or the tie, are a conflicting pair, never LOW: `restricts` is HIGH; `silent`, or no page or tool, is `review.check-not-run`, MEDIUM, never a note; `accepts` files nothing.
+it removes no finding, lowers no severity and closes no `review.check-not-run`.
+SERVICE
+  # The row that opens it covers what feeds a block, and so does the choice of provider pages.
+  grep -qF -- 'adds, edits or removes an input, `local`, expression, `validation` or `precondition` that feeds one.' "$d/references/run/check-b.md" ||
+    printf 'service lookup\treferences/run/check-b.md\ta change that feeds a block skips the row\n'
+  grep -qF -- 'or an input, `local`, expression or guard that feeds one. |' "$d/references/rule-facts.md" ||
+    printf 'service lookup\treferences/rule-facts.md\ta change that feeds a block asks for no page\n'
+  # The need list takes what reads a changed expression, not only what a changed block refers to.
+  grep -qF -- 'the type of every `resource` and `data` block that reads a changed local, input or expression, directly or through other locals and outputs, or that a removed guard guarded' "$d/references/large-changes.md" ||
+    printf 'service lookup\treferences/large-changes.md\ta changed local names no type that reads it\n'
+  grep -qF -- 'is listed when the changed part can change whether one of its arguments is sent or which value it gets, and a rule of Check B is in question for that argument. A merged `tags` map, a name or a description puts no type on the list.' "$d/references/large-changes.md" ||
+    printf 'service lookup\treferences/large-changes.md\tevery type a shared local feeds asks for a page\n'
+  grep -qF -- 'or the service documentation to read, with the arguments, and the rules' "$d/references/check-b-coverage.md" ||
+    printf 'service lookup\treferences/check-b-coverage.md\tthe fix of a missing check names no service documentation\n'
+  # The default profile names the only host, and the tools in their order.
+  for gp in 'Host: `docs.aws.amazon.com`. Only pages on it are read or quoted.' '- First the tools `aws___search_documentation` and `aws___read_documentation` of the AWS Knowledge MCP server.' '- Second, when they are missing, a web fetch tool, on that host only.' 'so it can support a restriction and never an acceptance.'; do
+    grep -qF -- "$gp" "$d/../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md" || printf 'service lookup\tPROFILE.md\tmissing: %s\n' "$gp"
+  done
   # The guards of the bands calibrated against merged changes: each phrase stays in its file, so
   # a lowered band never drops the cases that must keep their severity.
   while IFS='|' read -r gf gp; do
@@ -509,6 +564,49 @@ while IFS='~' read -r name inv target script; do
   esac
   cut -f1 "$TMP/mut-out" | grep -F -x -q "$inv" || fail "self-check" "$target" "$name is not reported as $inv"
 done <<'EOF'
+two arguments asked twice~service lookup~references/check-b-coverage.md~s/Two arguments with one tie are one question\./Each argument is a question./
+a count for each pass~service lookup~references/check-b-coverage.md~s/counted by the lead across every pass/counted in each pass/
+advice taken as an answer~service lookup~references/check-b-coverage.md~s/Advice to set a value is neither `restricts` nor `accepts`\./Advice counts as acceptance./
+another input dropping the finding~service lookup~references/check-b-coverage.md~s/is a note; the new input's finding stays\./makes the pair old./
+a lookup without a profile entry~service lookup~references/check-b-coverage.md~s/else it is left out, and a `Check B` note says so/else the host is guessed/
+the judgment variant looking up~service lookup~references/check-b-coverage.md~s/The judgment variant never runs it\./Every variant runs it./
+a changed local passed over~service lookup~references/check-b-coverage.md~s/also when a `local` or an expression that feeds it changes, or a guard goes/never otherwise/
+a tie alone as the trigger~service lookup~references/check-b-coverage.md~s/sends argument A outside the value or mode the module's tie names/sends argument A/
+a tie with no quote~service lookup~references/check-b-coverage.md~s/, quoted with its file and line:/:/
+a recommendation as a tie~service lookup~references/check-b-coverage.md~s/A recommendation is no tie/A recommendation is a tie too/
+a lookup with no base path~service lookup~references/check-b-coverage.md~s/(c) what the same input sends at the base;/(c) nothing more;/
+a lookup with the page unread~service lookup~references/check-b-coverage.md~s/(d) the provider page of the type, read, leaves the question open\./(d) nothing more./
+a lookup on three of four~service lookup~references/check-b-coverage.md~s/Without all four there is no lookup\./Some of them are enough./
+a guarded path looked up~service lookup~references/check-b-coverage.md~s/that stops the path ends it/that stops the path changes nothing/
+another input making it old~service lookup~references/check-b-coverage.md~s/only when the same input of the caller sent it at the base: another input that could send it then changes nothing/when any input could send it at the base/
+a fourth question~service lookup~references/check-b-coverage.md~s/At most 3 a run/At most 9 a run/
+questions in any order~service lookup~references/check-b-coverage.md~s/order by resource type, argument name, then the tie's file and line, and/take any of them, and/
+the page read by the lead~service lookup~references/check-b-coverage.md~s/reads the page, never the run's own context/or the run itself reads the page/
+workspace text sent out~service lookup~references/check-b-coverage.md~s/never code, a file path, a repository name or other workspace text, and/with any context that helps, and/
+a page off the host~service lookup~references/check-b-coverage.md~s/on the profile's host only\./on any host./
+an answer with no quote taken~service lookup~references/check-b-coverage.md~s/no sentence, or a URL off the host, is `silent`/an answer may stand alone/
+an acceptance from a web fetch~service lookup~references/check-b-coverage.md~s/marked `as fetched` and never called a quotation, and never supports `accepts`/and supports either answer/
+an acceptance of other values~service lookup~references/check-b-coverage.md~s/`accepts` counts only when it says the service takes the argument with those values, and `restricts` only when it covers that combination\. Anything else is `silent`\./either answer counts for the names it was asked about./
+an ignored argument under the exclusion rule~service lookup~references/check-b-coverage.md~s/ignores the argument: `structure\.input-ignored-in-branch`/ignores the argument: `coverage.mutual-exclusion-unguarded`/
+an argument that applies only there passed over~service lookup~references/check-b-coverage.md~s/, or said to apply only there:/:/
+a finding with no quote~service lookup~references/check-b-coverage.md~s/The `summary` holds the sentence and its URL\./The summary names the rule./
+a refusal nothing states~service lookup~references/check-b-coverage.md~s/only when the page says so or the API reference lists the error, in a LOW too, in place of the statement above that the call is rejected/whenever the page restricts the argument/
+a silent page passed as a note~service lookup~references/check-b-coverage.md~s/when a refusal would not be LOW, its/never, its/
+a missing check that names no documentation~service lookup~references/check-b-coverage.md~s/naming the service documentation to read/naming nothing/
+a silent conflicting pair passed as a note~service lookup~references/check-b-coverage.md~s/is `review\.check-not-run`, MEDIUM, never a note; `accepts` files nothing/is a note; `accepts` files nothing/
+a conflicting pair rated LOW~service lookup~references/check-b-coverage.md~s/are a conflicting pair, never LOW:/are a conditional rule:/
+a changed local that lists no consumer~service lookup~references/large-changes.md~s/that reads a changed local, input or expression, directly or through other locals and outputs, or that a removed guard guarded/that the change edits/
+a shared local that lists every type it feeds~service lookup~references/large-changes.md~s/A merged `tags` map, a name or a description puts no type on the list\./Every type it feeds is listed./
+a removed tie that cannot be quoted~service lookup~references/check-b-coverage.md~s/, quoted from the base when the change removes it\./\./
+a condition worded as advice passed over~service lookup~references/check-b-coverage.md~s/are one, as in `should be set only if`/are advice too/
+no service documentation in the missing check's fix~service lookup~references/check-b-coverage.md~s/or the service documentation to read, with the arguments, and the rules/and the rules/
+other documentation tools~service lookup~../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md~s/First the tools `aws___search_documentation` and `aws___read_documentation`/First the tools a host offers/
+the web fetch tool first~service lookup~../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md~s/^- Second, when they are missing, a web fetch tool/- First, before them, a web fetch tool/
+a lookup that closes a gap~service lookup~references/check-b-coverage.md~s/it removes no finding, lowers no severity and closes no/it may close a/
+a row that skips a changed local~service lookup~references/run/check-b.md~s/adds, edits or removes an input, `local`, expression,/adds or edits an input,/
+a page not chosen for a changed local~service lookup~references/rule-facts.md~/^| `coverage.mutual-exclusion-unguarded` /s/, or an input, `local`, expression or guard that feeds one//
+another documentation host~service lookup~../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md~s/Only pages on it are read or quoted/Pages elsewhere may be read too/
+a web fetch that accepts~service lookup~../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md~s/and never an acceptance/or an acceptance/
 a confirmed defect left to a note~defect in a note~references/findings-schema.md~s/is always a finding, never a note/may be a note/
 a filed old defect left to a note~old defect in a note~references/findings-schema.md~s/, and one a check files although it was there before, stays a finding/, stays a finding/
 an unread page left to a note~defect in a note~references/findings-schema.md~s/that was not read, or could not be, is/that was not read may be/

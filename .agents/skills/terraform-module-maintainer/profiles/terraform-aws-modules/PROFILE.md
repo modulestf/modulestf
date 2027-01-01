@@ -312,6 +312,14 @@ Motivation and Context: [pr-description.md](pr-description.md).
 For what goes in the notes and the shape they take, see the upgrade workflow's
 [Step 6: Migration Notes and Report](../../SKILL.md#step-6-migration-notes-and-report).
 
+## Service documentation
+
+Where a review looks up what the service itself restricts, as Check B of the reviewer says:
+
+- Host: `docs.aws.amazon.com`. Only pages on it are read or quoted.
+- First the tools `aws___search_documentation` and `aws___read_documentation` of the AWS Knowledge MCP server.
+- Second, when they are missing, a web fetch tool, on that host only. Its text is not word for word, so it can support a restriction and never an acceptance.
+
 ## Profile constants
 
 A tool that applies this profile's rules reads its parameters from the blocks below, never
