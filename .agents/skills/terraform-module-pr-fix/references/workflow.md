@@ -74,7 +74,7 @@ Show the user each decision it prints, as quoted data, with its options and ever
 fix-run.sh decide "$RUN" --item <id> --choice "<the user's words>" [--leave] [--remove <address>]... [--keep <address>]... [--keep-inputs]
 ```
 
-Add `--leave` when, and only when, the user's own words say that the code stays as it is: the script reads no answer and takes the flag for it. When their words can be read both ways, ask. On a note they took, and on a finding listed as `still open, from the review of round <n> of this same tree:`, it closes the item at once and no round runs for it.
+Add `--leave` when, and only when, the user's own words say that the code stays as it is: the script reads no answer and takes the flag for it. When their words can be read both ways, ask. On a note they took and on a finding it closes the item at once and no round runs for it, also after the last round; then do what the line `next:` says, which can be the [final review](#final-review). With `note: the fix may have caused <id>` tell the user that the gate still refuses until a round changes the code. Only a comment waits for the next round.
 
 Show each finding `compare` lists with that line, with its words and, under `closed by the maintainer alone`, the maintainer's reason, and ask the user: leave the code as it is, or have a round work on it. The maintainer's reason is no answer of the user, and neither is yours. Record theirs with the command the lines above the list show.
 

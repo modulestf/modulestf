@@ -292,9 +292,12 @@ def answer_holds($d; $scope): (.fingerprint | fromjson) as $p | $d != null and $
 # Input: a finding of a round's review; $late the ids of those the review has on code the fix left alone. The finding as answer_holds reads it:
 # intact when the engine calls its block unchanged by the fix and no caller of what the fix changed holds it.
 def judged($late): finding + {intact: ((.id | IN($late[])) or (.may.block == "same" and .may.caller != true))};
-# Whether an answer closes its item with no round: it leaves the code as it is, on a note or on a finding the last review did not have.
-def at_once: .leave == true and (.late == true or (.item | test("^N-[0-9]+$")));
+# Whether an answer closes its item with no round: it leaves the code as it is, on a note or a finding. A comment still gets its round.
+def at_once: .leave == true and .fingerprint != null;
 def root($links): . as $i | $links[$i] // null | if . == null then $i else root($links) end;
+# Input: a finding as answer_holds reads it; $id its id, $f the output of in_force. The last answer on its history that holds for it,
+# also when the user answered the history again since, on other words; or null.
+def answer_for($id; $f; $scope): . as $x | ($id | root($f.links)) as $g | [$f.decisions[] | . as $d | select(.finding == $g and ($x | answer_holds($d; $scope)))] | last;
 def in_force:
   . as $l | (.scope // []) as $scope | [.records | to_entries[] | .value + {n: .key}] as $log
   # A carry of a round with no review is one a stop left behind: it speaks of nothing.
@@ -312,7 +315,9 @@ def in_force:
      | .remove -= [.lost[] | select(.was == "remove") | .address] | .keep -= [.lost[] | select(.was == "keep") | .address]
      | .held = (any($rows[]; .done and .decision == "apply") or any($x.remove[]; IN($l.gone[])))
      | .row = ([$rows[] | select(.counted and ((.id | IN($other[])) and .decision != "apply" and (.decision | closing) | not))] | last)
-     | .state = (if .replaced then "replaced" elif .held and .row.decision != "apply" then "held" elif .row == null and at_once then "left"
+     # An answer on other words of the same history takes nothing from one that left these words as they are.
+     | .state = (if .row == null and at_once and (.held | not) and (any($later[]; . as $y | .finding == $x.finding and ($x | answer_holds($y; $scope))) | not) then "left"
+         elif .replaced then "replaced" elif .held and .row.decision != "apply" then "held"
          elif .row == null or .row.reason == "wrapper-inputs" or (.row.decision | closing | not) then "open" else "done" end)] as $d
   | [$d[].remove[]] as $may
   | [$l.refused[] | select(.address | IN($may[]) | not)] as $no
@@ -505,18 +510,20 @@ def with_state:
 # Input: an item of the round after a review. Whether the last review does not have it: a note, or a finding of an earlier review, that
 # the user wants dealt with. It stays until a round closes it.
 def stays: .note == true or .late == true;
-# Input: such an item; $f the output of in_force. Whether the user answered its finding and the code was left as it is on that answer, by
-# a round that counts or by the answer itself: nothing is open about it, whatever a review says again.
-def left_as_is($f): .id as $i | ($f | stands_on($i)) as $d | .source == "finding" and (stays | not) and .open == null and $d != null and ($d.state == "left" or ($d.state == "done" and ($d.row.decision | IN("reject", "out-of-scope"))));
 # Input: a round's review.json; $items the items it leaves, $f the output of in_force, $pin and $lb as for new_of, $scope the rules
-# of which the block itself is the question. A finding left as it is on the user's answer, for which that answer holds, is ruled. One of
-# those that is asked about needs no id before a push, may.decided. The loop stops when nothing else of MEDIUM or higher is open and no id is asked for, whatever became of an item that stays: decision.settled.
-def settle($items; $f; $pin; $lb; $scope): [$items[] | select(left_as_is($f)) | .id] as $ok | [.late[]?.id] as $late
-  | def ruled: .id as $i | (.id | IN($ok[])) and (judged($late) | answer_holds($f | stands_on($i); $scope));
+# of which the block itself is the question. A finding is ruled when nothing waits about it and the code was left as it is on the answer
+# that holds for it, by a round that counts or by the answer itself. loop is the decision of the review alone, from which each run of this
+# starts, since decide runs it again after an answer and a later answer can take one back. One of
+# those that is asked about needs no id before a push, may.decided. The loop stops when nothing else of MEDIUM or higher is open, whatever became of an item that stays: decision.settled.
+def settle($items; $f; $pin; $lb; $scope): [$items[] | select(.source == "finding" and (stays | not) and .open == null) | .id] as $ok | [.late[]?.id] as $late
+  | def ruled: .id as $i | (.id | IN($ok[])) and (judged($late) | answer_for($i; $f; $scope) | . != null and (.state == "left" or (.state == "done" and (.row.decision | IN("reject", "out-of-scope")))));
   def freed: ruled and (.may | type == "object" and has("untouched"));
   def marked: if freed then .may.decided = true else . end;
-  .attributable |= map(marked) | .beside |= map(marked) | . + new_of($pin; $lb)
-  | if .verdict == "open" and .introduced == [] and .asks == [] and all(.attributable[] | select(.severity | open_sev); ruled)
+  def fresh: if .may | type == "object" then del(.may.decided) else . end;
+  (.loop // .decision) as $loop | .loop = $loop | .decision = $loop
+  | .attributable |= map(fresh | marked) | .beside |= map(fresh | marked) | . + new_of($pin; $lb)
+  # An id is asked for only on a finding of MEDIUM or higher that is not ruled, so the next test covers it too.
+  | if .verdict == "open" and .introduced == [] and all(.attributable[] | select(.severity | open_sev); ruled)
       and all($items[]; stays or (.open == null and (.source == "finding" or ((.apply or .person) | not))))
     then .decision = {stop: true, finished_review: false, settled: true, reason: "nothing is open but what the user decided"} else . end;
 
@@ -780,17 +787,26 @@ def last_answers($items): ([$items[] | select(.role == "bot" and .source != "fin
   | reduce (.[] | select(.decision != "no-request" or (.item | IN($bots[])))) as $t ({}; .[$t.item | tostring] = $t);
 # Input: the frozen items. The comment items one reply each is written for: all but a bot's notice that asks for nothing.
 def to_answer($table): . as $items | ($table | last_answers($items)) as $last | [.[] | select(.source != "finding" and $last[.id].decision != "no-request")];
+# Input: a finding of a review, with intact as judged has it; $rows the rows of every counted round, $f the output of in_force, $scope as for
+# answer_holds. d is the answer of the user that holds for it, or null; closed whether the finding is closed on that answer, and left
+# whether by the answer itself, with no round.
+def user_on($rows; $f; $scope): . as $x | if $f.decisions == [] then {d: null, left: false, closed: false} else
+  (finding + {intact} | answer_for($x.id; $f; $scope)) as $d | ([$rows[] | select($d != null and .item == $x.id and .round > $d.rounds)] | last) as $after
+  | ($d != null and $after == null and ($d | at_once)) as $left | {$d, $left, closed: ($left or ($after != null and ($after.decision | closing)))} end;
 # Input: the reviews of one tree, the last one first, each {round, findings}. The findings no later review repeats, each once. One
 # finding is answered by one of its rule, file and block: with the same words, those of the fix too, that on the same line first,
 # else by the only one of its rule on its line, when it is the only one there itself. The tree is the same, so the line is
-# unchanged. In doubt both stay: one listed twice costs nothing, one lost does.
-def unrepeated: def at: [fp("")[0:2], .line]; def same($o): .summary == $o.summary and .suggested_fix == $o.suggested_fix;
+# unchanged. But one that an answer of the user closed answers by its line alone only what that answer holds for: other words on the line
+# may be another defect, and nobody decided it. In doubt both stay: one listed twice costs nothing, one lost does.
+# $rows, $f and $scope as for unanswered.
+def unrepeated($rows; $f; $scope): def at: [fp("")[0:2], .line]; def same($o): .summary == $o.summary and .suggested_fix == $o.suggested_fix;
   def pass(f): reduce .left[] as $x ({left: [], seen: .seen}; ([.seen | to_entries[] | select([.value, $x] | f) | .key] | first) as $i
     | if $i == null then .left += [$x] else .seen |= .[:$i] + .[$i + 1:] end);
   def rest($seen): [.[] | at] as $a | [$seen[] | at] as $b | {left: ., seen: $seen}
     | pass(.[1] as $x | .[0] | like($x; 3) and same($x) and .line == $x.line)
     | pass(.[1] as $x | .[0] | like($x; 3) and same($x))
-    | pass(.[1] as $x | .[0] | like($x; 3) and .line != null and .line == $x.line and all($a, $b; map(select(. == ($x | at))) | length == 1)) | .left;
+    | pass((.[1] as $x | .[0] | like($x; 3) and .line != null and .line == $x.line and all($a, $b; map(select(. == ($x | at))) | length == 1))
+        and (.[1] as $x | .[0] | user_on($rows; $f; $scope) as $u | ($u.closed | not) or ($x | finding + {intact} | answer_holds($u.d; $scope)))) | .left;
   . as $all | reduce $all[1:][] as $r ({seen: ($all[0].findings // []), out: []}; .seen as $s | ($r.findings | rest($s)) as $new | .out += ($new | map(. + {round: $r.round})) | .seen += $new) | .out;
 # Input: a text that becomes public. Why it is not fit for that, one string for each reason: $w holds the ids and rules of
 # the run, the user's answers and own, the text of the change itself; $commit says that it is a commit message, $owner that the
@@ -842,12 +858,9 @@ def closures($links; $log): [.[] | select(.decision | closing) | {id: (.item | r
 # as for answer_holds. Without those a round closed on an answer of the user that holds for them: the last one that does, also when they
 # answered its finding again since, on other words. left marks one that such an answer closed with no round. One the maintainer closed
 # with no such answer has that row in answer: no edit and no user stands behind it.
-def unanswered($rows; $f; $scope): map(. as $x | [$rows[] | select(.item == $x.id)] as $all | ($x.id | root($f.links)) as $g
-  | ([$f.decisions[] | . as $d | select(.finding == $g and ($x | finding + {intact} | answer_holds($d; $scope)))] | last) as $d
-  | ([$all[] | select($d == null or .round > $d.rounds)] | last) as $after | ([$all[] | select(.decision | closing)] | last) as $r
-  | if $d == null then (if $r == null then . else .answer = ($r | {round, decision, reason}) end)
-    elif $after == null then (if $d | at_once then .left = true else . end)
-    elif $after.decision | closing then empty else . end);
+def unanswered($rows; $f; $scope): map(. as $x | user_on($rows; $f; $scope) as $u | ([$rows[] | select(.item == $x.id and (.decision | closing))] | last) as $r
+  | if $u.left then .left = true elif $u.closed then empty
+    elif $u.d == null and $r != null then .answer = ($r | {round, decision, reason}) else . end);
 # Input: a finding of an earlier review. The item it is once the user answers it.
 def late_item: finding + {source: "finding", late: true, apply: true};
 # Input: the output of in_force; $have the first ids of the findings the last review has. The findings of earlier reviews the user asked
