@@ -802,14 +802,22 @@ def note_ok: type == "object" and keys == ["file", "line", "reason", "rule_id"]
 def notes_kept($rules): [.[] | select(note_ok) | if .rule_id | IN($rules[]) or test("^Check [A-H]\\z") then . else .rule_id = null end][:10];
 # Input: a row of a disposition table with its round; $notes the notes of the run, $files {<round>: the files that round changed},
 # $links as in in_force. A row that closes a note, under its own id or that of a finding it became, is work only when its round
-# changed the note's file, or the other file the row names for it: changed is that file. Else the note stays open: the decision
-# reads unworked.
-def worked($notes; $files; $links): . as $r | ($r.item | strings | root($links)) as $id | (first($notes[] | select(.id == $id)) // null) as $n
+# changed the note's file, or the other file the row names for it: changed is that file. One that leaves the code as it is closes it
+# too when the user answered again after they took the note ($log is decisions.json): that answer was followed. Else the note stays
+# open: the decision reads unworked.
+def worked($notes; $files; $links; $log): . as $r | ($r.item | strings | root($links)) as $id | (first($notes[] | select(.id == $id)) // null) as $n
   | if $n == null or (.decision | closing | not) then .
-    else [($n.file, $r.file) | strings | select(IN($files[$r.round | tostring][]?))] as $c | if $c == [] then .decision = "unworked" else .changed = $c[0] end end;
-# Input: the rows of every counted round; $links as in in_force. {id, items, round, file} of each finding, note or comment a round
-# closed: the first id of its history, the ids it was closed under, and the round that closed it first.
-def closures($links): [.[] | select(.decision | closing) | {id: (.item | root($links)), item, round, file: .changed}] | group_by(.id) | map(.[0] + {items: map(.item)} | del(.item));
+    else [($n.file, $r.file) | strings | select(IN($files[$r.round | tostring][]?))] as $c
+      | if $c != [] then .changed = $c[0]
+        elif (.decision | IN("reject", "out-of-scope")) and ([$log[] | select(.kind == "decision" and .rounds < $r.round and (.item | root($links)) == $id)] | length) > 1 then .
+        else .decision = "unworked" end end;
+# Input: the rows of every counted round; $links as in in_force. {id, round, file} of each finding, note or comment a round closed,
+# under the first id of its history.
+def closures($links): [.[] | select(.decision | closing) | {id: (.item | root($links)), round, file: .changed}] | unique_by(.id);
+# Input: what unrepeated gives; $rows the rows of every counted round, $f the output of in_force. Without those a round closed on the
+# user's answer. One the maintainer closed alone stays, with that row in answer: no edit and no user stands behind it.
+def unanswered($rows; $f): map(. as $x | ([$rows[] | select(.item == $x.id and (.decision | closing))] | last) as $r
+  | if $r == null then . elif ($f | stands_on($x.id)) | . != null and .state == "done" then empty else .answer = ($r | {round, decision, reason}) end);
 # The notes of the run, $RUN/notes.json: {id, round, tree, rule_id, file, line, reason} each, the file repository-relative and
 # the id for good. Input: that list; $new a review's notes, $round and $tree its own, $over what closures gives. A note
 # is one there is already, and not closed: first one with its words at its very place, or the only one of its rule on that line of

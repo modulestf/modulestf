@@ -517,7 +517,7 @@ counted_table() { # file name, [round being compared]: that JSON list of every c
     [ -f "$RUN/rounds/$k/$1" ] || continue
     jq -c --argjson k "$k" 'if type == "array" then map(objects | . + {round: $k}) else error("no list") end' "$RUN/rounds/$k/$1" >> "$RUN/table.tmp" || return 1
   done
-  J -s -c --slurpfile nt <(notes) --slurpfile fl <(round_files) --argjson ln "$(links)" 'include "fix-run"; add // [] | map(worked($nt[0]; $fl[0]; $ln))' "$RUN/table.tmp"
+  J -s -c --slurpfile nt <(notes) --slurpfile fl <(round_files) --slurpfile lg <(decisions) --argjson ln "$(links)" 'include "fix-run"; add // [] | map(worked($nt[0]; $fl[0]; $ln; $lg[0]))' "$RUN/table.tmp"
 }
 last_reviewed() { # [up to]: the latest round that counts, or 0
   local k n=0; for k in $(counted_rounds "${1-}"); do n=$k; done; echo "$n"
@@ -538,8 +538,8 @@ said() { # every round's dispositions as rows (in_force in fix-run.jq), a refuse
   for k in $ROUNDS; do
     dn=false; ! round_done "$k" || dn=true; ct=false; ! round_counts "$k" || ct=true
     if [ -f "$RUN/rounds/$k/dispositions.json" ] && [ -f "$RUN/rounds/$k/items.json" ]; then
-      J -c --argjson k "$k" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" --slurpfile nt <(notes) --slurpfile fl <(round_files) --argjson ln "$(links)" 'include "fix-run";
-        [.[] | objects | .round = $k | if $ct then worked($nt[0]; $fl[0]; $ln) else . end | . as $r | $it[0][] | select(.id == $r.item) | {round: $k, done: $dn, counted: $ct, id, fingerprint, decision: $r.decision, reason: ($r.reason // null),
+      J -c --argjson k "$k" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" --slurpfile nt <(notes) --slurpfile fl <(round_files) --slurpfile lg <(decisions) --argjson ln "$(links)" 'include "fix-run";
+        [.[] | objects | .round = $k | if $ct then worked($nt[0]; $fl[0]; $ln; $lg[0]) else . end | . as $r | $it[0][] | select(.id == $r.item) | {round: $k, done: $dn, counted: $ct, id, fingerprint, decision: $r.decision, reason: ($r.reason // null),
           question: ($r.question // null)} + ($r | {changed} | map_values(strings))]' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
     fi
   done
@@ -778,13 +778,13 @@ cmd_round() {
     jq -r '[.[] | select(.open and (.person | not)) | .id] | select(length > 0) | "Waiting for the user: \(join(", ")) (edit nothing for it and decide it needs-decision, with its question)"' "$RD/items.json"
     J -r 'include "fix-run"; .decisions[] | select(.replaced | not) | "Answer of the user on \(.item | shown): \(words | shown)"' "$RUN/in-force.json"
     jq -r '[.[] | select(.note) | .id] | select(length > 0) | "Seen, not filed: \(join(", ")) (what a reviewer saw and filed under no rule; the user wants it dealt with as decided says)"' "$RD/items.json"
-    J -r --argjson ln "$(links)" 'include "fix-run"; [.[] | select(.apply and (.id | root($ln) | test("^N-[0-9]+$"))) | .id] | select(length > 0) | "Closed by work alone: \(join(", ")) (each began as a note and closes only when this round changes its file; when the work is in another file, its row names that one as \"file\", a repository-relative path)"' "$RD/items.json"
+    J -r --argjson ln "$(links)" 'include "fix-run"; [.[] | select(.apply and (.id | root($ln) | test("^N-[0-9]+$"))) | .id] | select(length > 0) | "Closed by work alone: \(join(", ")) (each began as a note and closes only when this round changes its file, or as reject when the latest answer of the user is to leave the code as it is; when the work is in another file, its row names that one as \"file\", a repository-relative path)"' "$RD/items.json"
     [ ! -f "$RUN/decisions.json" ] || echo "Each answer binds every item: a fix that goes against one, or does what one left out, is needs-decision, also when its item is new."
     echo "Removals: a fix that removes or disables a resource, variable, output or example the change adds, or that contradicts another item, is needs-decision, whoever filed it, unless its item is decided. commit refuses such a removal."
     [ ! -e "$ws/wrappers/main.tf" ] ||
       echo "Inputs: a fix that adds, removes or renames a variable, or changes its default, in a module whose wrapper main.tf exists is needs-decision with \"reason\": \"wrapper-inputs\", naming that wrapper: only the terraform_wrapper_module_for_each hook regenerates it, and commit refuses the fix."
     echo "Feedback items: $RD/items.json"
-    echo "Disposition table: $RD/dispositions.json, a JSON list of {\"item\", \"decision\"}, with \"reason\" where a line above names one, and with \"question\", the question for the user with its options, on each needs-decision and unclear row"
+    echo "Disposition table: $RD/dispositions.json, a JSON list of {\"item\", \"decision\"}, with \"reason\" where a line above names one and, in one sentence, on each reject, and with \"question\", the question for the user with its options, on each needs-decision and unclear row"
     echo "Reply drafts: none in a round. The replies are written once, after the last round."
   } > "$RD/task.md"
   [ -z "$(final_round)" ] || echo "round $(round_name "$n"); round $(final_round) was the final review"
@@ -1828,11 +1828,13 @@ final_line() { # for the gate: whether a final review ran, and on what
 earlier_findings() {
   local k t; t="$(jq -r '.tree' "$RUN/reviewed.json")"
   for k in $(counted_rounds | sort -r); do [ "$(jq -r '.tree' "$RUN/rounds/$k/review.json")" != "$t" ] || jq -c --argjson k "$k" '{round: $k, findings: (.attributable + .unattributed)}' "$RUN/rounds/$k/review.json"; done > "$RUN/earlier.tmp"
-  J -s -c --argjson closed "$(closed_items)" 'include "fix-run"; unrepeated | map(select(.id | IN($closed[].items[]) | not))' "$RUN/earlier.tmp"
+  in_force && counted_table dispositions.json > "$RUN/rows.tmp" || return 1
+  J -s -c --slurpfile t "$RUN/rows.tmp" --slurpfile f "$RUN/in-force.json" 'include "fix-run"; unrepeated | unanswered($t[0]; $f[0])' "$RUN/earlier.tmp"
 }
 earlier_lines() {
   earlier_findings | J -r 'include "fix-run"; ([.[] | select(.severity | open_sev)] | select(length > 0) | "not mergeable: \(length) blocking, which a later review of this same tree does not repeat and no fix answered"),
-    (.[] | "still open, from the review of round \(.round) of this same tree: \(.id) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", finding_text)'
+    (.[] | "still open, from the review of round \(.round) of this same tree: \(.id) \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", finding_text,
+      (.answer | objects | "  | closed by the maintainer alone in round \(.round), as \(.decision), and not by an answer of the user: " + (.reason | if type == "string" and test("\\S") then split("\n") | join(" ") | shown else "no reason given" end)))'
 }
 # The one reader of the notes. What a reviewer saw and did not file (notes.json beside its findings list), in the reviewer's own words, so shown like any
 # other text from outside. It is no finding and blocks nothing, and a file in another form counts as no notes.
