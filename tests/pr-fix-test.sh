@@ -3860,6 +3860,52 @@ t_final_kept() { # a finding stays open while the tree is the same, whatever rou
     [{round: 3, findings: [f("x"; 3)]}, {round: 2, findings: [f("x"; 9), f("x"; 3)]}, {round: 1, findings: [f("x"; 3), f("x"; 9), f("y"; 1)]}] | unrepeated | map([.rule_id, .line, .round])')" = '[["x",9,2],["y",1,1]]' ]
 }
 run t_final_kept "final review: what it found stays open while the tree is the same, also after a round that changed nothing and an empty review, and of two findings of one fingerprint one repeated leaves the other"
+late_run() { # a finding of round 1 that the maintainer rejected alone in round 2, on the same tree, and that the review of round 2 does not repeat
+  fx_default; printf '%s\n' "${1:-$FMED}" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && fr round "$RUN" > /dev/null && idle_n 2 '[{"item": "R1-F-001", "decision": "reject", "reason": "The name says it."}]' && cmp_n 2 '[]'
+}
+idle_n() { # round, table: that round changes nothing
+  printf 'none\n' > "$RUN/rounds/$1/commit-message.txt" && sq_disp "$1" "$2" && { fr docs "$RUN" --round "$1" > /dev/null 2>&1; fr commit "$RUN" --round "$1" > "$TMP/t.out" 2>&1; } || { cat "$TMP/t.out"; return 1; }
+}
+LL='still open, from the review of round 1 of this same tree: R1-F-001 structure.q variables.tf:6 MEDIUM'
+t_late_leave() { # a finding the gate lists from an earlier review of the same tree is answered by its id: the code stays as it is
+  local c how work
+  late_run && how="to leave the code as it is for one of them: decide $RUN --item <id> --choice <the user's words> --leave, and it closes with no round" && work="to have a round work on one of them: decide $RUN --item <id> --choice <the user's words>" && sq_has "$TMP/c.out" "$LL" "$how" "$work" &&
+    fin && cmp_n 3 '[]' && sq_has "$TMP/c.out" "$LL" "$how" "$work" && GATE && sq_has "$TMP/gate.last" "$LL" "$how" "$work" '  | closed by the maintainer alone in round 2, as reject, and not by an answer of the user: The name says it.' || return 1
+  for c in "--remove var.size" "--replaces R1-F-001"; do ! fr decide "$RUN" --item R1-F-001 --choice "Leave it." --leave $c > "$TMP/d.out" 2>&1 && grep -q -e '--leave keeps the code as it is and answers one item' "$TMP/d.out" && [ ! -e "$RUN/decisions.json" ] || { cat "$TMP/d.out"; return 1; }; done
+  fr decide "$RUN" --item R1-F-001 --choice "Leave the code as it is." --leave > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'decided: R1-F-001: Leave the code as it is.' 'closed: R1-F-001, left as you decided; no round is needed for it' "next: gate $RUN" && ! fr round "$RUN" > "$TMP/r.out" 2>&1 && grep -q 'the loop stopped' "$TMP/r.out" && [ ! -d "$RUN/rounds/4" ] || { cat "$TMP/d.out" "$TMP/r.out"; return 1; }
+  GATE && sq_has "$TMP/gate.last" 'decided: R1-F-001 (after round 3): Leave the code as it is.' '  left as you decided' && sq_not "$TMP/gate.last" 'still open, from' 'not mergeable' 'open item: ' 'to leave the code' && PUSH > "$TMP/p.out" 2>&1 || { cat "$TMP/gate.last" "$TMP/p.out"; return 1; }
+  c="$(CG rev-parse HEAD)"; pages "repos/o/r/commits/$c/check-runs" '[{"total_count": 1, "check_runs": [{"id": 1, "name": "ci", "status": "completed", "conclusion": "success"}]}]'; pages "repos/o/r/commits/$c/statuses" '[[]]'; fr checks "$RUN" > "$TMP/k.out" 2>&1; grep -q '^finished: ' "$TMP/k.out" && sq_end || { cat "$TMP/k.out"; return 1; }
+  # The same words again, on a block the fix left alone: the answer holds, and no id is asked for. Until then the user can change it.
+  late_run && fr decide "$RUN" --item R1-F-001 --choice "Leave it." --leave > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "next: final $RUN" && fr decide "$RUN" --item R1-F-001 --choice "Leave it as it is." --leave > "$TMP/d.out" 2>&1 && sq_end || { cat "$TMP/d.out"; return 1; }
+  c="$(jq -c '.[0].summary = "`variable \"name\"` has no form." | .[0].line = 2' <<< "$FMED")"; late_run "$c" && fr decide "$RUN" --item R1-F-001 --choice "Leave it." --leave > "$TMP/d.out" 2>&1 && fin && cmp_n 3 "$c" && sq_has "$TMP/c.out" 'loop: stop, nothing is open but what the user decided' && sq_not "$TMP/c.out" 'to confirm by id' 'open decisions' 'still open, from' && GATE && sq_not "$TMP/gate.last" 'confirm by id' 'still open, from' && sq_end || { cat "$TMP/d.out" "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  # An answer given before a review saw the finding, in words the user never read, closes nothing of it; one given since does, and so does a round on the user's answer.
+  [ "$(JL -n -c 'include "fix-run"; def go($d; $rows): [{id: "R2-F-001", round: 2}] | unanswered($rows; {links: {"R2-F-001": "R1-F-001"}, decisions: [$d | .finding = "R1-F-001" | .replaced = false]}) | map([.left, .answer.round]);
+    {item: "R2-F-001", round: 2, decision: "reject"} as $r | [go({state: "left", rounds: 1}; []), go({state: "left", rounds: 2}; []), go({state: "done", rounds: 1}; []), go({state: "done", rounds: 2}; [$r | .round = 3]), go({state: "open", rounds: 1}; [$r | .round = 3]), go({state: "open", rounds: 3}; [$r | .round = 3])]')" = '[[[null,null]],[[true,null]],[[null,null]],[],[[null,3]],[[null,null]]]' ] || { echo "the rules of an answer on an earlier finding"; return 1; }
+  # A later review is told of it, as of an answer a round followed: the owner decisions file takes both.
+  [ "$(JL -n -c 'include "fix-run"; {item: "R1-F-001", finding: "R1-F-001", replaced: false, choice: "c", keep: [], remove: [], lost: [], rounds: 2, fingerprint: "[\"scope.x\",\"a.tf\",\"b\",\"LOW\"]"} | .last = {id: .item, fingerprint}
+    | [(.state = "left"), (.state = "open"), (.state = "done" | .row = {round: 3, decision: "reject"})] | {links: {}, decisions: .} | owner_candidates | map([.round, .acted])')" = '[[2,null],[null,"no round carried the answer out"],[3,null]]' ]
+}
+run t_late_leave "final review: a finding of an earlier review of the same tree that the user leaves as it is, by its id, closes at once with no round, is counted by no gate and no checks, and holds when a later review files it again"
+t_late_work() { # the same with an answer that asks for work
+  # Asked for work it is an item of the next round, and a row alone closes nothing; then the work, and it is closed.
+  late_run && fr decide "$RUN" --item R1-F-001 --choice "Name the unit." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "next: round $RUN, which is round 3 of 3" && GATE && grep -q '^open item: R1-F-001 variables.tf:6: The size has no unit.' "$TMP/gate.last" && sq_not "$TMP/gate.last" 'closed by the maintainer alone' && fr round "$RUN" > /dev/null &&
+    [ "$(jq -c 'map(select(.apply) | [.id, .file, .line, .late, .apply, .decided.choice])' "$RUN/rounds/3/items.json")" = '[["R1-F-001","variables.tf",6,true,true,"Name the unit."]]' ] && grep -q '^Apply: R1-F-001$' "$RUN/rounds/3/task.md" && grep -q '^Of an earlier review: R1-F-001 (' "$RUN/rounds/3/task.md" && grep -q '^Closed by work alone: R1-F-001 (' "$RUN/rounds/3/task.md" || { cat "$TMP/d.out" "$TMP/gate.last" "$RUN/rounds/3/task.md"; return 1; }
+  idle_n 3 '[{"item": "R1-F-001", "decision": "reject"}]' && cmp_n 3 '[]' && grep -q '^the finding R1-F-001 stays open: round 3 changed neither variables.tf nor another file its disposition names for it; another try takes a new run, since round 3 was the last; when the code stays as it is: decide ' "$TMP/c.out" && sq_has "$TMP/c.out" "$LL" && GATE && grep -q '^open item: R1-F-001 ' "$TMP/gate.last" && grep -q '^  not carried out: round 3 changed neither variables.tf ' "$TMP/gate.last" && sq_has "$TMP/gate.last" "$LL" &&
+    ! fr decide "$RUN" --item R1-F-001 --choice "Do it now." > "$TMP/d.out" 2>&1 && grep -q 'start a new run' "$TMP/d.out" && fr decide "$RUN" --item R1-F-001 --choice "Leave it then." --leave > "$TMP/d.out" 2>&1 && GATE && sq_not "$TMP/gate.last" 'open item: ' 'still open, from' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last" "$TMP/d.out"; return 1; }
+  late_run && fr decide "$RUN" --item R1-F-001 --choice "Name the unit." > /dev/null 2>&1 && next_n 3 "In gigabytes." && sq_disp 3 '[{"item": "R1-F-001", "decision": "apply"}]' && cmp_n 3 '[]' && sq_not "$TMP/c.out" 'stays open' 'still open, from' && GATE && sq_has "$TMP/gate.last" '  round 3 changed variables.tf' && sq_not "$TMP/gate.last" 'open item: ' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+}
+run t_late_work "final review: a finding of an earlier review the user asks for work on is an item of the next round, closes on work on its file alone, and without it stays open with the way to leave it"
+t_late_extra() { # and after the third round
+  local c; printf '%s\n' "$FMED" > "$TMP/late-r.json"; jq -c '.[0].rule_id = "structure.r"' "$TMP/late-r.json" > "$TMP/late-r2.json"
+  # The final review comes first; then the answer that asks for work opens the one extra round, and after that it takes a new run. To leave it is taken at any time.
+  for c in work leave; do
+    fx_default; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && next_n 2 "Two." && cmp_n 2 "$(cat "$TMP/late-r2.json")" && fr round "$RUN" > /dev/null && idle_n 3 '[{"item": "R2-F-001", "decision": "reject"}]' && cmp_n 3 '[]' && sq_has "$TMP/c.out" 'no round can work on one of them now: the final review comes first, and after it a round can take one' &&
+      ! fr decide "$RUN" --item R2-F-001 --choice "Name the unit." > "$TMP/d.out" 2>&1 && grep -q 'no round can take R2-F-001 now: the final review comes first' "$TMP/d.out" || { cat "$TMP/c.out" "$TMP/d.out"; return 1; }
+    if [ "$c" = leave ]; then fr decide "$RUN" --item R2-F-001 --choice "Leave it." --leave > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "next: final $RUN" && fin && cmp_n 4 '[]' && ! fr round "$RUN" > /dev/null 2>&1 && GATE && sq_not "$TMP/gate.last" 'still open, from' && sq_end || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }; continue; fi
+    fin && cmp_n 4 '[]' && fr decide "$RUN" --item R2-F-001 --choice "Name the unit." > "$TMP/d.out" 2>&1 && grep -qx "next: round $RUN, which is round 5 (4 of the 4 that may edit)" "$TMP/d.out" && next_n 5 "In gigabytes." && [ "$(jq -c 'map(.id)' "$RUN/rounds/5/items.json")" = '["R2-F-001"]' ] && sq_end || { cat "$TMP/d.out"; return 1; }
+  done
+}
+run t_late_extra "final review: after the third round such a finding can be left at any time, and asked for work it takes the one extra round once the final review ran"
 t_final_b() { # with no commit identity: verify's throwaway commit has another SHA each time, and the record is found by its tree
   fx_default; mv "$HOME/.gitconfig" "$HOME/.gitconfig.off"; new_run; mv "$HOME/.gitconfig.off" "$HOME/.gitconfig"; round0 "$OUT"
   fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null 2>&1 && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr verify "$RUN" --round 1 > "$TMP/v.out" 2>&1 && cmp_n 1 '[]' && sleep 1 && fin || { cat "$TMP/v.out"; return 1; }
@@ -4071,10 +4117,10 @@ t_note_filed_() { # work, none or left: a note the user took and a later review 
   fr decide "$RUN" --item N-001 --choice "Between 1 and 9." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'note: N-001 is R2-F-001 since round 2' 'decided: R2-F-001: Between 1 and 9.' && fr decide "$RUN" --item R2-F-001 --choice "Between 1 and 5." > "$TMP/d.out" 2>&1 || { cat "$TMP/d.out"; return 1; }
   # The user's latest answer is to leave the code as it is: followed with no file changed, it closes both.
   if [ "$1" = left ]; then
-    fr decide "$RUN" --item R2-F-001 --choice "Leave the code as it is." > /dev/null 2>&1 && fr round "$RUN" > /dev/null && printf 'none\n' > "$RUN/rounds/3/commit-message.txt" && sq_disp 3 '[{"item": "R2-F-001", "decision": "reject"}]' && { fr docs "$RUN" --round 3 > /dev/null 2>&1; fr commit "$RUN" --round 3 > "$TMP/t.out" 2>&1; } && cmp_n 3 '[]' &&
+    fr decide "$RUN" --item R2-F-001 --choice "Leave the code as it is." --leave > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "next: round $RUN, which is round 3 of 3" && sq_not "$TMP/d.out" 'closed: ' && fr round "$RUN" > /dev/null && grep -qx 'Answer of the user on R2-F-001: Leave the code as it is. (the code stays as it is)' "$RUN/rounds/3/task.md" && printf 'none\n' > "$RUN/rounds/3/commit-message.txt" && sq_disp 3 '[{"item": "R2-F-001", "decision": "reject"}]' && { fr docs "$RUN" --round 3 > /dev/null 2>&1; fr commit "$RUN" --round 3 > "$TMP/t.out" 2>&1; } && cmp_n 3 '[]' &&
       sq_has "$TMP/c.out" "final review: needed; next: final $RUN" && sq_not "$TMP/c.out" 'stays open' 'still open' && jq -e '.open == []' "$RUN/rounds/3/review.json" > /dev/null && GATE && sq_has "$TMP/gate.last" '  round 3: left as you decided' && sq_not "$TMP/gate.last" 'open item: ' 'still open, from' 'not carried out' && fr cleanup "$RUN" > /dev/null; return
   fi
-  fr round "$RUN" > /dev/null && [ "$(jq -c '[.[] | select(.apply) | .id]' "$RUN/rounds/3/items.json")" = '["R2-F-001"]' ] && grep -q '^Closed by work alone: R2-F-001 (each began as a note' "$RUN/rounds/3/task.md" && printf 'fix: x\n' > "$RUN/rounds/3/commit-message.txt" &&
+  fr round "$RUN" > /dev/null && [ "$(jq -c '[.[] | select(.apply) | .id]' "$RUN/rounds/3/items.json")" = '["R2-F-001"]' ] && grep -q '^Closed by work alone: R2-F-001 (each closes only when' "$RUN/rounds/3/task.md" && printf 'fix: x\n' > "$RUN/rounds/3/commit-message.txt" &&
     if [ "$1" = work ]; then perl -pi -e 's/description = .*/description = "Three."/' "$RUN/clone/variables.tf"; else printf '\n# The queue takes any message.\n' >> "$RUN/clone/main.tf"; fi && { fr docs "$RUN" --round 3 > /dev/null 2>&1; } && sq_disp 3 '[{"item": "R2-F-001", "decision": "apply"}]' && fr commit "$RUN" --round 3 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out" "$RUN/rounds/3/task.md"; return 1; }
   # With no work on its file the note is open again under its own id, whatever the finding's row says.
   [ "$1" = work ] || { cmp_n 3 '[]' && grep -q '^the note N-001 stays open: round 3 changed neither variables.tf nor another file its disposition names for it' "$TMP/c.out" && GATE && grep -q '^open item: N-001 variables.tf:5' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null; return; }
@@ -4096,8 +4142,8 @@ t_note_work() { # a note closes on work alone: its own file changed, or the file
     [ "$want" != main.tf ] || printf '\n# The queue takes any message.\n' >> "$RUN/clone/main.tf"
     fr docs "$RUN" --round 2 > /dev/null 2>&1; sq_disp 2 "[{\"item\": \"N-001\", $row}]" && fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1 && cmp_n 2 '[]' && GATE || { cat "$TMP/t.out" "$TMP/gate.last"; return 1; }
     if [ "$want" = open ]; then
-      sq_has "$TMP/c.out" "the note N-001 stays open: round 2 changed neither main.tf nor another file its disposition names for it; for another round: decide $RUN --item N-001 --choice <the user's words>" "final review: needed; next: final $RUN" &&
-        sq_has "$TMP/gate.last" "  not carried out: round 2 changed neither main.tf nor another file its disposition names for it, so the note stays open; for another round: decide $RUN --item N-001 --choice <the user's words>" && grep -q '^open item: N-001 main.tf:1' "$TMP/gate.last" &&
+      sq_has "$TMP/c.out" "the note N-001 stays open: round 2 changed neither main.tf nor another file its disposition names for it; for another round: decide $RUN --item N-001 --choice <the user's words>, with --leave when the code stays as it is" "final review: needed; next: final $RUN" &&
+        sq_has "$TMP/gate.last" "  not carried out: round 2 changed neither main.tf nor another file its disposition names for it, so the note stays open; for another round: decide $RUN --item N-001 --choice <the user's words>, with --leave when the code stays as it is" && grep -q '^open item: N-001 main.tf:1' "$TMP/gate.last" &&
         fr decide "$RUN" --item N-001 --choice "Do it." > "$TMP/d.out" 2>&1 && fr round "$RUN" > "$TMP/d.out" 2>&1 && jq -e 'any(.[]; .id == "N-001" and .apply)' "$RUN/rounds/3/items.json" > /dev/null || { echo "$row"; cat "$TMP/c.out" "$TMP/gate.last" "$TMP/d.out"; return 1; }
     else sq_has "$TMP/gate.last" "  round 2 changed $want" && sq_not "$TMP/gate.last" 'open item: N-001' && sq_not "$TMP/c.out" 'stays open' || { echo "$row"; return 1; }; fi
     fr cleanup "$RUN" > /dev/null
@@ -4109,17 +4155,19 @@ t_note_work() { # a note closes on work alone: its own file changed, or the file
 "decision": "apply", "file": "variables.tf"|variables.tf
 "decision": "apply"|main.tf
 ROWS
-  # Taken back: the user's later answer is to leave the code as it is, and the round followed it. A later answer with no such row closes nothing.
-  for row in reject already-addressed; do
-    note_run && fr decide "$RUN" --item N-001 --choice "Reject it at plan time." > /dev/null 2>&1 && fr decide "$RUN" --item N-001 --choice "Leave the code as it is." > /dev/null 2>&1 && fr round "$RUN" > /dev/null && printf 'none\n' > "$RUN/rounds/2/commit-message.txt" && sq_disp 2 "[{\"item\": \"N-001\", \"decision\": \"$row\"}]" &&
-      { fr docs "$RUN" --round 2 > /dev/null 2>&1; fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1; } && cmp_n 2 '[]' && sq_has "$TMP/c.out" "final review: needed; next: final $RUN" && GATE &&
-      if [ "$row" = reject ]; then sq_has "$TMP/gate.last" '  round 2: left as you decided' && sq_not "$TMP/gate.last" 'open item: N-001' && sq_not "$TMP/c.out" 'stays open'; else grep -q '^open item: N-001 main.tf:1' "$TMP/gate.last" && grep -q '^the note N-001 stays open' "$TMP/c.out"; fi && fr cleanup "$RUN" > /dev/null || { echo "$row"; cat "$TMP/t.out" "$TMP/c.out" "$TMP/gate.last"; return 1; }
-  done
+  # Taken back with --leave: closed at once, with no round, and no round starts for it. Noted again it is marked. A later answer without the flag asks for work again.
+  note_run && ! fr decide "$RUN" --item N-001 --choice "Leave it." --leave > "$TMP/d.out" 2>&1 && grep -q 'N-001 asks nothing and no round was asked to take it, so there is nothing to leave' "$TMP/d.out" && [ ! -e "$RUN/decisions.json" ] && fr decide "$RUN" --item N-001 --choice "Reject it at plan time." > /dev/null 2>&1 &&
+    fr decide "$RUN" --item N-001 --choice "Leave the code as it is." --leave > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'closed: N-001, left as you decided; no round is needed for it' "next: final $RUN" && GATE && sq_has "$TMP/gate.last" 'decided: N-001 (after round 1): Leave the code as it is.' '  left as you decided' && sq_not "$TMP/gate.last" 'open item: N-001' 'seen, not filed: N-001' || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
+  fin && printf '%s\n' "$NOTE" > "$RUN/rounds/2/notes.json" && cmp_n 2 '[]' && grep -q '^seen, not filed: N-002 Check C main.tf:1 (round 2), noted and taken before as N-001, left as you decided: High' "$TMP/c.out" && fr decide "$RUN" --item N-001 --choice "Reject it after all." > "$TMP/d.out" 2>&1 && fr round "$RUN" > /dev/null && [ "$(jq -c 'map(select(.apply) | .id)' "$RUN/rounds/3/items.json")" = '["N-001"]' ] && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/d.out"; return 1; }
+  # Two answers that ask for work and a row that rejects it: the script does not count answers, so it stays open.
+  note_run && fr decide "$RUN" --item N-001 --choice "Reject it at plan time." > /dev/null 2>&1 && fr decide "$RUN" --item N-001 --choice "Do it, at plan time." > /dev/null 2>&1 && fr round "$RUN" > /dev/null && printf 'none\n' > "$RUN/rounds/2/commit-message.txt" && sq_disp 2 '[{"item": "N-001", "decision": "reject"}]' &&
+    { fr docs "$RUN" --round 2 > /dev/null 2>&1; fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1; } && cmp_n 2 '[]' && grep -q '^the note N-001 stays open' "$TMP/c.out" && GATE && grep -q '^open item: N-001 main.tf:1' "$TMP/gate.last" && sq_not "$TMP/gate.last" 'left as you decided' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/c.out" "$TMP/gate.last"; return 1; }
   # Left undone by the third round it takes a new run, also after a clean final review: the gate says so and decide refuses it.
   note_run && fr decide "$RUN" --item N-001 --choice "Reject it." > /dev/null 2>&1 && next_n 2 "Two." && sq_disp 2 '[{"item": "N-001", "decision": "apply"}]' && cmp_n 2 '[]' && fr decide "$RUN" --item N-001 --choice "Do it." > /dev/null 2>&1 && next_n 3 "Three." && sq_disp 3 '[{"item": "N-001", "decision": "apply"}]' && cmp_n 3 '[]' &&
-    sq_has "$TMP/c.out" 'the note N-001 stays open: round 3 changed neither main.tf nor another file its disposition names for it; another try takes a new run, since round 3 was the last' && fin && cmp_n 4 '[]' && GATE &&
-    sq_has "$TMP/gate.last" '  not carried out: round 3 changed neither main.tf nor another file its disposition names for it, so the note stays open; another try takes a new run, since round 3 was the last' &&
-    ! fr decide "$RUN" --item N-001 --choice "Do it now." > "$TMP/d.out" 2>&1 && grep -q 'round 3 was the last, so no round can take a decision' "$TMP/d.out" && ! fr round "$RUN" > /dev/null 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/gate.last" "$TMP/d.out"; return 1; }
+    sq_has "$TMP/c.out" 'the note N-001 stays open: round 3 changed neither main.tf nor another file its disposition names for it; another try takes a new run, since round 3 was the last; when the code stays as it is: decide '"$RUN"' --item N-001 --choice <the user'"'"'s words> --leave' && fin && cmp_n 4 '[]' && GATE &&
+    sq_has "$TMP/gate.last" '  not carried out: round 3 changed neither main.tf nor another file its disposition names for it, so the note stays open; another try takes a new run, since round 3 was the last; when the code stays as it is: decide '"$RUN"' --item N-001 --choice <the user'"'"'s words> --leave' &&
+    ! fr decide "$RUN" --item N-001 --choice "Do it now." > "$TMP/d.out" 2>&1 && grep -q 'round 3 was the last, so no round can take a decision' "$TMP/d.out" && ! fr round "$RUN" > /dev/null 2>&1 &&
+    fr decide "$RUN" --item N-001 --choice "Leave it then." --leave > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "next: gate $RUN" && GATE && sq_not "$TMP/gate.last" 'open item: N-001' 'stays open' && ! fr round "$RUN" > /dev/null 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/gate.last" "$TMP/d.out"; return 1; }
 }
 run t_note_work "seen, not filed: a note the user took closes only when the round changed its file or the one the maintainer names for it; else it stays open, compare and the gate say so, and the user's answer starts a round for it"
 
@@ -4427,7 +4475,7 @@ jq17() { # a case under jq 1.7, the version macOS and ubuntu-24.04 ship
   local PATH="$TMP/jq17:$PATH"; export PATH; "$1"
 }
 # The pilots, the decisions, the notes and the gate's findings again: a case each, so a shard never holds them all.
-for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_carried t_unused t_kin t_removes t_gate_lines t_note_take t_note_first t_note_filed t_note_words t_note_work t_settled t_letters; do eval "jq17_$c() { jq17 $c; }"; run "jq17_$c" "under jq 1.7: ${c#t_}"; done
+for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_carried t_unused t_kin t_removes t_gate_lines t_note_take t_note_first t_note_filed t_note_words t_note_work t_late_leave t_late_work t_late_extra t_settled t_letters; do eval "jq17_$c() { jq17 $c; }"; run "jq17_$c" "under jq 1.7: ${c#t_}"; done
 
 t_closed() { # a closed or merged pull request ends at prepare, with no directory left
   local e n; n="$(ls -A "$TMP/tmp" | wc -l)"
@@ -4610,7 +4658,8 @@ mutate "reword taking the user's decision unasked" 's/message_check "\$msg" "\$o
 mutate "the notes file not named to the reviewer" 's/, and the notes of what was seen and not filed [^"]*notes\.json\."/."/' t_final
 mutate "an applied answer silent on what the last review has" 's/select\(fp\(""\)\[0:2\] == \$p\)/select(false)/' t_other
 mutate "a note waiting for the user" 's/  if \[ "\$last" != 0 \]; then\n    low_lines\n    noted_lines/  if [ "\$last" != 0 ]; then\n    low_lines/' t_note_take
-mutate "a taken note not open at the gate" 's/\(\(\.source != "finding" or \.note\) and/((.source != "finding") and/' t_note_take
+mutate "a taken note not open at the gate" 's/\(\(\.source != "finding" or \.note or \.late\) and/((.source != "finding" or .late) and/' t_note_take
+mutate "work asked for on an earlier finding not open at the gate" 's/\(\(\.source != "finding" or \.note or \.late\) and/((.source != "finding" or .note) and/' t_late_work
 mutate "the task silent on a note" 's/    jq -r \x27\[\.\[\] \| select\(\.note\) \| \.id\][^\n]*\n//' t_note_take
 mutate "a note's id in a public text" 's/ "\$RUN\/round0-findings\.json" "\$RUN\/notes\.tmp"\)/ "\$RUN\/round0-findings.json")/' t_note_take
 mutate "the notes of round 0 not read" 's/  case "\$hand" in \*\/handover\/task\.md\)[^\n]*\n//' t_note_first
@@ -4629,10 +4678,24 @@ mutate "a note come again in its old words" 's/line: \$n\.line, reason: \$n\.rea
 mutate "a letter in an answer recorded" 's/\| \$c \| by_letter\(\$ls\) \| not/| true/' t_letters
 mutate "a letter refused with no options shown" 's/, \(\$o\[\] \| "  \(\\\(\.l\)\) \\\(\.t\)"\)//' t_letters
 mutate "a second list of options not shown" 's/\(\$x\.l == "a" and \$m\[\$i \+ 1\]\.l == "b"\)/(\$x.l == "a" and .next == "")/' t_letters
-mutate "a finding the maintainer rejected alone taken as settled" 's/ elif \(\$f \| stands_on\(\$x\.id\)\) \| \. != null and \.state == "done" then empty/ elif true then empty/' t_final_kept
-mutate "a finding closed on the user's answer still listed" 's/ elif \(\$f \| stands_on\(\$x\.id\)\) \| \. != null and \.state == "done" then empty/ elif false then empty/' t_final_kept
-mutate "a note the user took back open for ever" 's/\| length\) > 1 then \./| length) > 99 then ./' t_note_work
-mutate "a note rejected on the one answer that took it closed" 's/\| length\) > 1 then \./| length) > 0 then ./' t_note_work
+mutate "a finding the maintainer rejected alone taken as settled" 's/ elif \$d\.state == "done" then empty/ elif true then empty/' t_final_kept
+mutate "a finding closed on the user's answer still listed" 's/ elif \$d\.state == "done" then empty/ elif false then empty/' t_final_kept
+mutate "a note rejected on an answer that asks for work closed" 's/ and \$d\.leave == true then \./ then ./' t_note_work
+mutate "a finding that was a note open for ever after the user left it" 's/ and \$d\.leave == true then \./ and false then ./' t_note_filed
+mutate "a note the user left open until a round" 's/, left: true\}\] \| unique_by/, left: true} | empty] | unique_by/' t_note_work
+mutate "a note nobody took left" 's/\[ "\$note" = false \] \|\| \[ "\$what" != "a note" \] \|\| fail/true || fail/' t_note_work
+mutate "a finding the user left listed for ever" 's/if \$d\.state == "left" and \$d\.rounds >= \$x\.round then \.left = true\n    elif/if/' t_late_leave
+mutate "an answer on older words taken for a finding" 's/ and \$d\.rounds >= \$x\.round then \.left/ then .left/' t_late_leave
+mutate "a finding the user left counted at checks" 's/earlier_findings \| jq -c \x27map\(select\(\.left \| not\)\)\x27\)/earlier_findings)/' t_late_leave
+mutate "no finding of an earlier review answered" 's/, \(\$e\[0\]\[\] \| select\(\.id == \$id\) \| late_item\)\] end/] end/' t_late_leave
+mutate "work the user asked for on an earlier finding in no round" 's/\n     \(\$force\[0\] \| late_items/\n     (empty | late_items/' t_late_work
+mutate "an earlier finding closed on a row with no work" 's/ elif \$d\.late then \$d\.fingerprint \| fromjson \| \.\[1\] else null end\) as \$at/ else null end) as \$at/' t_late_work
+mutate "a round started for what the user left" 's/ and \(at_once \| not\)\)\x27/)\x27/' t_late_leave
+mutate "the commands for an earlier finding not shown" 's/    \(select\(length > 0\) \| "to leave the code as it is for one[^\n]*\n[^\n]*\n//' t_late_leave
+mutate "no extra round for an earlier finding" 's/and \.leave != true and \(\.late or \(\.item \| test\("\^N-\[0-9\]\+\$"\)\)\)\) \| \.item\] \| unique/and .leave != true and (.item | test("^N-[0-9]+\$"))) | .item] | unique/' t_late_extra
+mutate "an answer with --leave that lets an address go" 's/  \[ "\$lv" = false \] \|\| \[ [^\n]*\n//' t_late_leave
+mutate "what the user left kept from the later review" 's/\n          elif \.state == "left" then null\n/\n          elif .state == "left" then "x"\n/' t_late_leave
+mutate "a finding the user left asked again" 's/\(\$d\.state == "left" or \(\$d\.state == "done"/(false or (\$d.state == "done"/' t_late_leave
 mutate "a finding that was a note closed with no work" 's/\(\$r\.item \| strings \| root\(\$links\)\) as \$id/(\$r.item) as \$id/' t_note_filed
 mutate "the task silent on what closes a note" 's/    J -r --argjson ln "\$\(links\)" [^\n]*Closed by work alone[^\n]*\n//' t_note_filed
 mutate "a lone letter taken where there are options" 's/ or \(\$own != "" and test\([^\n]*\)\) end;/ end;/' t_letters
@@ -4642,7 +4705,7 @@ mutate "a curly apostrophe ending a word" 's/\\\\w\\u0027\\u2018\\u2019\\u00b4/\
 mutate "one bad entry taking the others with it" 's/def notes_kept\(\$rules\): \[\.\[\] \| select\(note_ok\)/def notes_kept(\$rules): [(if all(.[]; note_ok) then .[] else empty end)/' t_notes
 mutate "a note of an invented rule left out" 's/ then \. else \.rule_id = null end\]\[:10\]/ then . else empty end][:10]/' t_notes
 mutate "an invented rule name shown" 's/ then \. else \.rule_id = null end\]\[:10\]/ then . else . end][:10]/' t_notes
-mutate "a note left undone with no way named at the gate" 's/, so the note stays open; [^\n]*\n/, so the note stays open"\n/' t_note_work
+mutate "a note left undone with no way named at the gate" 's/ stays open; \\\(\.last\.id as \$i[^\n]*\n/ stays open"\n/' t_note_work
 mutate "a note left undone taken for a round that cannot start" 's/ \|\| jq -e --arg i "\$id" \x27index\(\$i\) != null\x27 <<< "\$\(noted\)" > \/dev\/null//' t_note_work
 mutate "an entry left out in silence" 's/    J -r --argjson rl "\$rules" [^\n]*left out[^\n]*\n//' t_notes
 mutate "words elsewhere before the very place" 's/\(\{\} \| pass\(\(\.\[0\] \| at\) == \(\.\[1\] \| at\) and \(\.\[0\] \| said\) == \(\.\[1\] \| said\)\)/({} | pass((.[0] | said) == (.[1] | said))/' t_note_first
@@ -4652,13 +4715,13 @@ mutate "a note of both reviews shown twice" 's/    \| if \$i != null then \.\[\$
 mutate "a note with no work closed in the log" 's/if \$ct then worked\(\$nt\[0\]; \$fl\[0\]; \$ln; \$lg\[0\]\) else \. end/./' t_note_work
 mutate "no word on a missing notes file" 's/ \|\| \{ echo "notes: none written by the reviewer"; return 0; \}/ || return 0/' t_notes
 mutate "a note beside the finding it became" 's/\[\(\$closed\[\]\.id, \(\$f\[0\]\[\]\.id \| root\(\$ln\)\)\)\] as \$over/[\$closed[].id] as \$over/' t_note_filed
-mutate "a note open after its finding closed" 's/\{\(\.item \| root\(\$ln\)\): \.decision\}/{(.item): .decision}/' t_note_filed
-mutate "a note closed with no work" 's/        else \.decision = "unworked" end end;/        else . end end;/' t_note_work
+mutate "a note open after its finding closed" 's/\(\.round > \$after and \(\.item \| root\(\$ln\)\) == \$i\)/(.round > \$after and .item == \$i)/' t_note_filed
+mutate "a note closed with no work" 's/        else \.decision = "unworked" \| [^\n]* end end;/        else . end end;/' t_note_work
 mutate "a file the maintainer names and did not change taken for work" 's/ \| strings \| select\(IN\(\$files\[\$r\.round \| tostring\]\[\]\?\)\)\] as \$c/ | strings] as \$c | (if \$r.file then \$c else [\$c[] | select(IN(\$files[\$r.round | tostring][]?))] end) as \$c/' t_note_work
 mutate "a note left open in silence" 's/  counted_table dispositions\.json \| J -r --argjson k "\$ROUND"[^\n]*\n[^\n]*\n//' t_note_work
 mutate "a note taken before not marked" 's/ \+ \(if \$b == null then \{\} else \{before: [^\n]*? end\)\] end\);/] end);/' t_note_take
 mutate "a note taken before not first" 's/sort_by\(\.before == null, -\.round/sort_by(-.round/' t_note_take
-mutate "a note that waits holding the final review" 's/all\(\$items\[\]; \.note == true or \(/all(\$items[]; (/' t_settled
+mutate "a note that waits holding the final review" 's/all\(\$items\[\]; stays or \(/all(\$items[]; (/' t_settled
 mutate "a note's reason exempting the user's words" 's/then \. else null end\)\}\]\x27 > "\$RUN\/notes\.tmp"/then . else null end), text: .reason}]\x27 > "\$RUN\/notes.tmp"/' t_note_words
 mutate "a decided finding that needs an id" 's/if freed then \.may\.decided = true/if false then .may.decided = true/' t_settled
 mutate "another defect on a decided block taken as decided" 's/\(\(\.rule_id \| IN\(\$scope\[\]\)\) and /((true) and /' t_settled
@@ -4875,7 +4938,7 @@ mutate "an unattributed MEDIUM left behind the cap" 's/ \+ \$un \| select/ | sel
 mutate "a question of an earlier finding lost beside the item's own row" 's/\+ \[\$f\.said\[\] \| \(\.fingerprint \| block_of\) as \$sb/+ [\$f.said[] | select([\$f.said[] | select(.finding == \$g)] == []) | (.fingerprint | block_of) as \$sb/' t_prop
 mutate "a decision taken for a twin" 's/\(\$b \| IN\(\$two\[\]\) \| not\) or/true or/' t_force
 mutate "control characters printed" 's/def shown: gsub[^\n]*/def shown: .;/' t_shown
-mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.basis >= \$l\)/false/' t_held
+mutate "the loop not reopened by a decision" 's/any\(\.\[\]; \.kind == "decision" and \.basis >= \$l and \(at_once \| not\)\)/false/' t_held
 mutate "a decision not handed to the round" 's/ \| with_decisions\(\$force\[0\]\) \| with_state/ | with_decisions(\$force[0] | .decisions = []) | with_state/' t_held
 mutate "a decision on an item that is drafted only" 's/any\(\.\[\]; \.id == \$id and \(\.apply or \.person\)\)/true/' t_held
 mutate "a choice of several lines" 's/ and length <= 500 and \. == shown/ and length <= 500/' t_held

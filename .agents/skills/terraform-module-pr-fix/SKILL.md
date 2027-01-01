@@ -78,7 +78,7 @@ This skill owns the review loop: the maintainer gets `Review loop: caller` and m
 | 0, 1 | Say what a missing AWS profile means; `prepare`: identity, captured state, output directory |
 | G | Generated-only, before any review: `clone`; `generate`; `gate`; confirm; `push`; then pr-review at the new head |
 | 3 | pr-review render-only to `<out>/round-0`, or an earlier `plan.json` taken by `items --plan` with no new review; `clone`; `items`; ask once which items to apply; `apply` |
-| D | Before each round and after the final review: `decisions`; show each note a reviewer wrote and did not file, which the user may take; whenever an item waits for the user, show each with its options; wait for the user's own message; `decide`; then the next round |
+| D | Before each round and after the final review: `decisions`; show each note a reviewer wrote and did not file, which the user may take, and each finding of an earlier review of the same tree that `compare` lists, which they may leave or have fixed; whenever an item waits for the user, show each with its options; wait for the user's own message; `decide`; then the next round |
 | 7, 6, 9 | Per round: `round`; maintainer; `wrappers`; `docs`; `commit`; `verify`; reviewer; `compare` |
 | F | Once, when `compare` prints `final review: needed`: `final`; a new reviewer; `compare` |
 | 9b | Once, when the loop has ended: `drafts`; maintainer, one reply per comment on the final tree |
