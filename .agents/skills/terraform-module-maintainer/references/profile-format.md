@@ -25,6 +25,8 @@ A file the profile omits means only the generic rules of the skills apply where 
 
 A `based-on:` line in `PROFILE.md` is a note for the people who keep the profile, naming the shipped profile and the release it was copied from. No tool and no skill loads it.
 
+A `## Service documentation` section of `PROFILE.md`, optional, names the documentation host and the tools of the [service restriction lookup](../../terraform-module-reviewer/references/check-b-coverage.md#service-restrictions) of the reviewer; without it the lookup is left out.
+
 ## Format 1
 
 The constants are fenced blocks with the info string `profile-constants`, in `PROFILE.md`, in the grammar its [Profile constants](../profiles/terraform-aws-modules/PROFILE.md#profile-constants) section gives. Format 1 is exactly these nine blocks and keys. An unknown block or key makes the profile invalid.
