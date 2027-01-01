@@ -545,14 +545,15 @@ said() { # every round's dispositions as rows (in_force in fix-run.jq), a refuse
   done
   jq -s -c 'add // []' "$RUN/said.tmp"
 }
+scope_rules() { [ -n "${SCOPE_RULES-}" ] || SCOPE_RULES="$(J -n -c 'include "render-comment"; decidable | keys')"; } # the rules of which the block itself is the question, for answer_holds in fix-run.jq
 in_force() { # [gone]: what the log of the answers says now, the one output every command reads (in_force in fix-run.jq); with gone, what the tree lost too, and 1 with FACTS_NO when that cannot be read
-  local k rc=0 f="$RUN/ledger"; rm -rf "${f:?}"; mkdir "$f"
+  local k rc=0 f="$RUN/ledger"; rm -rf "${f:?}"; mkdir "$f"; scope_rules || return 1
   echo '[]' > "$f/gone"
   if [ "${1-}" = gone ] && ! gone_now > "$f/gone"; then echo '[]' > "$f/gone"; rc=1; fi
   said > "$f/said"; decisions > "$f/records"
   for k in $ROUNDS; do [ ! -f "$RUN/rounds/$k/removals.txt" ] || jq -R -c --argjson k "$k" '{round: $k, address: .}' "$RUN/rounds/$k/removals.txt"; done | jq -s -c . > "$f/refused"
-  J -n -c --argjson v "$({ echo 0; counted_rounds; } | jq -s -c .)" --slurpfile s "$f/said" --slurpfile n "$f/refused" --slurpfile d "$f/records" --slurpfile g "$f/gone" 'include "fix-run";
-    {records: $d[0], reviewed: $v, said: $s[0], refused: $n[0], gone: $g[0]} | in_force' > "$RUN/in-force.json" || return 1
+  J -n -c --argjson v "$({ echo 0; counted_rounds; } | jq -s -c .)" --slurpfile s "$f/said" --slurpfile n "$f/refused" --slurpfile d "$f/records" --slurpfile g "$f/gone" --argjson sc "$SCOPE_RULES" 'include "fix-run";
+    {records: $d[0], reviewed: $v, said: $s[0], refused: $n[0], gone: $g[0], scope: $sc} | in_force' > "$RUN/in-force.json" || return 1
   return "$rc"
 }
 every_review() { # [up to round]: every finding of every review that counts, one array each, those nobody can edit for here included
@@ -566,7 +567,8 @@ carry() { # round just reviewed: adds a carry record for each finding of its rev
   in_force || return 1
   # Every finding speaks for what a block held; only one to edit for takes an answer over.
   every_review "$1" > "$RUN/ledger/reviews" && findings_at "$1" | J 'include "fix-run"; map(finding)' > "$RUN/ledger/now" || return 1
-  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --slurpfile n "$RUN/ledger/now" --argjson k "$1" 'include "fix-run"; . + ($n[0] | carries($f[0]; $r[0] | map(map(finding)); $k))' > "$RUN/dc.tmp" &&
+  J -c 'include "fix-run"; [.late[]?.id] as $l | .attributable + .unattributed | map(judged($l))' "$RUN/rounds/$1/review.json" > "$RUN/ledger/last" || return 1
+  decisions | J --slurpfile f "$RUN/in-force.json" --slurpfile r "$RUN/ledger/reviews" --slurpfile n "$RUN/ledger/now" --slurpfile l "$RUN/ledger/last" --argjson k "$1" 'include "fix-run"; . + ($n[0] | carries($f[0]; ($r[0][:-1] | map(map(finding))) + $l; $k))' > "$RUN/dc.tmp" &&
     mv -- "$RUN/dc.tmp" "$RUN/decisions.json"
 }
 # The notes of the run (write-path.md, Seen, Not Filed). One the user answers is an item from then on.
@@ -613,9 +615,10 @@ open_only() { jq -c '[.[] | select(.open or ((.source != "finding" or .note or .
 final_round() { local k; for k in $ROUNDS; do ! there "$RUN/rounds/$k/final.txt" || { echo "$k"; return 0; }; done; return 0; }
 fix_rounds() { local n; n="$(rounds_started)"; [ -z "$(final_round)" ] || n=$((n - 1)); echo "$n"; }
 last_fix_round() { local n; n="$(rounds_started)"; [ "$n" != "$(final_round)" ] || n=$((n - 1)); echo "$n"; }
-round_limit() { # the rounds that may edit: one more when the final review came after the last of them and found something, or the user took a note since
+round_limit() { # the rounds that may edit: one more when the final review came after the last of them and found something, or what the user says now asks for work on a note or an earlier finding they had not asked for before, or that round ran
   local f; f="$(final_round)"
-  if [ "$f" = "$((LIMIT + 1))" ] && { jq -e '.decision.stop | not' "$RUN/rounds/$f/review.json" > /dev/null 2>&1 || [ "$(noted)" != "$(noted "$LIMIT")" ]; }; then echo "$((LIMIT + 1))"; else echo "$LIMIT"; fi
+  if [ "$f" = "$((LIMIT + 1))" ] && { [ "$(fix_rounds)" -gt "$LIMIT" ] || jq -e '.decision.stop | not' "$RUN/rounds/$f/review.json" > /dev/null 2>&1 ||
+    decisions | J -e --argjson o "$(noted "$LIMIT")" --argjson ln "$(links)" 'include "fix-run"; any(in_hand($ln)[]; (.late or (.item | test("^N-[0-9]+$"))) and (.item | IN($o[]) | not))' > /dev/null; }; then echo "$((LIMIT + 1))"; else echo "$LIMIT"; fi
 }
 round_name() { # round: its number, and which of the rounds that edit it is once a final review ran
   if [ -z "$(final_round)" ]; then echo "$1 of $LIMIT"; else echo "$1 ($(fix_nth "$1") of the $(round_limit) that may edit)"; fi
@@ -695,14 +698,15 @@ cmd_decide() {
   echo '[]' > "$RUN/late.tmp"; [ "$last" = 0 ] || earlier_findings > "$RUN/late.tmp" || fail "the findings of the earlier reviews cannot be read"
   J --slurpfile nt <(notes) --argjson t "$(noted)" --argjson cl "$(closed_items)" --slurpfile e "$RUN/late.tmp" --argjson ln "$(links)" --arg id "$id" 'include "fix-run"; if current({links: $ln}; $id) != [] then . else
     . + [($nt[0][] | select(.id == $id and ((.id | IN($t[]) | not) or any($cl[]; .id == $id and .left))) | note_item), ($e[0][] | select(.id == $id) | late_item)] end' "$RUN/di.tmp" > "$RUN/di2.tmp" && mv -- "$RUN/di2.tmp" "$RUN/di.tmp" || fail "the notes cannot be read"
-  # stays: the last review does not have it; note: nobody asked for work on it yet.
-  local stays=false note=false what="$id"; [[ ! "$id" =~ ^N- ]] || what="a note"
+  # stays: the last review does not have it; note: nobody asked for work on it yet; fresh: nobody did before the final review, so the extra round can take it.
+  local stays=false note=false fresh=false what="$id"; [[ ! "$id" =~ ^N- ]] || what="a note"
   ! J -e --argjson ln "$(links)" --arg id "$id" 'include "fix-run"; current({links: $ln}; $id) | length == 1 and (.[0] | stays)' "$RUN/di.tmp" > /dev/null || stays=true
   [ "$stays" = false ] || jq -e --arg i "$id" 'index($i) != null' <<< "$(noted)" > /dev/null || note=true
+  [ "$stays" = false ] || jq -e --arg i "$id" 'index($i) != null' <<< "$(noted "$LIMIT")" > /dev/null || fresh=true
   if [ "$lv" = true ] && [ "$stays" = true ]; then # closed by the answer itself, so no round has to be left
     [ "$note" = false ] || [ "$what" != "a note" ] || fail "$id asks nothing and no round was asked to take it, so there is nothing to leave"
   else
-    [ "$(fix_rounds)" -lt "$(round_limit)" ] || { [ "$note" = true ] && { [ -z "$(may_take)" ] || fail "no round can take $what now: $(may_take)"; }; } || fail "round $(last_fix_round) was the last, so no round can take a decision; start a new run and decide before its round 1"
+    [ "$(fix_rounds)" -lt "$(round_limit)" ] || { [ "$fresh" = true ] && { [ -z "$(may_take)" ] || fail "no round can take $what now: $(may_take)"; }; } || fail "round $(last_fix_round) was the last, so no round can take a decision; start a new run and decide before its round 1"
   fi
   # The user may name the id an earlier round showed. What the tree already holds is not taken back in this run (write-path.md, Decisions).
   in_force gone || fail "${FACTS_NO:-the decisions cannot be read}"
@@ -737,6 +741,10 @@ cmd_decide() {
     if jq -e '.decision.stop' "$RUN/rounds/$last/review.json" > /dev/null 2>&1; then
       if final_due && [ -z "$(final_round)" ]; then echo "next: final $RUN"; else echo "next: gate $RUN"; fi; return 0
     fi
+  elif [ "$lv" = true ]; then
+    echo "not closed yet: the last review has $id, so the next round closes it, as reject"
+    ! J -e --arg id "$id" 'include "fix-run"; .introduced as $n | any(.attributable[]; .id == $id and (fp("") | IN($n[])))' "$RUN/rounds/$last/review.json" > /dev/null 2>&1 ||
+      echo "note: the fix may have caused $id, and to leave it does not lift the refusal at the gate: only a round that changes the code does, or a new run"
   fi
   echo "next: round $RUN, which is round $(round_name "$((n + 1))")"
 }
@@ -764,7 +772,7 @@ cmd_round() {
   # A decision the user made after the last review reopens a stopped loop, within the round limit; one made just before the final review counts too.
   from="$last"; [ "$last" != "$(final_round)" ] || from="$(last_reviewed "$((last - 1))")"
   if [ "$last" != 0 ] && jq -e '.decision.stop' "$RUN/rounds/$last/review.json" > /dev/null &&
-    ! decisions | J -e --argjson l "$from" 'include "fix-run"; any(.[]; .kind == "decision" and .basis >= $l and (at_once | not))' > /dev/null; then
+    ! decisions | J -e --argjson l "$from" --argjson ln "$(links)" 'include "fix-run"; any(in_hand($ln)[]; .basis >= $l)' > /dev/null; then
     fail "the loop stopped: $(jq -r '.decision.reason' "$RUN/rounds/$last/review.json")"
   fi
   RD="$RUN/rounds/$n"; mkdir "$RD" || fail "the round directory cannot be made"
@@ -1845,9 +1853,9 @@ final_line() { # for the gate: whether a final review ran, and on what
 # Trees are compared by their hashes. Each finding with its round, as a JSON list; left marks one the user's answer closed, which only decide reads.
 earlier_findings() {
   local k t; t="$(jq -r '.tree' "$RUN/reviewed.json")"
-  for k in $(counted_rounds | sort -r); do [ "$(jq -r '.tree' "$RUN/rounds/$k/review.json")" != "$t" ] || jq -c --argjson k "$k" '{round: $k, findings: (.attributable + .unattributed)}' "$RUN/rounds/$k/review.json"; done > "$RUN/earlier.tmp"
+  for k in $(counted_rounds | sort -r); do [ "$(jq -r '.tree' "$RUN/rounds/$k/review.json")" != "$t" ] || jq -c --argjson k "$k" '[.late[]?.id] as $l | {round: $k, late: $l, findings: (.attributable + .unattributed)}' "$RUN/rounds/$k/review.json"; done > "$RUN/earlier.tmp"
   in_force && counted_table dispositions.json > "$RUN/rows.tmp" || return 1
-  J -s -c --slurpfile t "$RUN/rows.tmp" --slurpfile f "$RUN/in-force.json" 'include "fix-run"; unrepeated | unanswered($t[0]; $f[0])' "$RUN/earlier.tmp"
+  J -s -c --slurpfile t "$RUN/rows.tmp" --slurpfile f "$RUN/in-force.json" --argjson sc "$SCOPE_RULES" 'include "fix-run"; ([.[].late[]]) as $l | unrepeated | map(.intact = judged($l).intact) | unanswered($t[0]; $f[0]; $sc)' "$RUN/earlier.tmp"
 }
 earlier_lines() {
   earlier_findings | J -r --arg r "$RUN" --arg no "$(may_take)" 'include "fix-run"; map(select(.left | not)) | ([.[] | select(.severity | open_sev)] | select(length > 0) | "not mergeable: \(length) blocking, which a later review of this same tree does not repeat and no fix answered"),
@@ -2049,7 +2057,7 @@ own_block() { # path, index, findings file: what the fix did to the block the fi
 }
 settle() { # round just reviewed: what the user decided already (settle in fix-run.jq)
   [ -f "$RUN/decisions.json" ] || return 0
-  round_items "$1" > "$RUN/st.tmp" && J --slurpfile i "$RUN/st.tmp" --slurpfile f "$RUN/in-force.json" --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$1")" --argjson scope "$(J -n -c 'include "render-comment"; decidable | keys')" \
+  round_items "$1" > "$RUN/st.tmp" && J --slurpfile i "$RUN/st.tmp" --slurpfile f "$RUN/in-force.json" --slurpfile pin "$RUN/round0-findings.json" --argjson lb "$(late_before "$1")" --argjson scope "$SCOPE_RULES" \
     'include "fix-run"; settle($i[0]; $f[0]; [$pin[0][] | fp("")]; $lb; $scope)' "$RUN/rounds/$1/review.json" > "$RUN/sr.tmp" && mv -- "$RUN/sr.tmp" "$RUN/rounds/$1/review.json"
 }
 # The label of an introduced tuple. The span test reads whole files, so the code may still be the author's.
