@@ -4302,7 +4302,7 @@ t_jq17_new() { # the pilots, the gate and the decisions under jq 1.7, the versio
   [ -x /usr/bin/jq ] && /usr/bin/jq --version 2> /dev/null | grep -q '^jq-1\.7' || { echo "skip: no jq 1.7 at /usr/bin/jq"; return 0; }
   mkdir -p "$TMP/jq17"; ln -sfn /usr/bin/jq "$TMP/jq17/jq"
   local PATH="$TMP/jq17:$PATH" c; export PATH
-  for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_carried t_unused t_kin t_removes t_gate_lines; do "$c" || { echo "jq 1.7: $c"; return 1; }; done
+  for c in t_pilot1_keep t_pilot1_refused t_pilot1_remove t_held t_cross t_twins t_latest t_clean_open t_carried t_unused t_kin t_removes t_gate_lines t_note_take t_note_first t_settled t_letters; do "$c" || { echo "jq 1.7: $c"; return 1; }; done
 }
 run t_jq17_new "the pilots, the decisions and the gate's findings under jq 1.7"
 
