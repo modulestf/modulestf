@@ -687,7 +687,7 @@ cmd_decide() {
   done
   for x in ${rm[@]+"${rm[@]}"}; do ! printf '%s\n' ${kp[@]+"${kp[@]}"} | grep -qxF -- "$x" || die "one address cannot both go and stay"; done
   n="$(rounds_started)"
-  local note=false; [[ ! "$id" =~ ^N-[0-9]+$ ]] || note=true
+  local note=false; [[ ! "$id" =~ ^N-[0-9]+$ ]] || jq -e --arg i "$id" 'index($i) != null' <<< "$(noted)" > /dev/null || note=true # one not taken yet
   [ "$(fix_rounds)" -lt "$(round_limit)" ] || { [ "$note" = true ] && { [ -z "$(may_take)" ] || fail "no round can take a note now: $(may_take)"; }; } || fail "round $(last_fix_round) was the last, so no round can take a decision; start a new run and decide before its round 1"
   last="$(last_reviewed)"
   round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
@@ -700,7 +700,7 @@ cmd_decide() {
   ! jq -e '.refuse' "$RUN/new.tmp" > /dev/null || fail "$(jq -r '.refuse' "$RUN/new.tmp"; ! jq -e '.none' "$RUN/new.tmp" > /dev/null || J -r 'include "fix-run"; "the items an answer can name:", (.[] | select(.apply or .person) | "  \(place): \(.text | split("\n")[0] | shown)")' "$RUN/di.tmp")"
   jq -r --arg l "$last" 'select(.was) | "note: \(.was) is \(.id) since round \($l)"' "$RUN/new.tmp"; id="$(jq -r '.id' "$RUN/new.tmp")"
   # A letter means another option on the next finding, so no answer is kept with one: whoever calls this knows which option was meant.
-  J -e --arg id "$id" --arg c "$ch" 'include "fix-run"; first(.[] | select(.id == $id)) | (item_options | length > 0) as $has | $c | by_letter($has) | not' "$RUN/di.tmp" > /dev/null || fail "$(J -r --arg id "$id" 'include "fix-run"; first(.[] | select(.id == $id)) | item_options as $o
+  J -e --arg id "$id" --arg c "$ch" 'include "fix-run"; first(.[] | select(.id == $id)) | (item_options | map(.l) | unique) as $ls | $c | by_letter($ls) | not' "$RUN/di.tmp" > /dev/null || fail "$(J -r --arg id "$id" 'include "fix-run"; first(.[] | select(.id == $id)) | item_options as $o
     | "the answer refers to an option by its letter, so nothing is recorded; " + (if $o == [] then "\($id) has no lettered options" else "the options of \($id):" end), ($o[] | "  (\(.l)) \(.t)"), "write the option\u0027s words, not its letter"' "$RUN/di.tmp")"
   ! extra_round || jq -e --arg id "$id" 'any(.[]; .id == $id and .source == "finding")' "$RUN/di.tmp" > /dev/null || fail "$id is a comment, and the one extra round takes only what the final review found; a new run takes a decision on it"
   jq -e --arg id "$id" 'any(.[]; .id == $id and (.apply or .person))' "$RUN/di.tmp" > /dev/null || fail "$id is drafted only: the user names it with apply first"
@@ -1380,7 +1380,7 @@ docs_body() { # results file [, reason]: the docs pass on the selection; with a 
 # the text of the change itself, its findings, its diff and the pull request's own words, which anybody may use.
 run_words() {
   local k t fs=("$RUN/items.json" "$RUN/round0-findings.json" "$RUN/notes.tmp")
-  notes | jq '[.[] | {id, rule_id: (.rule_id | if contains(".") then . else null end)}]' > "$RUN/notes.tmp" || return 1
+  notes | jq '[.[] | {id, rule_id: (.rule_id // "" | if contains(".") then . else null end)}]' > "$RUN/notes.tmp" || return 1
   for k in $ROUNDS; do [ ! -f "$RUN/rounds/$k/findings-id.json" ] || fs+=("$RUN/rounds/$k/findings-id.json"); done
   t="$(wt_tree)" && G diff --no-ext-diff --no-textconv "$PINNED" "$t" > "$RUN/own.diff" || return 1
   { cat "$RUN/prose.txt" 2> /dev/null; cat "$RUN/own.diff"; } | LC_ALL=C tr -c '[:print:]\n\t' '?' > "$RUN/own.tmp"
@@ -2138,8 +2138,8 @@ cmd_compare() {
     (.asks | select(length > 0) | "not mergeable: \(length) to confirm by id before a push, unless a round fixes them: \(map(shown) | join(", "))"),
     "loop: " + (if .decision.stop then "stop, " else "" end) + .decision.reason' "$RD/review.json"
   earlier_lines | head -n 20
-  counted_table dispositions.json | J -r --argjson k "$ROUND" --slurpfile nt <(notes) --argjson ln "$(links)" --arg r "$RUN" --arg no "$(may_decide)" 'include "fix-run"; .[] | select(.round == $k and .decision == "unworked") | (.item | root($ln)) as $x | first($nt[0][] | select(.id == $x))
-    | "the note \(.id) stays open: round \($k) changed neither \(.file | shown) nor another file its disposition names for it; " + (if $no == "" then "the user\u0027s answer on it starts a round for it: decide \($r) --item \(.id) --choice <the user\u0027s words>" else "another try takes a new run, since \($no)" end)'
+  counted_table dispositions.json | J -r --argjson k "$ROUND" --slurpfile nt <(notes) --argjson ln "$(links)" --arg again "$(again "<id>")" 'include "fix-run"; .[] | select(.round == $k and .decision == "unworked") | (.item | root($ln)) as $x | first($nt[0][] | select(.id == $x))
+    | "the note \(.id) stays open: round \($k) changed neither \(.file | shown) nor another file its disposition names for it; \(.id as $i | $again | sub("<id>"; $i))"'
   noted_lines "$ROUND"
   if final_due; then [ -n "$(final_round)" ] || echo "final review: needed; next: final $RUN"
   elif there "$RD/final.txt" && [ "$used" -ge "$LIMIT" ] && jq -e '.decision.stop | not' "$RD/review.json" > /dev/null; then echo "one extra round may start, for what this review found alone, and no other after it"; fi
@@ -2248,15 +2248,19 @@ low_lines() { # the way to have a LOW that is still open fixed before the push
     | select(length > 0) | if $no == "" then "to have a LOW fixed before the push: decide \($r) --item <id> --choice <the user\u0027s words>, then round \($r), and not this push; the ids: \(map(shown) | join(", "))"
       else "a LOW still open takes a new run, since \($no)" end' "$RUN/gate/items.json"
 }
+again() { # note id: how another round comes to work on a note one left undone, or why none does
+  local no; no="$(may_decide)"
+  if [ -z "$no" ]; then echo "for another round: decide $RUN --item $1 --choice <the user's words>"; else echo "another try takes a new run, since $no"; fi
+}
 decided_lines() {
   [ -f "$RUN/decisions.json" ] || return 0
   in_force gone || fail "${FACTS_NO:-the decisions cannot be read}"
-  J -r --slurpfile v "$RUN/rounds/$(last_reviewed)/review.json" 'include "fix-run"; ($v[0] | .attributable + .unattributed) as $now | .decisions[] | "decided: \(.item) (after round \(.rounds)): \(.choice | shown)",
+  J -r --arg again "$(again "<id>")" --slurpfile v "$RUN/rounds/$(last_reviewed)/review.json" 'include "fix-run"; ($v[0] | .attributable + .unattributed) as $now | .decisions[] | "decided: \(.item) (after round \(.rounds)): \(.choice | shown)",
       (if .state == "replaced" then "  replaced by a later decision"
        elif .state == "held" then "  carried out" + (if .row == null then "" else "; round \(.row.round): \(.row.decision)" end)
-       elif .row.decision == "unworked" then "  not carried out: round \(.row.round) changed neither \(.last.fingerprint | fromjson | .[1] | shown) nor another file its disposition names for it, so the note stays open"
+       elif .row.decision == "unworked" then "  not carried out: round \(.row.round) changed neither \(.last.fingerprint | fromjson | .[1] | shown) nor another file its disposition names for it, so the note stays open; \(.last.id as $i | $again | sub("<id>"; $i))"
        elif .state == "open" then "  not carried out" + (if .row.reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook" else "" end)
-       elif .row.changed then "  round \(.row.round) changed \(.row.changed | shown) for it"
+       elif .row.changed then "  round \(.row.round) changed \(.row.changed | shown)"
        elif .row.decision | IN("reject", "out-of-scope") then "  round \(.row.round): left as you decided"
        elif .row.decision == "apply" then "  round \(.row.round) edited the code on this answer" + (if .last.fingerprint == null then "" else (.last.fingerprint | fromjson | .[0:2]) as $p | [$now[] | select(fp("")[0:2] == $p) | .id | shown]
          | if length == 0 then "; the last review has no finding of its rule in that file" else "; the last review has a finding of its rule in that file: \(join(", "))" end end)

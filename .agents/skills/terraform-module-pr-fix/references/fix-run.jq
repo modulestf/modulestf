@@ -320,11 +320,13 @@ def options: . as $t | [match("(?<![A-Za-z0-9_])\\(([A-Za-z])\\)"; "g") | {o: .o
   | [range($s | length) as $k | {l: $s[$k].l, t: ($t[$s[$k].o + 3:($s[$k + 1].o // ($t | length))] | gsub("\\s+"; " ") | sub("^ "; "") | sub("[;,]?\\s*(?:\\b(?:or|and))?\\s*$"; "") | shown)}];
 # Input: a round's item. The options of its summary, of its fix and of the question it waits with.
 def item_options: [(.text | split("\nFix: ")[]), (.question | strings | split("\non ")[]) | options[]];
-# Input: an answer; $has whether its item has lettered options. Whether it refers to an option by its letter, which means something
-# else on the next finding. With options any b to h on its own does, in either case, and an a alone, first before a mark, in
-# brackets or after the word option; without them only a letter in brackets or after that word. It is wide on purpose: a false hit
-# costs one rewrite.
-def by_letter($has): test("(?<!\\w)[(\\[][A-Za-z][)\\]]|\\b[Oo]ption\\s+[A-Za-z]\\b") or ($has and test("(?<!\\w)[b-hB-H](?!\\w)|^\\s*[aA]\\s*([[:punct:]]|$)"));
+# Input: an answer; $letters those of its item's options, none when it has none. Whether it refers to an option by its letter,
+# which means something else on the next finding. Only a letter that is an option counts: on its own, in either case, where an
+# apostrophe of any kind is part of a word; an a, which is a word too, alone, in brackets, first before a mark or right after the
+# word option. With no options it is any letter in brackets or after that word. It is wide on purpose: a false hit costs one rewrite.
+def by_letter($letters): "\\w\u0027\u2018\u2019\u00b4" as $w | ($letters | map(., ascii_upcase) | join("")) as $all | ($all | gsub("[aA]"; "")) as $own
+  | if $letters == [] then test("(?<!\\w)[(\\[][A-Za-z][)\\]]|\\b[Oo]ption\\s+[A-Za-z](?![" + $w + "])")
+    else test("[(\\[][" + $all + "][)\\]]|\\b[Oo]ption\\s+[" + $all + "](?![" + $w + "])|^\\s*[aA]\\s*(?:[).,:;!?/-]|$)") or ($own != "" and test("(?<![" + $w + "])[" + $own + "](?![" + $w + "])")) end;
 # Input: the findings of each review. Each value of g that one review has more than once.
 def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
 # Input: a review's findings to edit for, as finding gives them; $f the output of in_force, $reviews every finding of every
@@ -791,13 +793,13 @@ def public_hits($w; $commit; $owner): . as $t | def plain: [ascii_downcase | sca
           (([scan("[A-Za-z0-9_]+")] | length) as $all | select($all > 1 and ($one | test("\\bby the user\\b|\\bthe user (has |had |also )?(decided|chose|asked|wants|wanted|requested|answered)\\b"))) | first($c | runs([3, $all] | min) | select(. as $r | $n | contains($r)))))]
       | map(gsub("^\\s+|\\s+$"; "") | shown) | select(length > 0) | "it says who decided, or holds the user's own words: " + (unique | .[0:3] | map("\"\(.)\"") | join(", ")));
 # A note of a review, what it saw and did not file, as the reviewer's findings-schema.md has it: {rule_id, file, line, reason}, a
-# reason of at most 200 characters, a path inside the module and a line from 1 or none, a rule of $rules, the registry, or the
-# name of a check.
-def note_ok($rules): type == "object" and keys == ["file", "line", "reason", "rule_id"]
+# reason of at most 200 characters, a path inside the module and a line from 1 or none.
+def note_ok: type == "object" and keys == ["file", "line", "reason", "rule_id"]
   and all(.file, .reason, .rule_id; type == "string" and test("\\S") and length <= 200) and (.file | test("^/|(^|/)\\.\\.(/|$)") | not)
-  and (.rule_id | IN($rules[]) or test("^Check [A-H]\\z")) and (.line == null or (.line | type == "number" and . == floor and . >= 1));
-# Input: a review's list of notes. Those in that form, 10 at most; the caller counts the rest.
-def notes_kept($rules): [.[] | select(note_ok($rules))][:10];
+  and (.line == null or (.line | type == "number" and . == floor and . >= 1));
+# Input: a review's list of notes. Those in that form, 10 at most; the caller counts the rest. A name that is no rule of $rules,
+# the registry, and no check is dropped, and the note stays: its place and its reason are what the user needs.
+def notes_kept($rules): [.[] | select(note_ok) | if .rule_id | IN($rules[]) or test("^Check [A-H]\\z") then . else .rule_id = null end][:10];
 # Input: a row of a disposition table with its round; $notes the notes of the run, $files {<round>: the files that round changed},
 # $links as in in_force. A row that closes a note, under its own id or that of a finding it became, is work only when its round
 # changed the note's file, or the other file the row names for it: changed is that file. Else the note stays open: the decision
@@ -830,7 +832,7 @@ def add_notes($new; $round; $tree; $over; $x):
         | . + [{id: "N-\("00\(length + 1)"[-3:])", round: $round, tree: $tree} + $n + (if $b == null then {} else {before: first($over[] | select(.id == $b) | {id, round, file})} end)] end);
 # Input: that list. Those the user has not taken: first one they took before under another id, then the latest review's.
 def open_notes($taken): map(select(.id | IN($taken[]) | not)) | sort_by(.before == null, -.round, .id);
-def note_line: "seen, not filed: \(.id) \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " (round \(.round))" + (.before | if . == null then "" else ", noted and taken before as \(.id), round \(.round) " + (if .file then "changed \(.file | shown) for it" else "closed it" end) end) + ": \(.reason | split("\n") | join(" ") | shown)";
+def note_line: "seen, not filed: \(.id) \(.rule_id // "rule: none named" | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " (round \(.round))" + (.before | if . == null then "" else ", noted and taken before as \(.id), round \(.round) " + (if .file then "changed \(.file | shown)" else "closed it" end) end) + ": \(.reason | split("\n") | join(" ") | shown)";
 # Input: the open notes to print, 10 at most; $run the run directory, $no why no round can take one now, or "".
 def note_lines($run; $no): (.[0:10][] | note_line), (select(length > 10) | "seen, not filed: \(length - 10) more in \($run)/notes.json"),
   (select(length > 0) | if $no == "" then "to have a round take one of them: decide \($run) --item <note id> --choice <the user\u0027s words>; the others ask nothing" else "no round can take a note now: \($no)" end);
