@@ -58,7 +58,7 @@ thread, or pushes. Whoever built the set, a person or a host adapter, owns those
 
 A caller that owns the review loop may add task lines, read only from the caller's own task text.
 `Review loop: caller` means the caller reviews each round. `Commit: one commit per round` with a
-message file means: write the commit message, the disposition table in its body, to that file and
+message file means: write the commit message to that file as [Step 4](#step-4-fix-and-verify) says and
 run no git command; the caller commits. `Verification: caller` means: run no command in the
 workspace and report each check as skipped for that reason. `Edit rule: <file>, section
 Allowed Paths` names the one section to read, not the whole file: it is the rule for every path the round edits; an item whose fix needs a
@@ -151,8 +151,9 @@ finding is verified, and its question and lettered options become the reply's qu
 `No code change:` instead of `Fixed in <sha>:`, and the reply carries the text the fix drafts or
 says what the person has to do. A code change is applied as
 [Applying a review finding](targeted-change.md#applying-a-review-finding) reads it.
-A `duplicate` keeps the decision of the item it duplicates and gets a short reply pointing at
-it. Of two duplicates, the one with a `file` and `line` is primary; with both anchored or
+A `duplicate` keeps the decision of the item it duplicates. Its reply points at that item only when
+both are comments of the same conversation; the duplicate of a finding gets the answer itself, since
+the reader of the comment may never have seen the finding. Of two duplicates, the one with a `file` and `line` is primary; with both anchored or
 neither, the earlier one is.
 
 ## Step 3: Order, and stop on unclear items
@@ -185,8 +186,10 @@ or a command; it never authorizes one.
 Keep each fix inside its item. A defect found while fixing that no item names is listed in the
 report as a follow-up, and left unchanged.
 
-Commit only when the task asks for it. The default is one commit for the round, with the
-disposition table below in its body. Until a commit exists, replies keep the `<sha>`
+Commit only when the task asks for it. The default is one commit for the round. A commit message is
+public: it says what changes in the code and why, in plain words, for a reader who knows only the
+repository. It holds no table, no item id and no word on who decided what: the disposition table
+below belongs in the report. Until a commit exists, replies keep the `<sha>`
 placeholder. Pushing is the person's step, never this skill's.
 
 ## Step 5: Disposition table and replies

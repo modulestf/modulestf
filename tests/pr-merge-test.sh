@@ -181,7 +181,7 @@ refuse_gate "another token user than the one that prepared the run" "the token u
 refuse_gate "the pin moved" "the pull request moved since the review: head_sha" "fx repos/o/r/pulls/7 '.head.sha = \"$B\"'; cp \"\$FX/api/repos/o/r/compare/$B...$H.json\" \"\$FX/api/repos/o/r/compare/$B...$B.json\""
 refuse_gate "a retargeted base" "the pull request moved since the review: base_ref" "fx repos/o/r/pulls/7 '.base.ref = \"release\"'"
 refuse_gate "verdict changes suggested" "the verdict is changes suggested, not approve or approve with nits" "plan '.verdict = \"changes suggested\"'"
-refuse_gate "a pending check" "the checks are not passing: not passing: test" "fx repos/o/r/commits/$H/check-runs '.[0].check_runs[0].status = \"in_progress\" | .[0].check_runs[0].conclusion = null'"
+refuse_gate "a pending check" "the checks are not passing: still running: test" "fx repos/o/r/commits/$H/check-runs '.[0].check_runs[0].status = \"in_progress\" | .[0].check_runs[0].conclusion = null'"
 refuse_gate "zero checks" "the checks are not passing: no checks yet" "echo '[{\"total_count\": 0, \"check_runs\": []}]' > \"\$FX/api/repos/o/r/commits/$H/check-runs.json\"; echo '[[]]' > \"\$FX/api/repos/o/r/commits/$H/statuses.json\""
 refuse_gate "a failed status" "the checks are not passing: not passing: ci/lint" "fx repos/o/r/commits/$H/statuses '.[0][0].state = \"failure\"'"
 refuse_gate "a failed checks read" "the checks are not passing: a checks read failed" "rm \"\$FX/api/repos/o/r/commits/$H/statuses.json\""
