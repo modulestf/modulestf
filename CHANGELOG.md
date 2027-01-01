@@ -1,3 +1,12 @@
+# [0.29.0](https://github.com/modulestf/modulestf/compare/v0.28.0...v0.29.0) (2027-01-01)
+
+
+### Features
+
+* **pr-fix:** Add a final review before the push and keep the run out of public text ([#424](https://github.com/modulestf/modulestf/issues/424)) ([b5f9f93](https://github.com/modulestf/modulestf/commit/b5f9f939db3ce9b60f47a346daff4c602c1df232)), closes [#409](https://github.com/modulestf/modulestf/issues/409)
+
+
+
 # [0.28.0](https://github.com/modulestf/modulestf/compare/v0.27.1...v0.28.0) (2026-12-31)
 
 
