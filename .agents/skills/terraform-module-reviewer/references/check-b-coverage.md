@@ -70,7 +70,7 @@ Looks up, in the service's own documentation, a restriction the provider page do
 **Trigger.** All of these, written down before a lookup:
 
 - (a) a caller's input, by name and value, and the path on which it sends argument A outside the value or mode the module's tie names;
-- (b) that tie, quoted with its file and line: a condition, description or comment saying A belongs to the value or mode. A recommendation is no tie;
+- (b) that tie, quoted with its file and line: a condition, description or comment saying A belongs to the value or mode, quoted from the base when the change removes it. A recommendation is no tie; words that say `only` or `applies`, or name a refusal, are one, as in `should be set only if`;
 - (c) what the same input sends at the base;
 - (d) the provider page of the type, read, leaves the question open.
 
@@ -87,7 +87,7 @@ Without all four there is no lookup. Two arguments with one tie are one question
 - The `summary` holds the sentence and its URL. It says `refused at apply` only when the page says so or the API reference lists the error, in a LOW too, in place of the statement above that the call is rejected.
 - `accepts`: nothing is filed.
 - `silent`, or no page or tool: `review.check-not-run`, MEDIUM, naming the combination, when a refusal would not be LOW, its `suggested_fix` naming the service documentation to read. Otherwise a note, and no required check.
-- Two optional arguments that never stand together, by the page or the tie, are a conflicting pair: HIGH, never LOW, confirmed or not.
+- Two optional arguments that never stand together, by the page or the tie, are a conflicting pair, never LOW: `restricts` is HIGH; `silent`, or no page or tool, is `review.check-not-run`, MEDIUM, never a note; `accepts` files nothing.
 
 The lookup only adds: it removes no finding, lowers no severity and closes no `review.check-not-run`.
 
@@ -111,4 +111,4 @@ Each row gives the fix a finding of that rule carries, in the forms of the [Sugg
 | `coverage.mutual-exclusion-unguarded` | code change | Add a `validation` block when both arguments come from one input, otherwise a `precondition` in the resource's `lifecycle`, rejecting both set at once, per [Preconditions for Cross-Field Invariants](../../terraform-module-maintainer/references/module-structure.md#preconditions-for-cross-field-invariants), with an `error_message` naming both. For a conditional rule, a `precondition` that rejects the argument when the governing value is not the one the page names. |
 | `coverage.default-for-required-argument` | code change | Set the default to the value the page documents, named, or remove the default when the page documents none, so the caller has to choose. |
 | `coverage.enum-value-unknown` | needs decision | Whether the literal or the page is stale: (a) change the literal to one of the documented values, listed; (b) keep it, with a comment giving the source that shows the value is accepted and the date it was read. |
-| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, and the rules it left unevaluated. |
+| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, or the service documentation to read, with the arguments, and the rules it left unevaluated. |

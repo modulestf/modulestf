@@ -858,8 +858,8 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-b-coverage.md	Here a block counts as edited also when a `local` or an expression that feeds it changes, or a guard goes.
 +	references/check-b-coverage.md	**Trigger.** All of these, written down before a lookup:
 +	references/check-b-coverage.md	- (a) a caller's input, by name and value, and the path on which it sends argument A outside the value or mode the module's tie names;
-+	references/check-b-coverage.md	- (b) that tie, quoted with its file and line: a condition, description or comment saying A belongs to the value or mode.
-+	references/check-b-coverage.md	A recommendation is no tie;
++	references/check-b-coverage.md	- (b) that tie, quoted with its file and line: a condition, description or comment saying A belongs to the value or mode, quoted from the base when the change removes it.
++	references/check-b-coverage.md	A recommendation is no tie; words that say `only` or `applies`, or name a refusal, are one, as in `should be set only if`;
 +	references/check-b-coverage.md	- (c) what the same input sends at the base;
 +	references/check-b-coverage.md	- (d) the provider page of the type, read, leaves the question open.
 +	references/check-b-coverage.md	Without all four there is no lookup.
@@ -885,9 +885,11 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-b-coverage.md	- `accepts`: nothing is filed.
 +	references/check-b-coverage.md	- `silent`, or no page or tool: `review.check-not-run`, MEDIUM, naming the combination, when a refusal would not be LOW, its `suggested_fix` naming the service documentation to read.
 +	references/check-b-coverage.md	Otherwise a note, and no required check.
-+	references/check-b-coverage.md	- Two optional arguments that never stand together, by the page or the tie, are a conflicting pair: HIGH, never LOW, confirmed or not.
++	references/check-b-coverage.md	- Two optional arguments that never stand together, by the page or the tie, are a conflicting pair, never LOW: `restricts` is HIGH; `silent`, or no page or tool, is `review.check-not-run`, MEDIUM, never a note; `accepts` files nothing.
 +	references/check-b-coverage.md	The lookup only adds: it removes no finding, lowers no severity and closes no `review.check-not-run`.
 +	references/check-b-coverage.md	**Worked examples.** A `local` drops `var.fifo_queue &&` from `var.fifo_queue && var.mode == "high"`, so a standard queue gets arguments the page applies only to FIFO queues: HIGH, though no block and no input changed.
 +	references/check-b-coverage.md	A new permission input beside a raw policy input lets a caller send the source queue ARNs with `allowAll`, which the page forbids: HIGH.
 +	references/check-b-coverage.md	A caller whose raw policy input sends the same pair at the base and at the head is a note; the new input's finding stays.
 +	references/check-b-coverage.md	A change raises the batch size from 10 to 20 in burst mode, the mode the module's comment recommends: no path leaves a tied mode, so nothing is looked up or filed.
+-	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, and the rules it left unevaluated.
++	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, or the service documentation to read, with the arguments, and the rules it left unevaluated.
