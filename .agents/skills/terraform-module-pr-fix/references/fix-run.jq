@@ -729,15 +729,16 @@ def last_answers($items): ([$items[] | select(.role == "bot" and .source != "fin
 # Input: the frozen items. The comment items one reply each is written for: all but a bot's notice that asks for nothing.
 def to_answer($table): . as $items | ($table | last_answers($items)) as $last | [.[] | select(.source != "finding" and $last[.id].decision != "no-request")];
 # Input: the reviews of one tree, the last one first, each {round, findings}. The findings no later review repeats, each once. One
-# finding is answered by one: with the same words, that on the same line first, else by the only one of its rule on its line, when
-# it is the only one there itself. The tree is the same, so the line is unchanged.
-def unrepeated: def at: [fp("")[0:2], .line];
+# finding is answered by one of its rule, file and block: with the same words, those of the fix too, that on the same line first,
+# else by the only one of its rule on its line, when it is the only one there itself. The tree is the same, so the line is
+# unchanged. In doubt both stay: one listed twice costs nothing, one lost does.
+def unrepeated: def at: [fp("")[0:2], .line]; def same($o): .summary == $o.summary and .suggested_fix == $o.suggested_fix;
   def pass(f): reduce .left[] as $x ({left: [], seen: .seen}; ([.seen | to_entries[] | select([.value, $x] | f) | .key] | first) as $i
     | if $i == null then .left += [$x] else .seen |= .[:$i] + .[$i + 1:] end);
   def rest($seen): [.[] | at] as $a | [$seen[] | at] as $b | {left: ., seen: $seen}
-    | pass(.[1] as $x | .[0] | like($x; 2) and .summary == $x.summary and .line == $x.line)
-    | pass(.[1] as $x | .[0] | like($x; 2) and .summary == $x.summary)
-    | pass(.[1] as $x | .[0] | like($x; 2) and .line != null and .line == $x.line and all($a, $b; map(select(. == ($x | at))) | length == 1)) | .left;
+    | pass(.[1] as $x | .[0] | like($x; 3) and same($x) and .line == $x.line)
+    | pass(.[1] as $x | .[0] | like($x; 3) and same($x))
+    | pass(.[1] as $x | .[0] | like($x; 3) and .line != null and .line == $x.line and all($a, $b; map(select(. == ($x | at))) | length == 1)) | .left;
   . as $all | reduce $all[1:][] as $r ({seen: ($all[0].findings // []), out: []}; .seen as $s | ($r.findings | rest($s)) as $new | .out += ($new | map(. + {round: $r.round})) | .seen += $new) | .out;
 # Input: a text that becomes public. Why it is not fit for that, one string for each reason: $w holds the ids and rules of
 # the run, the user's answers and own, the text of the change itself; $commit says that it is a commit message, $owner that the

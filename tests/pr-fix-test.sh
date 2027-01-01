@@ -3839,7 +3839,11 @@ t_final_kept() { # a finding stays open while the tree is the same, whatever rou
   # The rules one by one: other words on another line, on the same line, on it beside a second one, with no line, and rated lower.
   [ "$(JL -n -c 'include "fix-run"; def f($l; $m; $v): {rule_id: "x", file: "a.md", line: $l, severity: $v, summary: $m, suggested_fix: ""}; def go($new; $old): [{round: 2, findings: $new}, {round: 1, findings: $old}] | unrepeated | length;
     [go([f(3; "a"; "HIGH")]; [f(5; "b"; "HIGH")]), go([f(5; "a"; "HIGH")]; [f(5; "b"; "HIGH")]), go([f(5; "a"; "HIGH"), f(5; "c"; "HIGH")]; [f(5; "b"; "HIGH")]), go([f(5; "a"; "HIGH")]; [f(5; "b"; "HIGH"), f(5; "c"; "HIGH")]),
-     go([f(null; "a"; "HIGH")]; [f(null; "b"; "HIGH")]), go([f(null; "a"; "HIGH")]; [f(null; "a"; "HIGH")]), go([f(9; "a"; "HIGH")]; [f(5; "a"; "HIGH")]), go([f(5; "a"; "LOW")]; [f(5; "a"; "HIGH")])]')" = '[1,0,1,2,1,0,0,1]' ] || { echo "the rules of a repeated finding"; return 1; }
+     go([f(null; "a"; "HIGH")]; [f(null; "b"; "HIGH")]), go([f(null; "a"; "HIGH")]; [f(null; "a"; "HIGH")]), go([f(9; "a"; "HIGH")]; [f(5; "a"; "HIGH")]), go([f(5; "a"; "LOW")]; [f(5; "a"; "HIGH")]),
+     # One general summary for two findings, told apart by the fix alone or by the block it names; and two blocks on one line.
+     go([f(3; "a"; "HIGH") + {suggested_fix: "Say that the name is required."}]; [f(5; "a"; "HIGH") + {suggested_fix: "Say that the size is required."}]),
+     go([f(3; "a"; "HIGH") + {suggested_fix: "Correct `variable \"name\"`."}]; [f(5; "a"; "HIGH") + {suggested_fix: "Correct `variable \"size\"`."}]),
+     go([f(5; "See `variable \"name\"`."; "HIGH")]; [f(5; "See `variable \"size\"`."; "HIGH")])]')" = '[1,0,1,2,1,0,0,1,1,1,1]' ] || { echo "the rules of a repeated finding"; return 1; }
   # One answers one, that on the same line first; what a later review repeats, or an earlier list had already, is said once.
   [ "$(JL -n -c 'include "fix-run"; def f($r; $l): {rule_id: $r, file: "a.tf", line: $l, severity: "HIGH", summary: "", suggested_fix: ""};
     [{round: 3, findings: [f("x"; 3)]}, {round: 2, findings: [f("x"; 9), f("x"; 3)]}, {round: 1, findings: [f("x"; 3), f("x"; 9), f("y"; 1)]}] | unrepeated | map([.rule_id, .line, .round])')" = '[["x",9,2],["y",1,1]]' ]
@@ -3864,7 +3868,8 @@ t_final_extra() { # after the third round: one extra round for what the final re
   ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -qx 'fix-run.sh: round 5 was the last; the loop stops' "$TMP/t.out" && ! fr decide "$RUN" --item R5-F-001 --choice "x" > "$TMP/t.out" 2>&1 && grep -q 'round 5 was the last, so no round can take a decision' "$TMP/t.out" && [ ! -e "$RUN/rounds/6" ] || { cat "$TMP/t.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
   # Clean after the third round: nothing more may start.
-  fx_default; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && next_n 2 "Two." && cmp_n 2 "$(jq -c '.[0].rule_id = "structure.r"' <<< "$FMED")" && next_n 3 "Three." && cmp_n 3 '[]' && fin && cmp_n 4 '[]' && sq_not "$TMP/c.out" 'one extra round' &&
+  fx_default; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && next_n 2 "Two." && cmp_n 2 "$(jq -c '.[0].rule_id = "structure.r"' <<< "$FMED")" && next_n 3 "Three." && cmp_n 3 '[]' && fin && echo '[]' > "$RUN/rounds/4/findings.json" &&
+    ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -qF "round 4, the final review, has a result that nothing compared, so round 5 cannot start; next: compare $RUN --round 4" "$TMP/t.out" && cmp_n 4 '[]' && sq_not "$TMP/c.out" 'one extra round' &&
     ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -qx 'fix-run.sh: round 3 was the last; the loop stops' "$TMP/t.out" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
 }
 run t_final_extra "final review: after the third round what it finds gets one extra round of those findings alone, a comment is refused, and no round follows; a clean one starts nothing"
@@ -4336,6 +4341,9 @@ mutate "a final review of another tree" 's/ && \[ "\$\(G rev-parse "\$c\^\{tree\
 mutate "what an earlier review found lost at the gate" 's/    earlier_lines\n//' t_final_kept
 mutate "an earlier review of the tree known by its round alone" 's/for k in \$\(counted_rounds \| sort -r\); do \[ "\$\(jq -r \x27\.tree\x27 "\$RUN\/rounds\/\$k\/review\.json"\)" != "\$t" \] \|\| jq/for k in \$(counted_rounds | sort -r | head -n 1); do jq/' t_final_kept
 mutate "one finding answering two" 's/else \.seen \|= \.\[:\$i\] \+ \.\[\$i \+ 1:\] end\)/else . end)/' t_final_kept
+mutate "one summary with two fixes taken for one finding" 's/ and \.suggested_fix == \$o\.suggested_fix;/;/' t_final_kept
+mutate "another block on the line answering one" 's/like\(\$x; 3\) and \.line != null/like(\$x; 2) and .line != null/' t_final_kept
+mutate "a result that waits after the last round not named" 's/  in_order "round \$n" # before[^\n]*\n([^\n]*\n[^\n]*\n)/$1  in_order "round \$n"\n/' t_final_extra
 mutate "another finding of the rule answering one" 's/\.line != null and \.line == \$x\.line and all\(\$a, \$b; [^;\n]*length == 1\)\)/true)/' t_final_kept
 mutate "one of two findings on a line answered by other words" 's/ and all\(\$a, \$b; map\(select\(\. == \(\$x \| at\)\)\) \| length == 1\)//' t_final_kept
 mutate "another file taken for the final result" 's/ \[ "\$real" = "\$RD\/findings\.json" \] \|\| fail "the final[^\n]*no other"; return; fi/ return; fi/' t_final

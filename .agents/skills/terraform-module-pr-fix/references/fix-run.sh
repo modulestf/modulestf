@@ -712,9 +712,9 @@ cmd_round() {
   [ "$(path_now | jq -r .path)" != render-only ] || fail "the write path is render-only: no round runs"
   local n k last from extra=""
   n=$(($(rounds_started) + 1))
+  in_order "round $n" # before the limit: a result that waits may still open the extra round
   [ "$(fix_rounds)" -lt "$(round_limit)" ] || fail "round $(last_fix_round) was the last; the loop stops"
   [ "$(fix_rounds)" -lt "$LIMIT" ] || extra=1
-  in_order "round $n"
   last="$(last_reviewed)"
   # A decision the user made after the last review reopens a stopped loop, within the round limit; one made just before the final review counts too.
   from="$last"; [ "$last" != "$(final_round)" ] || from="$(last_reviewed "$((last - 1))")"
