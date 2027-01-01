@@ -248,6 +248,35 @@ index_check() {
         printf 'sentences\t%s\t%s sentences differ from the recorded base and the record\n' "$g" "$(grep -c '^[<>]' "$TMP/ix-sdiff")"
     done
   fi
+  # The service restriction lookup of Check B: each of its limits stays in its section.
+  awk '/^## / { on = ($0 == "## Service restrictions") } on' "$d/references/check-b-coverage.md" > "$TMP/ix-service"
+  while IFS= read -r gp; do
+    grep -qF -- "$gp" "$TMP/ix-service" || printf 'service lookup\treferences/check-b-coverage.md\tmissing: %s\n' "$gp"
+  done <<'SERVICE'
+With no such section the step is left out, and the reply says so in one line.
+The judgment variant never runs it.
+(b) the module's own tie between that argument and a value or mode of another, quoted with its file and line
+(c) what the same input sends at the base.
+Without all three there is no lookup.
+that already stops the path ends it.
+When the same input already sends the same combination at the base, there is no lookup and it is a note.
+A run asks at most 3.
+order the rest by resource type and then argument name, and give every question past the third the answer `silent`.
+The run's own context never reads the page.
+never code, a file path, a repository name or any other text of the workspace
+It uses the profile's documentation tools first and a web fetch tool second, and reads only pages on the profile's host.
+An answer with no sentence, or with a URL off the host, is `silent`.
+may support `restricts` and never `accepts`.
+`restricts`, and the page says the service ignores the argument: `structure.input-ignored-in-branch`, by its bands.
+says it applies only there: `coverage.mutual-exclusion-unguarded`
+It says `refused at apply` only when the page says so or the API reference lists the error.
+`review.check-not-run`, MEDIUM, naming the combination and the arguments, when a refusal would not be LOW by the conditions of a conditional rule above.
+The lookup only adds. It removes no finding, lowers no severity and closes no `review.check-not-run`.
+SERVICE
+  # The default profile names the only host and the order of the tools.
+  for gp in 'Host: `docs.aws.amazon.com`. Only pages on it are read or quoted.' 'so it can support a restriction and never an acceptance.'; do
+    grep -qF -- "$gp" "$d/../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md" || printf 'service lookup\tPROFILE.md\tmissing: %s\n' "$gp"
+  done
   # The guards of the bands calibrated against merged changes: each phrase stays in its file, so
   # a lowered band never drops the cases that must keep their severity.
   while IFS='|' read -r gf gp; do
@@ -509,6 +538,27 @@ while IFS='~' read -r name inv target script; do
   esac
   cut -f1 "$TMP/mut-out" | grep -F -x -q "$inv" || fail "self-check" "$target" "$name is not reported as $inv"
 done <<'EOF'
+a lookup without a profile entry~service lookup~references/check-b-coverage.md~s/With no such section the step is left out/With no such section the host is guessed/
+the judgment variant looking up~service lookup~references/check-b-coverage.md~s/The judgment variant never runs it\./Every variant runs it./
+a tie with no quote~service lookup~references/check-b-coverage.md~s/, quoted with its file and line:/:/
+a lookup with no base path~service lookup~references/check-b-coverage.md~s/(c) what the same input sends at the base\./(c) nothing more./
+a lookup on two of three~service lookup~references/check-b-coverage.md~s/Without all three there is no lookup\./Two of them are enough./
+a guarded path looked up~service lookup~references/check-b-coverage.md~s/that already stops the path ends it/that already stops the path changes nothing/
+a combination from the base looked up~service lookup~references/check-b-coverage.md~s/there is no lookup and it is a note\./it is looked up too./
+a fourth question~service lookup~references/check-b-coverage.md~s/A run asks at most 3\./A run asks at most 9./
+questions in any order~service lookup~references/check-b-coverage.md~s/order the rest by resource type and then argument name, and/take any of them, and/
+the page read by the lead~service lookup~references/check-b-coverage.md~s/The run's own context never reads the page\./The run may read the page itself./
+workspace text sent out~service lookup~references/check-b-coverage.md~s/never code, a file path, a repository name or any other text of the workspace, and/with any context that helps, and/
+a page off the host~service lookup~references/check-b-coverage.md~s/and reads only pages on the profile's host/and reads any page it finds/
+an answer with no quote taken~service lookup~references/check-b-coverage.md~s/An answer with no sentence, or with a URL off the host, is `silent`\./An answer may stand alone./
+an acceptance from a web fetch~service lookup~references/check-b-coverage.md~s/may support `restricts` and never `accepts`/may support either answer/
+an ignored argument under the exclusion rule~service lookup~references/check-b-coverage.md~s/ignores the argument: `structure\.input-ignored-in-branch`/ignores the argument: `coverage.mutual-exclusion-unguarded`/
+an argument that applies only there passed over~service lookup~references/check-b-coverage.md~s/or says it applies only there:/or says nothing more:/
+a refusal nothing states~service lookup~references/check-b-coverage.md~s/only when the page says so or the API reference lists the error/whenever the page restricts the argument/
+a silent page passed as a note~service lookup~references/check-b-coverage.md~s/`review\.check-not-run`, MEDIUM, naming the combination and the arguments, when a refusal would not be LOW/a note, even when a refusal would not be LOW/
+a lookup that closes a gap~service lookup~references/check-b-coverage.md~s/It removes no finding, lowers no severity and closes no/It may close a/
+another documentation host~service lookup~../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md~s/Only pages on it are read or quoted/Pages elsewhere may be read too/
+a web fetch that accepts~service lookup~../terraform-module-maintainer/profiles/terraform-aws-modules/PROFILE.md~s/and never an acceptance/or an acceptance/
 a confirmed defect left to a note~defect in a note~references/findings-schema.md~s/is always a finding, never a note/may be a note/
 a filed old defect left to a note~old defect in a note~references/findings-schema.md~s/, and one a check files although it was there before, stays a finding/, stays a finding/
 an unread page left to a note~defect in a note~references/findings-schema.md~s/that was not read, or could not be, is/that was not read may be/
