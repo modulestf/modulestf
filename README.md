@@ -55,7 +55,7 @@ How the skills fit together, and which skills come next: [docs/skills-architectu
    ln -sfn "$PWD"/modulestf/.agents/skills/* ~/.agents/skills/   # Codex
    ```
 
-2. Add HashiCorp's [Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) to your agent under the name `terraform`, so its tools appear as `mcp__terraform__get_latest_provider_version`, `mcp__terraform__search_provider_docs` and `mcp__terraform__get_provider_details`. The skills read provider schemas from it, not from memory; without it, every rule that needs a provider fact is reported as not run, so a pull request review is not approved at best. Using Docker (or install the standalone binary per its repository):
+2. Add HashiCorp's [Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) to your agent under the name `terraform`, so its tools appear as `mcp__terraform__get_latest_provider_version`, `mcp__terraform__search_provider_docs` and `mcp__terraform__get_provider_details`. The skills read provider schemas from it, not from memory; without it, every rule that needs a provider fact is reported as not run, so a pull request review is not approved at best. Optionally add the AWS Knowledge MCP server too: a review reads with it what an AWS service restricts and a provider page does not state, through `aws___search_documentation` and `aws___read_documentation`. Using Docker (or install the standalone binary per its repository):
 
    ```bash
    # Claude Code
