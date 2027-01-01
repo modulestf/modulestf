@@ -570,8 +570,9 @@ carry() { # round just reviewed: adds a carry record for each finding of its rev
 notes() { if [ -f "$RUN/notes.json" ]; then cat "$RUN/notes.json"; else echo '[]'; fi; }
 noted() { decisions | jq -c --argjson n "${1:-9}" '[.[] | select(.kind == "decision" and .basis <= $n) | .item | select(test("^N-[0-9]+$"))] | unique'; } # [up to round]: the notes the user took, as ids
 may_take() { # why no round can take a note now, or nothing: after the third round the final review leaves one, also when it found nothing
-  local no f; no="$(may_decide)"; f="$(final_round)"
-  [ -n "$no" ] && ! wrote && [ "$f" = "$((LIMIT + 1))" ] && final_done && [ "$(rounds_started)" = "$f" ] || printf '%s' "$no"
+  local no f; no="$(may_decide)"; f="$(final_round)"; [ -n "$no" ] || return 0
+  if ! wrote && [ "$f" = "$((LIMIT + 1))" ] && final_done && [ "$(rounds_started)" = "$f" ]; then return 0; fi
+  if ! wrote && ! final_done && { [ -n "$f" ] || final_due; }; then echo "the final review comes first, and after it a round can take one"; else echo "$no, so it takes a new run"; fi
 }
 noted_lines() { # [round]: the open notes, those of one review alone, and how to have a round take one
   notes | J -r --argjson t "$(noted)" --arg r "$RUN" --arg no "$(may_take)" --arg k "${1-}" 'include "fix-run"; open_notes($t) | map(select($k == "" or (.round | tostring) == $k)) | note_lines($r; $no)'
@@ -683,7 +684,7 @@ cmd_decide() {
   for x in ${rm[@]+"${rm[@]}"}; do ! printf '%s\n' ${kp[@]+"${kp[@]}"} | grep -qxF -- "$x" || die "one address cannot both go and stay"; done
   n="$(rounds_started)"
   local note=false; [[ ! "$id" =~ ^N-[0-9]+$ ]] || note=true
-  [ "$(fix_rounds)" -lt "$(round_limit)" ] || { [ "$note" = true ] && [ -z "$(may_take)" ]; } || fail "round $(last_fix_round) was the last, so no round can take a decision; start a new run and decide before its round 1"
+  [ "$(fix_rounds)" -lt "$(round_limit)" ] || { [ "$note" = true ] && { [ -z "$(may_take)" ] || fail "no round can take a note now: $(may_take)"; }; } || fail "round $(last_fix_round) was the last, so no round can take a decision; start a new run and decide before its round 1"
   last="$(last_reviewed)"
   round_items "$last" > "$RUN/di.tmp" || fail "the items cannot be read"
   # A note is an item from the user's answer on.
@@ -1371,7 +1372,7 @@ docs_body() { # results file [, reason]: the docs pass on the selection; with a 
 # the text of the change itself, its findings, its diff and the pull request's own words, which anybody may use.
 run_words() {
   local k t fs=("$RUN/items.json" "$RUN/round0-findings.json" "$RUN/notes.tmp")
-  notes | jq '[.[] | {id, rule_id: (.rule_id | select(contains("."))), text: .reason}]' > "$RUN/notes.tmp" || return 1
+  notes | jq '[.[] | {id, rule_id: (.rule_id | if contains(".") then . else null end), text: .reason}]' > "$RUN/notes.tmp" || return 1
   for k in $ROUNDS; do [ ! -f "$RUN/rounds/$k/findings-id.json" ] || fs+=("$RUN/rounds/$k/findings-id.json"); done
   t="$(wt_tree)" && G diff --no-ext-diff --no-textconv "$PINNED" "$t" > "$RUN/own.diff" || return 1
   { cat "$RUN/prose.txt" 2> /dev/null; cat "$RUN/own.diff"; } | LC_ALL=C tr -c '[:print:]\n\t' '?' > "$RUN/own.tmp"
@@ -1788,7 +1789,7 @@ cmd_final() {
     ! there "$RUN/rounds/$f/findings.json" || fail "round $f, the final review, has a result that nothing compared; next: compare $RUN --round $f --findings $RUN/rounds/$f/findings.json"
   else
     n=$(($(rounds_started) + 1)); in_order "the final review"
-    jq -e '.decision | .finished_review or .settled' "$RUN/rounds/$last/review.json" > /dev/null || fail "the last review is not clean ($(jq -r '.decision.reason' "$RUN/rounds/$last/review.json")), so no final review is due"
+    final_due || fail "the last review is not clean ($(jq -r '.decision.reason' "$RUN/rounds/$last/review.json")), so no final review is due"
   fi
   c="$(round_commit)" && [[ "$c" =~ $sha_re ]] && [ "$(G rev-parse "$c^{tree}")" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fail "the tree is not the last reviewed tree"
   # By the tree: with no commit identity verify made a throwaway commit, whose SHA is another one each time.
@@ -1803,6 +1804,7 @@ cmd_final() {
   review_task "${from:-$RD}" "$c"
   echo "next: a new reviewer that is told nothing of an earlier review, then: compare $RUN --round $ROUND --findings $RD/findings.json"
 }
+final_due() { [ -f "$RUN/reviewed.json" ] && jq -e '.decision | .finished_review or .settled' "$RUN/rounds/$(last_reviewed)/review.json" > /dev/null; } # the last review ended the loop with nothing open, but for what the user decided
 final_done() { local f; f="$(final_round)"; [ -n "$f" ] && [ -f "$RUN/rounds/$f/review.json" ]; } # a final review counts once it was compared
 final_line() { # for the gate: whether a final review ran, and on what
   local f last; f="$(final_round)"; last="$(last_reviewed)"
@@ -2124,7 +2126,7 @@ cmd_compare() {
     "loop: " + (if .decision.stop then "stop, " else "" end) + .decision.reason' "$RD/review.json"
   earlier_lines | head -n 20
   noted_lines "$ROUND"
-  if jq -e '.decision | .finished_review or .settled' "$RD/review.json" > /dev/null; then [ -n "$(final_round)" ] || echo "final review: needed; next: final $RUN"
+  if final_due; then [ -n "$(final_round)" ] || echo "final review: needed; next: final $RUN"
   elif there "$RD/final.txt" && [ "$used" -ge "$LIMIT" ] && jq -e '.decision.stop | not' "$RD/review.json" > /dev/null; then echo "one extra round may start, for what this review found alone, and no other after it"; fi
   decisions_hint "$ROUND"
 }

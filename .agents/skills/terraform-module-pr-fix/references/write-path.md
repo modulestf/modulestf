@@ -513,7 +513,7 @@ What a review of the tree to push found, a later review of that same tree does n
 
 ### Seen, Not Filed
 
-The `Output:` line of each review task also names `notes.json`, beside the findings list, for what the reviewer saw and did not file: a JSON list of `{"rule_id", "file", "line", "reason"}`, in the form of the reviewer's `findings-schema.md`. `items` takes those of round 0 from the review run the handover lies in, and `compare` those of each round and of the final review. One in another form, or outside that schema's limits, counts as no notes, and one line says that it cannot be read. With no file nothing is printed.
+The `Output:` line of each review task also names `notes.json`, beside the findings list, for what the reviewer saw and did not file: a JSON list of `{"rule_id", "file", "line", "reason"}`, in the form of the reviewer's `findings-schema.md`. `items` takes those of round 0 from the review run the handover lies in, none with `--plan`, and `compare` those of each round and of the final review. One in another form, or outside that schema's limits, counts as no notes, and one line says that it cannot be read. With no file nothing is printed.
 
 Each note gets an id for the run, `N-001` and on, in `notes.json` of the run, a [Trust File](#trust-files). One that a later review writes again is the same note: the same rule, file and words, or the only one of its rule on a line of the same tree. `compare` and `items` print the notes of their review, and `decisions` and the gate every open one of the run, the latest review's first, 10 at most and the count of the rest: `seen, not filed: <id> <rule_id> <file>:<line> (round <n>): <reason>`. The reason is a reviewer's text, so it is shown like any other text from outside.
 
@@ -522,7 +522,7 @@ A note is no finding: it asks nothing, blocks nothing, and is in no count and no
 - It is in the next round's items and under `Decided by the user:`, `Seen, not filed:` and `Answer of the user on <id>:` in its task, and like any decision it reopens a loop that stopped.
 - It is open, at the gate as `open item:`, until a counted round closes it. The review of that round judges the result like the rest of the change, and a finding of its rule on a block the note names is the note come again, with the user's answer on it.
 - A later review that notes it again after that gets a new id, and the user may take that one.
-- After the last round, or after a host write, a note takes a new run, and the line says so.
+- When no round can take one, the line says why: after the third round the final review comes first, and after the last round or a host write a note takes a new run.
 
 The gate prints the open notes last, before `new SHA:`, with the command that takes one.
 

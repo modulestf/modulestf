@@ -3360,7 +3360,7 @@ TABLE
         said: [if $d then $one + {round: 1, done: $done, counted: $counted, decision: $d, reason: null, question: null} else empty end], refused: [], gone: []}
       | (.records += (in_force as $f | $next | carries($f; [[$one], $next]; 2))) | in_force as $f
       | ($next | map(. + {source: "finding", apply: true, removes: null}))
-      | $f.decisions[0].state + " " + (with_decisions($f) | with_state | .[0] | (if .decided then "holds" + (if .decided.before == null then "" elif .decided.before == $v then "*" else "?" end) elif .open and .answered == {item: "F-1", text: $v, choice: "c", same: ($a == $b and $v == $w)} then "asks" else "new finding" end))
+      | $f.decisions[0].state + " " + (with_decisions($f) | with_state | .[0] | (if .decided then "holds" + (if .decided.before == null then "" elif .decided.before == $v then "*" else "?" end) elif .open and (.answered | objects | {item, text, choice, same}) == {item: "F-1", text: $v, choice: "c", same: ($a == $b and $v == $w)} then "asks" else "new finding" end))
         + " " + (take($f; "F-1"; []; []; []) | if .was then "new" elif .refuse | test("carried it out") then "done" else "ask" end)
         + (take($f; "R2-1"; []; []; []) | if .id == "R2-1" then "+" else "-" end);
     ("A w A w 1", "A w A v 1", "A w B w 1", "A w - w 1", "- w A w 1", "- w - w 1", "A w A w 2", "A w A v 2") as $r | ($r | split(" ")) as [$a, $v, $b, $w, $n]
@@ -3370,7 +3370,7 @@ TABLE
   # same with a stop after the carry records and before the review counts, "s<n> <id><what>" what round n did with an item
   # (+ applied, - rejected, ? refused with reject), "g" that the tree lost the address g, "d <answer> <id> [-<address>|+<address>|=<id>]" the user's
   # answer, with an address to let go or to keep or an item whose answer it replaces. After it: each decision that stands with the ids its finding had under it, each item of the last review with the
-  # answer that stands on it or "?", each link, and each answer decide refused.
+  # answer that stands on it or "?", each link, and each answer decide refused. An answer of one letter goes on with what it meant, which is t_letters' matter.
   want="$(cat <<'TABLE'
 r0 1Aw; d x 1|x(1)|1=x||
 r0 1Aw; d x 1; r1 2Av|x(1,2)|2=x|2<1|
@@ -3434,7 +3434,7 @@ TABLE
         else ($e[3] // "") as $a | in_force as $f | .records as $r | .n as $m | .gone as $g | (.now | take($f; $e[2]; [$a | select(.[0:1] != "=") | .[1:] | select(. != "")]; $g; [$a | select(.[0:1] == "=") | .[1:]])) as $t
           | if $t.refuse then .bad += [$e[1]] else .records += ({basis: $m, rounds: $m, choice: $e[1], remove: [$a | select(.[0:1] == "-") | .[1:]], keep: [$a | select(.[0:1] == "+") | .[1:]], keep_inputs: false} | decision($t)) end end)
     | in_force as $f
-    | [$l, ([$f.decisions[] | select(.replaced | not) | "\(.choice)(\([.item, .takes[].item] | join(",")))"] | join(" ")), ([.now | with_decisions($f)[] | "\(.id)=\(.decided.choice // "?")"] | join(" ")),
+    | [$l, ([$f.decisions[] | select(.replaced | not) | "\(.choice)(\([.item, .takes[].item] | join(",")))"] | join(" ")), ([.now | with_decisions($f)[] | "\(.id)=\(.decided.choice // "?" | sub(" \\[on [^]]*\\]"; ""))"] | join(" ")),
        ([.records[] | select(.kind == "carry" and $f.links[.item]) | "\(.item)<\(.from)"] | join(" ")), (.bad | join(" "))] | join("|")')"
   [ "$got" = "$want" ] || { diff <(printf '%s\n' "$want") <(printf '%s\n' "$got"); return 1; }
   # A round's question on a finding that is gone from the next review is not lost beside the item's own row, which comes last.
@@ -3525,7 +3525,7 @@ t_kin_() { # an answer goes on for the same block, in one line and with no quest
   local L='same words again, as you answered F-005: R1-F-001 main.tf:41: `resource "aws_cloudwatch_metric_alarm" "dlq"` omits `actions_enabled`. Fix: Add the inputs.'
   # Closed in round 1: nothing that blocks has work left, so no round starts. Another answer reopens the loop.
   oau_run "$A" && sq_disp 1 '[{"item": "F-005", "decision": "reject"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && sq_compare 1 "$TMP/oau1.json" || return 1
-  sq_has "$TMP/c.out" "$L" 'loop: stop, every open item is non-actionable' && sq_not "$TMP/c.out" 'open decisions' || return 1
+  sq_has "$TMP/c.out" "$L" 'loop: stop, nothing is open but what the user decided' "final review: needed; next: final $RUN" && sq_not "$TMP/c.out" 'open decisions' || return 1
   fr round "$RUN" > "$TMP/r.out" 2>&1 && return 1
   fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'open decisions: 0' 'next: nothing waits for the user' && fr decide "$RUN" --item F-005 --choice "Add them." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'note: F-005 is R1-F-001 since round 1' && sq_round 2 && sq_end || { cat "$TMP/d.out"; return 1; }
   # Not acted on yet: the next round carries it out. Edited for and raised again: a round still has work.
@@ -3988,9 +3988,9 @@ t_notes() { # what a reviewer saw and did not file
 }
 run t_notes "seen, not filed: a review's notes are shown at compare and at the gate, each once and with control characters as ?, block nothing, and a file in another form is named"
 
-NOTE='[{"rule_id": "structure.input-ignored-in-branch", "file": "main.tf", "line": 1, "reason": "High throughput is set on a standard queue too, and the service ignores it."}]'
+NOTE='[{"rule_id": "Check C", "file": "main.tf", "line": 1, "reason": "High throughput is set on a standard queue too, and the service ignores it."}]'
 note_run() { mkdir -p "$TMP/nr"; echo '[]' > "$TMP/nr/f.json"; printf '%s\n' "$NOTE" > "$TMP/nr/notes.json"; fx_default; reviewed_run "" "$TMP/nr/f.json" || { cat "$TMP/compare.out"; return 1; }; } # a clean round 1 whose reviewer noted one thing
-NL='seen, not filed: N-001 structure.input-ignored-in-branch main.tf:1 (round 1): High throughput is set on a standard queue too, and the service ignores it.'
+NL='seen, not filed: N-001 Check C main.tf:1 (round 1): High throughput is set on a standard queue too, and the service ignores it.'
 t_note_take() { # a note asks nothing; one the user takes is an item like a finding they decided
   local how; note_run || return 1
   how="to have a round take one of them: decide $RUN --item <note id> --choice <the user's words>; the others ask nothing"
@@ -4008,7 +4008,7 @@ t_note_take() { # a note asks nothing; one the user takes is an item like a find
   ! fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1 && grep -q 'it names N-001' "$TMP/t.out" && printf 'fix: x\n' > "$RUN/rounds/2/commit-message.txt" && fr docs "$RUN" --round 2 > /dev/null 2>&1 && sq_disp 2 '[{"item": "N-001", "decision": "apply"}]' && fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
   # Closed by the round; noted again after that it is a new one.
   printf '%s\n' "$NOTE" > "$RUN/rounds/2/notes.json"; cmp_n 2 '[]' && sq_has "$TMP/c.out" "$(sed 's/N-001/N-002/; s/round 1/round 2/' <<< "$NL")" 'loop: stop, the local verdict is clean: finished among attributable findings, 0 unattributed' && GATE && sq_has "$TMP/gate.last" 'decided: N-001 (after round 1): Reject it at plan time.' &&
-    sq_not "$TMP/gate.last" 'open item: ' 'N-001 structure' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+    sq_not "$TMP/gate.last" 'open item: ' 'N-001 Check' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
   # Left to the user again by the round, it stays open at the gate and at checks.
   note_run && fr decide "$RUN" --item N-001 --choice "Reject it." > /dev/null 2>&1 && fr round "$RUN" > /dev/null && printf 'none\n' > "$RUN/rounds/2/commit-message.txt" && sq_disp 2 '[{"item": "N-001", "decision": "needs-decision", "question": "At plan time?"}]' && { fr docs "$RUN" --round 2 > /dev/null 2>&1; fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1; } && cmp_n 2 '[]' &&
     sq_has "$TMP/c.out" "open decisions: 1, the user's to make: decisions $RUN" && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" '  question | At plan time?' && GATE && grep -q '^open item: N-001 main.tf:1, waits for the user: ' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/c.out" "$TMP/gate.last"; return 1; }
@@ -4024,16 +4024,16 @@ t_note_first() { # the notes of round 0, read beside the handover, and the one l
     [go([f(7; "it is  SO")]; 2; "t2"; []), go([f(1; "Other.")]; 2; "t1"; []), go([f(1; "Other.")]; 2; "t2"; []), go([f(2; "Other.")]; 2; "t1"; []), go([f(1; "B."), f(1; "C.")]; 2; "t1"; []), go([f(1; "It is so.")]; 2; "t1"; ["N-001"]), ([] | add_notes([f(1; "x"), (f(null; "y") | .file = ".")]; 1; "t"; []; "m") | map(.file))]')" = \
     '[["N-001 2"],["N-001 2"],["N-001 1","N-002 2"],["N-001 1","N-002 2"],["N-001 1","N-002 2","N-003 2"],["N-001 1","N-002 2"],["m/a.tf","m"]]' ] || { echo "the same note"; return 1; }
   # Ten at most, the latest review's first, and the count of the rest.
-  [ "$(JL -n -r 'include "fix-run"; [range(12) | {id: "N-\(. + 100)", round: (if . == 11 then 2 else 1 end), rule_id: "r.a", file: "a.tf", line: 1, reason: "x"}] | open_notes(["N-100"]) | note_lines("/r"; "round 3 was the last")' | sed -n '1p;11,$p')" = "$(printf '%s\n' 'seen, not filed: N-111 r.a a.tf:1 (round 2): x' 'seen, not filed: 1 more in /r/notes.json' 'a note takes a new run, since round 3 was the last')" ]
+  [ "$(JL -n -r 'include "fix-run"; [range(12) | {id: "N-\(. + 100)", round: (if . == 11 then 2 else 1 end), rule_id: "r.a", file: "a.tf", line: 1, reason: "x"}] | open_notes(["N-100"]) | note_lines("/r"; "round 3 was the last")' | sed -n '1p;11,$p')" = "$(printf '%s\n' 'seen, not filed: N-111 r.a a.tf:1 (round 2): x' 'seen, not filed: 1 more in /r/notes.json' 'no round can take a note now: round 3 was the last')" ]
 }
 run t_note_first "seen, not filed: the notes of round 0 are listed before round 1 and can be taken there; the same note of two reviews is one, ten are printed at most, and after the last round a note takes a new run"
 t_note_extra() { # after the third round a note of the final review that the user takes opens the one extra round
   fx_default; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && next_n 2 "Two." && cmp_n 2 "$(jq -c '.[0].rule_id = "structure.r"' <<< "$FMED")" && next_n 3 "Three." || return 1
-  # Before the final review the third round is the last.
-  printf '%s\n' "$NOTE" > "$RUN/rounds/3/notes.json"; cmp_n 3 '[]' && sq_has "$TMP/c.out" 'a note takes a new run, since round 3 was the last' && ! fr decide "$RUN" --item N-001 --choice "x" > "$TMP/t.out" 2>&1 && grep -q 'round 3 was the last, so no round can take a decision' "$TMP/t.out" || { cat "$TMP/c.out" "$TMP/t.out"; return 1; }
+  # The final review comes first.
+  printf '%s\n' "$NOTE" > "$RUN/rounds/3/notes.json"; cmp_n 3 '[]' && sq_has "$TMP/c.out" 'no round can take a note now: the final review comes first, and after it a round can take one' && ! fr decide "$RUN" --item N-001 --choice "x" > "$TMP/t.out" 2>&1 && grep -q 'no round can take a note now: the final review comes first' "$TMP/t.out" || { cat "$TMP/c.out" "$TMP/t.out"; return 1; }
   fin && cmp_n 4 '[]' && sq_not "$TMP/c.out" 'one extra round' && GATE && sq_has "$TMP/gate.last" "to have a round take one of them: decide $RUN --item <note id> --choice <the user's words>; the others ask nothing" && ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -q 'round 3 was the last; the loop stops' "$TMP/t.out" || { cat "$TMP/gate.last" "$TMP/t.out"; return 1; }
   ! fr decide "$RUN" --item T-601 --choice "x" > "$TMP/t.out" 2>&1 && fr decide "$RUN" --item N-001 --choice "Reject it." > "$TMP/t.out" 2>&1 && grep -qx "next: round $RUN, which is round 5 (4 of the 4 that may edit)" "$TMP/t.out" && next_n 5 "Five." && [ "$(jq -c 'map(.id)' "$RUN/rounds/5/items.json")" = '["N-001"]' ] || { cat "$TMP/t.out"; return 1; }
-  sq_disp 5 '[{"item": "N-001", "decision": "apply"}]'; printf '%s\n' "$NOTE" > "$RUN/rounds/5/notes.json"; cmp_n 5 '[]' && sq_has "$TMP/c.out" 'a note takes a new run, since round 5 was the last' && ! fr decide "$RUN" --item N-002 --choice "x" > "$TMP/t.out" 2>&1 && ! fr round "$RUN" > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/t.out"; return 1; }
+  sq_disp 5 '[{"item": "N-001", "decision": "apply"}]'; printf '%s\n' "$NOTE" > "$RUN/rounds/5/notes.json"; cmp_n 5 '[]' && sq_has "$TMP/c.out" 'no round can take a note now: round 5 was the last, so it takes a new run' && ! fr decide "$RUN" --item N-002 --choice "x" > "$TMP/t.out" 2>&1 && ! fr round "$RUN" > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/t.out"; return 1; }
 }
 run t_note_extra "seen, not filed: after the third round a note can be taken once the final review ran, also a clean one, which opens the one extra round for it alone; before that and after it a note takes a new run"
 
@@ -4051,8 +4051,8 @@ t_settled_() { # a finding the user decided and a round left: no id at the gate,
   # The final review finds the same and no more: done. A finding beside it gets a round.
   fin && cmp_n 2 "$(jq -c '.[0].summary += " Move it."' "$TMP/b.json")" && sq_has "$TMP/c.out" 'loop: stop, nothing is open but what the user decided' && sq_not "$TMP/c.out" 'final review: needed' 'to confirm by id' && GATE && PUSH > "$TMP/p.out" 2>&1 && sq_end || { cat "$TMP/c.out" "$TMP/gate.last" "$TMP/p.out"; return 1; }
   kept_run && fin && cmp_n 2 "$(jq -c --argjson m "$FMED" '. + [$m[0] | .id = "F-009"]' "$TMP/b.json")" && sq_has "$TMP/c.out" 'loop: the next round may start' && sq_end || { cat "$TMP/c.out"; return 1; }
-  # Rated higher than when the user decided it is a new one; on a block the fix changed, a comment in it included, it needs the id.
-  kept_run '.severity = "CRITICAL"' && sq_has "$TMP/c.out" 'loop: the next round may start' && sq_not "$TMP/c.out" 'nothing is open but' 'final review: needed' && GATE; sq_not "$TMP/gate.last" 'it is due' && sq_end || { cat "$TMP/c.out"; return 1; }
+  # Rated higher than when the user decided it needs the id, and so it does on a block the fix changed, a comment in it included.
+  kept_run '.severity = "CRITICAL" | .line += 1' && sq_has "$TMP/c.out" 'loop: the next round may start' 'not mergeable: 1 to confirm by id before a push, unless a round fixes them: R1-F-002' && sq_not "$TMP/c.out" 'nothing is open but' 'final review: needed' && sq_end || { cat "$TMP/c.out"; return 1; }
   kept_run '' 's/(resource "aws_cloudwatch_metric_alarm" "dlq" \{\n)/$1  # It fires on the first message.\n/' && sq_has "$TMP/c.out" 'not mergeable: 1 to confirm by id before a push, unless a round fixes them: R1-F-002' && GATE && grep -q '^confirm by id before a push: R1-F-002 ' "$TMP/gate.last" && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
   # With a comment nobody closed the loop is not done.
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep the alarm." > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-002", "decision": "reject"}, {"item": "F-004", "decision": "apply"}]' && sq_ok 1 && printf '%s\n' "$KB" > "$TMP/b.json" && sq_compare 1 "$TMP/b.json" && sq_not "$TMP/c.out" 'nothing is open but' && sq_end || { cat "$TMP/c.out"; return 1; }
@@ -4431,7 +4431,7 @@ mutate "the texts of the fix not named to the final reviewer" 's/  \[ ! -f "\$RD
 mutate "a final review that edits" 's/\n  \[ "\$CMD" = compare \] \|\| ! there "\$RD\/final\.txt" \|\| fail[^\n]*//' t_final
 mutate "a second final review" 's/    \[ ! -f "\$RUN\/rounds\/\$f\/review\.json" \] \|\| fail "this run had[^\n]*\n/    :\n/' t_final
 mutate "the final review counted as a round that edits" 's/\[ -z "\$\(final_round\)" \] \|\| n=\$\(\(n - 1\)\); echo "\$n"; \}\nlast_fix/echo "\$n"; }\nlast_fix/' t_final_extra
-mutate "a final review of a loop with something open" 's/\n    jq -e \x27\.decision \| \.finished_review or \.settled\x27 [^\n]*so no final review is due"//' t_final_open
+mutate "a final review of a loop with something open" 's/\n    final_due \|\| fail [^\n]*so no final review is due"//' t_final_open
 mutate "a final review of another tree" 's/ && \[ "\$\(G rev-parse "\$c\^\{tree\}"\)" = [^\n]* \|\| fail "the tree is not the last reviewed tree"/ || fail "no tree"/' t_final_open
 mutate "what an earlier review found lost at the gate" 's/    earlier_lines\n//' t_final_kept
 mutate "an earlier review of the tree known by its round alone" 's/for k in \$\(counted_rounds \| sort -r\); do \[ "\$\(jq -r \x27\.tree\x27 "\$RUN\/rounds\/\$k\/review\.json"\)" != "\$t" \] \|\| jq/for k in \$(counted_rounds | sort -r | head -n 1); do jq/' t_final_kept
@@ -4493,14 +4493,15 @@ mutate "the task silent on a note" 's/    jq -r \x27\[\.\[\] \| select\(\.note\)
 mutate "a note's id in a public text" 's/ "\$RUN\/round0-findings\.json" "\$RUN\/notes\.tmp"\)/ "\$RUN\/round0-findings.json")/' t_note_take
 mutate "a note come again taken for the one a round closed" 's/select\(\(\.value\.id \| IN\(\$taken\[\]\) \| not\) and /select(/' t_note_take
 mutate "the notes of round 0 not read" 's/  case "\$hand" in \*\/handover\/task\.md\)[^\n]*\n//' t_note_first
-mutate "the same line of another tree taken for the same note" 's/ and \.value\.tree == \$tree and / and /' t_note_first
+mutate "the same line of another tree taken for the same note" 's/ and \.value\.tree == \$tree and / and /; s/select\(at == \(\$n \| at\) and \.tree == \$tree\)/select(at == (\$n | at))/' t_note_first
 mutate "a note printed past the cap" 's/def note_lines\(\$run; \$no\): \(\.\[0:10\]\[\]/def note_lines(\$run; \$no): (.[]/' t_note_first
 mutate "no extra round for a note" 's/ \|\| \[ "\$\(noted\)" != "\$\(noted "\$LIMIT"\)" \]; \}; then/; }; then/' t_note_extra
-mutate "a note refused after a clean final review" 's/ \|\| \{ \[ "\$note" = true \] && \[ -z "\$\(may_take\)" \]; \}//' t_note_extra
+mutate "a note refused after a clean final review" 's/ \|\| \{ \[ "\$note" = true \] && \{ \[ -z "\$\(may_take\)" \] \|\| fail [^\n]*?; \}; \}//' t_note_extra
+mutate "a note sent to a new run before the final review" 's/  if ! wrote && ! final_done && \{ \[ -n "\$f" \] \|\| final_due; \}; then/  if false; then/' t_note_extra
 mutate "a decided finding that needs an id" 's/if answered and \.may\.block == "same" then/if false then/' t_settled
 mutate "a decided finding on a changed block needing no id" 's/if answered and \.may\.block == "same" then/if answered then/' t_settled
 mutate "a decided finding rated higher taken as decided" 's/ and rank <= \(\{severity: [^;\n]*-1\);/;/' t_settled
-mutate "no final review beside a decided finding" 's/\.decision \| \.finished_review or \.settled\x27 "\$RD/.decision | .finished_review\x27 "\$RD/' t_settled
+mutate "no final review beside a decided finding" 's/\.finished_review or \.settled\x27 "\$RUN\/rounds\/\$\(last_reviewed\)/.finished_review\x27 "\$RUN\/rounds\/\$(last_reviewed)/' t_settled
 mutate "an open comment passed over" 's/ and \(\.source == "finding" or \(\(\.apply or \.person\) \| not\)\)\)/)/' t_settled
 mutate "a round after a final review that found what was decided" 's/then \.decision = \{stop: true, finished_review: false, settled: true/then .decision = {stop: false, finished_review: false, settled: true/' t_settled
 mutate "an option letter offered on another finding" 's/\{offer: \(if \.choice \| letters == \[\] then words else \.choice \| own_words end\)/{offer: words/' t_letters

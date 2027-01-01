@@ -809,9 +809,9 @@ def add_notes($new; $round; $tree; $taken; $x): ($new | map(.file = (if $x == ""
 # Input: that list. Those the user has not taken, the latest review's first.
 def open_notes($taken): map(select(.id | IN($taken[]) | not)) | sort_by(-.round, .id);
 def note_line: "seen, not filed: \(.id) \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " (round \(.round)): \(.reason | split("\n") | join(" ") | shown)";
-# Input: the open notes to print, 10 at most; $run the run directory, $no why no round can take one, or "".
+# Input: the open notes to print, 10 at most; $run the run directory, $no why no round can take one now, or "".
 def note_lines($run; $no): (.[0:10][] | note_line), (select(length > 10) | "seen, not filed: \(length - 10) more in \($run)/notes.json"),
-  (select(length > 0) | if $no == "" then "to have a round take one of them: decide \($run) --item <note id> --choice <the user\u0027s words>; the others ask nothing" else "a note takes a new run, since \($no)" end);
+  (select(length > 0) | if $no == "" then "to have a round take one of them: decide \($run) --item <note id> --choice <the user\u0027s words>; the others ask nothing" else "no round can take a note now: \($no)" end);
 # Input: a note the user took. The item a round gets for it: like a finding, and it stays until a round that counts closes it.
 def note_item: {id, file, line, text: .reason, fingerprint: ({rule_id, file, summary: .reason, suggested_fix: "", severity: "NOTE"} | fp("") | tojson), source: "finding", note: true, apply: true};
 def drafts_ok: type == "array" and all(.[]; type == "object" and (.item | type == "string") and (.body | type == "string" and test("\\S"))) and (map(.item) | unique | length) == length;
