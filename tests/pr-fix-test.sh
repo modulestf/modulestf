@@ -2820,7 +2820,7 @@ t_person_() { # a choice this run cannot carry out: the round is refused once, t
   sq_round 2 && grep -q '^For a person: R1-F-005 ' "$RUN/rounds/2/task.md" && grep -q '^Decided by the user: none ' "$RUN/rounds/2/task.md" && sq_end || { cat "$RUN/rounds/2/task.md"; return 1; }
   # An answer that changes no input is carried out.
   sq_run "$SR" "$F5" F-005 "Yes, expose it." && redrive_fix && sq_disp 1 '[{"item": "F-002", "decision": "apply"}, {"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}]' && sq_ok 1 && sq_compare 1 "$TMP/f5.json" || return 1
-  fr decide "$RUN" --item R1-F-005 --choice "(b)" --keep-inputs > /dev/null 2>&1 && sq_round 2 && grep -q '^Decided by the user: R1-F-005 ' "$RUN/rounds/2/task.md" && ! grep -q '^For a person' "$RUN/rounds/2/task.md" && sq_end
+  fr decide "$RUN" --item R1-F-005 --choice "Document it." --keep-inputs > /dev/null 2>&1 && sq_round 2 && grep -q '^Decided by the user: R1-F-005 ' "$RUN/rounds/2/task.md" && ! grep -q '^For a person' "$RUN/rounds/2/task.md" && sq_end
 }
 t_person() { pilot t_person_; }
 run t_person "decisions: a choice that changes a wrapped module's inputs is a person's: the next round leaves it out and its other fixes land, decisions and decide say so and the gate prints not carried out; an answer that changes no input is handed over"
@@ -2828,7 +2828,7 @@ run t_person "decisions: a choice that changes a wrapped module's inputs is a pe
 HELD="$(jq -n -c --argjson l "$(awk '/var.dlq_redrive_allow_policy\)/ { print NR - 1 }' "$WFX/sqs/redrive/main.tf")" '[{id: "F-001", rule_id: "structure.input-ignored-in-branch", severity: "HIGH", file: "main.tf", line: $l,
   summary: "`var.dlq_redrive_allow_policy` is merged last, so its `redrivePermission` silently replaces `dlq_redrive_permission`.",
   suggested_fix: "needs decision: which input wins. (a) The policy, documented. (b) Add a `precondition` that rejects both."}]')"
-HB='the option "Add a `precondition` that rejects both.", reject both'
+HB='Add the precondition, reject both'
 HL="structure.input-ignored-in-branch main.tf:$(jq -r '.[0].line' <<< "$HELD") HIGH"
 MAY="on code the fix did not change; the cause may be the fix"
 t_held_() { # the second pilot: round 0 missed a HIGH of the pull request, round 1 finds it, the user decides it, round 3 closes it
@@ -2846,7 +2846,7 @@ t_held_() { # the second pilot: round 0 missed a HIGH of the pull request, round
   # Refused: an unknown item, one drafted only, a choice that is empty, holds a line break or an escape. None records anything.
   local c; for c in "F-009|Do it" "V-501|Do it" "R2-F-001| " "R2-F-001|Do it"$'\n'more "R2-F-001|Do it"$'\033'[2J; do fr decide "$RUN" --item "${c%%|*}" --choice "${c#*|}" > "$TMP/d.out" 2>&1 && { echo "took $c"; return 1; }; done
   [ ! -e "$RUN/decisions.json" ] || return 1
-  fr decide "$RUN" --item R2-F-001 --choice "(b), reject both" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "decided: R2-F-001: $HB" && fr decisions "$RUN" > "$TMP/d2.out" && grep -qx 'open decisions: 0' "$TMP/d2.out" && sq_round 3 || { cat "$TMP/d.out" "$TMP/d2.out"; return 1; }
+  fr decide "$RUN" --item R2-F-001 --choice "$HB" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "decided: R2-F-001: $HB" && fr decisions "$RUN" > "$TMP/d2.out" && grep -qx 'open decisions: 0' "$TMP/d2.out" && sq_round 3 || { cat "$TMP/d.out" "$TMP/d2.out"; return 1; }
   [ "$(jq -r '.[] | select(.id == "R2-F-001") | .decided.choice' "$RUN/rounds/3/items.json")" = "$HB" ] && grep -q '^Decided by the user: R2-F-001 ' "$RUN/rounds/3/task.md" || return 1
   perl -0pi -e 's/(\n    var.dlq_redrive_allow_policy\)\n  \)\n)/$1\n  lifecycle {\n    precondition {\n      condition     = var.dlq_redrive_permission == "byQueue"\n      error_message = "x"\n    }\n  }\n/' "$RUN/clone/main.tf"
   sq_disp 3 '[{"item": "R2-F-001", "decision": "apply"}]'
@@ -3845,6 +3845,9 @@ t_final_kept() { # a finding stays open while the tree is the same, whatever rou
      go([f(3; "a"; "HIGH") + {suggested_fix: "Say that the name is required."}]; [f(5; "a"; "HIGH") + {suggested_fix: "Say that the size is required."}]),
      go([f(3; "a"; "HIGH") + {suggested_fix: "Correct `variable \"name\"`."}]; [f(5; "a"; "HIGH") + {suggested_fix: "Correct `variable \"size\"`."}]),
      go([f(5; "See `variable \"name\"`."; "HIGH")]; [f(5; "See `variable \"size\"`."; "HIGH")])]')" = '[1,0,1,2,1,0,0,1,1,1,1]' ] || { echo "the rules of a repeated finding"; return 1; }
+  # A finding a round closed with no edit is answered, though a later review of the same tree does not repeat it.
+  fx_default; printf '%s\n' "$FMED" > "$TMP/first.json"; reviewed_run "" "$TMP/first.json" && fr round "$RUN" > /dev/null && printf 'none\n' > "$RUN/rounds/2/commit-message.txt" && sq_disp 2 '[{"item": "R1-F-001", "decision": "reject"}]' && { fr docs "$RUN" --round 2 > /dev/null 2>&1; fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1; } && cmp_n 2 '[]' &&
+    sq_not "$TMP/c.out" 'still open, from the review' 'does not repeat' && GATE && sq_not "$TMP/gate.last" 'still open, from the review' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/c.out"; return 1; }
   # One answers one, that on the same line first; what a later review repeats, or an earlier list had already, is said once.
   [ "$(JL -n -c 'include "fix-run"; def f($r; $l): {rule_id: $r, file: "a.tf", line: $l, severity: "HIGH", summary: "", suggested_fix: ""};
     [{round: 3, findings: [f("x"; 3)]}, {round: 2, findings: [f("x"; 9), f("x"; 3)]}, {round: 1, findings: [f("x"; 3), f("x"; 9), f("y"; 1)]}] | unrepeated | map([.rule_id, .line, .round])')" = '[["x",9,2],["y",1,1]]' ]
@@ -3975,10 +3978,15 @@ t_notes() { # what a reviewer saw and did not file
   jq -c '[.[1], (.[0] | .reason = "Another.")]' "$TMP/nr/notes.json" > "$TMP/nr/n2" && mv "$TMP/nr/n2" "$TMP/nr/notes.json" && fin && cp "$TMP/nr/notes.json" "$RUN/rounds/2/" && cp "$TMP/nr/f.json" "$RUN/rounds/2/findings.json" && fr compare "$RUN" --round 2 --findings "$RUN/rounds/2/findings.json" > "$TMP/c.out" 2>&1 && GATE && [ "$(grep -c '^seen, not filed: ' "$TMP/gate.last")" = 2 ] && [ "$(grep -c 'No page' "$TMP/gate.last")" = 1 ] && sq_has "$TMP/gate.last" 'seen, not filed: N-001 structure.docs-contradict-code main.tf:3 (round 2): Another.' &&
     PUSH > "$TMP/p.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
   fx_default
-  for E in '{"a": 1}' '[{"rule_id": "Check A", "file": "a", "line": 1}]' '[{"rule_id": "structure.invented", "file": "a", "line": 1, "reason": "r"}]' '[{"rule_id": "Check I", "file": "a", "line": 1, "reason": "r"}]' '[] []' '[{"rule_id": "Check A", "file": "a", "line": "1", "reason": "r"}]' '[{"rule_id": "Check A", "file": "a", "line": 0, "reason": "r"}]' '[{"rule_id": "Check A", "file": "../a", "line": 1, "reason": "r"}]' '[{"rule_id": "Check A", "file": "/a", "line": 1, "reason": "r"}]' \
-    "$(jq -n -c '[{rule_id: "Check A", file: "a", line: 1, reason: ("r" * 201)}]')" "$(jq -n -c '[range(11) | {rule_id: "Check A", file: "a", line: (. + 1), reason: "r"}]')"; do
-    printf '%s\n' "$E" > "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && [ ! -e "$RUN/notes.json" ] && fr cleanup "$RUN" > /dev/null || { echo "$E"; cat "$TMP/compare.out"; return 1; }
+  for E in '{"a": 1}' '[] []' 'x' "[\"$(printf 'x%.0s' $(seq 262200))\"]"; do
+    printf '%s\n' "$E" > "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && [ ! -e "$RUN/notes.json" ] && fr cleanup "$RUN" > /dev/null || { echo "${E:0:80}"; cat "$TMP/compare.out"; return 1; }
   done
+  # In a list that can be read an entry out of form falls out alone, and so does one past the tenth.
+  for E in '["x"]' '[{"rule_id": "Check A", "file": "a", "line": 1}]' '[{"rule_id": "structure.invented", "file": "a", "line": 1, "reason": "r"}]' '[{"rule_id": "Check I", "file": "a", "line": 1, "reason": "r"}]' '[{"rule_id": "Check A", "file": "a", "line": "1", "reason": "r"}]' '[{"rule_id": "Check A", "file": "a", "line": 0, "reason": "r"}]' '[{"rule_id": "Check A", "file": "../a", "line": 1, "reason": "r"}]' '[{"rule_id": "Check A", "file": "/a", "line": 1, "reason": "r"}]' \
+    "$(jq -n -c '[{rule_id: "Check A", file: "a", line: 1, reason: ("r" * 201)}]')"; do
+    jq -c '. + [{rule_id: "Check B", file: "a", line: 2, reason: "Good."}]' <<< "$E" > "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" '1 note left out: not in the agreed form' 'seen, not filed: N-001 Check B a:2 (round 1): Good.' && [ "$(grep -c '^seen, not filed: ' "$TMP/compare.out")" = 1 ] && fr cleanup "$RUN" > /dev/null || { echo "$E"; cat "$TMP/compare.out"; return 1; }
+  done
+  jq -n -c '[range(12) | {rule_id: "Check A", file: "a", line: (. + 1), reason: "r\(.)"}]' > "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" '2 notes left out: not in the agreed form' && [ "$(grep -c '^seen, not filed: ' "$TMP/compare.out")" = 10 ] && fr cleanup "$RUN" > /dev/null || { cat "$TMP/compare.out"; return 1; }
   # A file with a second name, or a link.
   jq -n -c '[{rule_id: "compat.default-changed", file: ".", line: null, reason: "No page."}]' > "$TMP/nr/two.json"; ln -f "$TMP/nr/two.json" "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && fr cleanup "$RUN" > /dev/null || return 1
   rm "$TMP/nr/notes.json" "$TMP/nr/two.json"; ln -s "$TMP/nr/f.json" "$TMP/nr/notes.json"; reviewed_run "" "$TMP/nr/f.json" && sq_has "$TMP/compare.out" 'seen, not filed: the notes file of this review cannot be read' && fr cleanup "$RUN" > /dev/null || return 1
@@ -4023,10 +4031,10 @@ t_note_first() { # the notes of round 0, read beside the handover, and the one l
   fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$v/handover/task.md" > "$TMP/i.out" 2>&1 && sq_has "$TMP/i.out" "${NL/round 1/round 0}" && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "${NL/round 1/round 0}" || { cat "$TMP/i.out" "$TMP/d.out"; return 1; }
   fr decide "$RUN" --item N-001 --choice "Reject it." > /dev/null 2>&1 && fr round "$RUN" > /dev/null && grep -q '^Decided by the user: N-001 ' "$RUN/rounds/1/task.md" && fr cleanup "$RUN" > /dev/null || return 1
   # The same words again, or the only one of its rule on a line of the same tree, are the same note, with the later words, line and
-  # tree; another line, another tree, two on the line, the same words at two places and one a round closed are not. The file is the repository's.
+  # tree, the one at the very place before the one elsewhere; another line, another tree, two on the line, the same words at two places and one a round closed are not. The file is the repository's.
   [ "$(JL -n -c 'include "fix-run"; def f($l; $m): {rule_id: "r.a", file: "a.tf", line: $l, reason: $m}; def go($new; $k; $t; $took): ([] | add_notes([f(1; "It is so.")]; 1; "t1"; []; "") | add_notes($new; $k; $t; $took; "")) | map("\(.id) \(.round) \(.line) \(.tree) \(.reason)");
-    [go([f(7; "it is  SO")]; 2; "t2"; []), go([f(1; "Other.")]; 2; "t1"; []), go([f(1; "Other.")]; 2; "t2"; []), go([f(2; "Other.")]; 2; "t1"; []), go([f(1; "B."), f(1; "C.")]; 2; "t1"; []), go([f(1; "It is so.")]; 2; "t1"; [{id: "N-001", round: 1, file: "b.tf"}]), go([f(1; "It is so."), f(7; "It is so.")]; 2; "t1"; []), ([] | add_notes([f(1; "x"), (f(null; "y") | .file = ".")]; 1; "t"; []; "m") | map(.file))]')" = \
-    '[["N-001 2 7 t2 it is  SO"],["N-001 2 1 t1 Other."],["N-001 1 1 t1 It is so.","N-002 2 1 t2 Other."],["N-001 1 1 t1 It is so.","N-002 2 2 t1 Other."],["N-001 1 1 t1 It is so.","N-002 2 1 t1 B.","N-003 2 1 t1 C."],["N-001 1 1 t1 It is so.","N-002 2 1 t1 It is so."],["N-001 2 1 t1 It is so.","N-002 2 7 t1 It is so."],["m/a.tf","m"]]' ] || { echo "the same note"; return 1; }
+    [go([f(7; "it is  SO")]; 2; "t2"; []), go([f(1; "Other.")]; 2; "t1"; []), go([f(1; "Other.")]; 2; "t2"; []), go([f(2; "Other.")]; 2; "t1"; []), go([f(1; "B."), f(1; "C.")]; 2; "t1"; []), go([f(1; "It is so.")]; 2; "t1"; [{id: "N-001", round: 1, file: "b.tf"}]), go([f(1; "It is so."), f(7; "It is so.")]; 2; "t1"; []), go([f(7; "It is so."), f(1; "It is so.")]; 2; "t2"; []), go([f(1; "It is so."), f(1; "it is so")]; 2; "t1"; []), ([] | add_notes([f(1; "x"), (f(null; "y") | .file = ".")]; 1; "t"; []; "m") | map(.file))]')" = \
+    '[["N-001 2 7 t2 it is  SO"],["N-001 2 1 t1 Other."],["N-001 1 1 t1 It is so.","N-002 2 1 t2 Other."],["N-001 1 1 t1 It is so.","N-002 2 2 t1 Other."],["N-001 1 1 t1 It is so.","N-002 2 1 t1 B.","N-003 2 1 t1 C."],["N-001 1 1 t1 It is so.","N-002 2 1 t1 It is so."],["N-001 2 1 t1 It is so.","N-002 2 7 t1 It is so."],["N-001 2 1 t2 It is so.","N-002 2 7 t2 It is so."],["N-001 2 1 t1 It is so."],["m/a.tf","m"]]' ] || { echo "the same note"; return 1; }
   # Ten at most, the latest review's first, and the count of the rest.
   [ "$(JL -n -r 'include "fix-run"; [range(12) | {id: "N-\(. + 100)", round: (if . == 11 then 2 else 1 end), rule_id: "r.a", file: "a.tf", line: 1, reason: "x"}] | open_notes(["N-100"]) | note_lines("/r"; "round 3 was the last")' | sed -n '1p;11,$p')" = "$(printf '%s\n' 'seen, not filed: N-111 r.a a.tf:1 (round 2): x' 'seen, not filed: 1 more in /r/notes.json' 'no round can take a note now: round 3 was the last')" ]
 }
@@ -4040,7 +4048,7 @@ t_note_extra() { # after the third round a note of the final review that the use
   sq_disp 5 '[{"item": "N-001", "decision": "apply", "file": "variables.tf"}]'; printf '%s\n' "$NOTE" > "$RUN/rounds/5/notes.json"; cmp_n 5 '[]' && sq_has "$TMP/c.out" 'no round can take a note now: round 5 was the last, so it takes a new run' && ! fr decide "$RUN" --item N-002 --choice "Yes." > "$TMP/t.out" 2>&1 && ! fr round "$RUN" > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/t.out"; return 1; }
 }
 run t_note_extra "seen, not filed: after the third round a note can be taken once the final review ran, also a clean one, which opens the one extra round for it alone; before that and after it a note takes a new run"
-t_note_filed() { # a note the user took and a later review files: one item, one history
+t_note_filed_() { # work or none: a note the user took and a later review files: one item, one history
   local NOTE nb='`variable \"size\"` takes any number.' nf
   NOTE="$(jq -n -c --arg b "${nb//\\/}" '[{rule_id: "structure.validation-missing", file: "variables.tf", line: 5, reason: $b}]')"
   nf="$(jq -n -c --arg b "${nb//\\/}" '[{id: "F-001", rule_id: "structure.validation-missing", severity: "MEDIUM", file: "variables.tf", line: 5, summary: ($b + " A caller sees no error."), suggested_fix: "Add a check."}]')"
@@ -4049,11 +4057,15 @@ t_note_filed() { # a note the user took and a later review files: one item, one 
   # The finding is the one item, and either id leads to it.
   fr decisions "$RUN" > "$TMP/d.out" 2>&1 && grep -q '^decision: R2-F-001 ' "$TMP/d.out" && ! grep -q '^decision: N-001' "$TMP/d.out" && sq_has "$TMP/d.out" '  question | With which limit?' || { cat "$TMP/d.out"; return 1; }
   fr decide "$RUN" --item N-001 --choice "Between 1 and 9." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'note: N-001 is R2-F-001 since round 2' 'decided: R2-F-001: Between 1 and 9.' && fr decide "$RUN" --item R2-F-001 --choice "Between 1 and 5." > "$TMP/d.out" 2>&1 || { cat "$TMP/d.out"; return 1; }
-  fr round "$RUN" > /dev/null && [ "$(jq -c '[.[] | select(.apply) | .id]' "$RUN/rounds/3/items.json")" = '["R2-F-001"]' ] && printf 'fix: x\n' > "$RUN/rounds/3/commit-message.txt" && perl -pi -e 's/description = .*/description = "Three."/' "$RUN/clone/variables.tf" && { fr docs "$RUN" --round 3 > /dev/null 2>&1; } && sq_disp 3 '[{"item": "R2-F-001", "decision": "apply"}]' && fr commit "$RUN" --round 3 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out" "$RUN/rounds/3/task.md"; return 1; }
+  fr round "$RUN" > /dev/null && [ "$(jq -c '[.[] | select(.apply) | .id]' "$RUN/rounds/3/items.json")" = '["R2-F-001"]' ] && grep -q '^Closed by work alone: R2-F-001 (each began as a note' "$RUN/rounds/3/task.md" && printf 'fix: x\n' > "$RUN/rounds/3/commit-message.txt" &&
+    if [ "$1" = work ]; then perl -pi -e 's/description = .*/description = "Three."/' "$RUN/clone/variables.tf"; else printf '\n# The queue takes any message.\n' >> "$RUN/clone/main.tf"; fi && { fr docs "$RUN" --round 3 > /dev/null 2>&1; } && sq_disp 3 '[{"item": "R2-F-001", "decision": "apply"}]' && fr commit "$RUN" --round 3 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out" "$RUN/rounds/3/task.md"; return 1; }
+  # With no work on its file the note is open again under its own id, whatever the finding's row says.
+  [ "$1" = work ] || { cmp_n 3 '[]' && grep -q '^the note N-001 stays open: round 3 changed neither variables.tf nor another file its disposition names for it' "$TMP/c.out" && GATE && grep -q '^open item: N-001 variables.tf:5' "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null; return; }
   # Closed under the finding's id, the note is closed: nothing is open and it is not listed again.
   cmp_n 3 '[]' && jq -e '.open == []' "$RUN/rounds/3/review.json" > /dev/null && GATE && sq_not "$TMP/gate.last" 'open item: ' 'seen, not filed' && fr cleanup "$RUN" > /dev/null || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
 }
-run t_note_filed "seen, not filed: a note the user took and a later review files is one item with one history, either id leads to the finding, and a round that closes it closes the note"
+t_note_filed() { t_note_filed_ work && t_note_filed_ none || { cat "$TMP/c.out"; return 1; }; }
+run t_note_filed "seen, not filed: a note the user took and a later review files is one item with one history, either id leads to the finding, and a round that closes it with work on its file closes the note"
 t_note_words() { # what a reviewer noted lets none of the user's words into a public text
   note_run && fr decide "$RUN" --item N-001 --choice "High throughput is set on a standard queue too, so reject it." > /dev/null 2>&1 && fr round "$RUN" > /dev/null && perl -pi -e 's/description = .*/description = "Two."/' "$RUN/clone/variables.tf" || return 1
   printf 'fix: Check the queue\n\nHigh throughput is set on a standard queue too.\n' > "$RUN/rounds/2/commit-message.txt"; fr docs "$RUN" --round 2 > /dev/null 2>&1
@@ -4119,66 +4131,46 @@ SQ0_ALL="$SQ0"
 t_settled() { pilot t_settled_; }
 run t_settled "decided findings: one the user kept and a round left needs no id at the gate and no round, and the final review runs when nothing else is open; rated higher, on a block the fix changed or beside an open comment it is another matter"
 
-t_letters_() { # an option letter is kept as the text of its option, and no answer holds one
-  local o='[{"l": "a", "t": "Document it."}, {"l": "b", "t": "Reject both."}]' ld='the option "Document it."' lb='the option "Reject both."' OF
-  # An answer and what is kept of it, or the letters that are no option; the second list is for a question with no lettered option.
-  [ "$(JL -R -r --argjson o "$o" 'include "fix-run"; . as $s | spelled($o) | .choice // "refused \(.bad | join(","))"' <<'ROWS'
-(b), reject both
-(b)
-B.
-b) reject
-Option b
-the option (b), please
-I prefer B
-go with b
-go with a
-a, for now
-go with b
-b, please
-I want b
-choose B
-b - keep it
-(b), but keep the output
-Option B please
-the same (b) as (b)
-I prefer a precondition
-A note
-answer a question
-I keep it, e.g. here
-rename it to `b`
-f(b) stays
-the option "Say (a).", as before
-c
-I prefer C
-(a) for one, (b) for the other
-a or b
-b, not c
+t_letters_() { # no answer refers to an option by its letter: refused, with the options and what to write
+  local a OF
+  # Each answer, and whether it is refused where the item has lettered options and where it has none.
+  [ "$(JL -R -r 'include "fix-run"; "\(.)|\(if by_letter(true) then "refused" else "taken" end)|\(if by_letter(false) then "refused" else "taken" end)"' <<< "$(cut -d'|' -f1 <<'ROWS'
+Option A sounds good|refused|refused
+(a)|refused|refused
+[b]|refused|refused
+the option (b), please|refused|refused
+option a user picks|refused|refused
+a|refused|taken
+a, for now|refused|taken
+A. But later|refused|taken
+I prefer B|refused|taken
+go with b|refused|taken
+b - keep it|refused|taken
+no, c|refused|taken
+e.g. this one|refused|taken
+I want a check|taken|taken
+A note|taken|taken
+go with a|taken|taken
+Document it.|taken|taken
+the file(s)|taken|taken
 ROWS
-)" = "$(printf '%s\n' "$lb, reject both" "$lb" "$lb." "$lb reject" "$lb" "$lb, please" "I prefer $lb" "go with $lb" "go with $ld" "$ld, for now" "go with $lb" "$lb, please" "I want $lb" "choose $lb" "$lb - keep it" "$lb, but keep the output" "$lb please" "the same $lb as $lb" 'I prefer a precondition' 'A note' 'answer a question' 'I keep it, e.g. here' 'rename it to `b`' 'f(b) stays' 'the option "Say (a).", as before' 'refused c' 'refused c' 'refused a,b' 'refused a,b' 'refused b,c')" ] || { echo "an answer"; return 1; }
-  [ "$(JL -R -r 'include "fix-run"; spelled([]) | .choice // "refused \(.bad | join(","))"' <<< $'(b)\nI prefer B\nrename it to k\nKeep the alarm.')" = $'refused b\nrefused b\nrename it to k\nKeep the alarm.' ] || { echo "no options"; return 1; }
-  [ "$(JL -n -c 'include "fix-run"; [("needs decision: (a) describe it, (b) drop it.", "x. (a) The policy,\n documented. (b) Add a `p`. I recommend (a).", "(a) one or (b) two; and (c) three", "the file(s)", "see (b)", "only (a) this") | options | map("\(.l) \(.t)")]')" = '[["a describe it","b drop it."],["a The policy, documented.","b Add a `p`. I recommend (a)."],["a one","b two","c three"],[],[],[]]' ] || { echo "options"; return 1; }
+)")" = "$(printf '%s\n' 'Option A sounds good|refused|refused' '(a)|refused|refused' '[b]|refused|refused' 'the option (b), please|refused|refused' 'option a user picks|refused|refused' 'a|refused|taken' 'a, for now|refused|taken' 'A. But later|refused|taken' 'I prefer B|refused|taken' \
+    'go with b|refused|taken' 'b - keep it|refused|taken' 'no, c|refused|taken' 'e.g. this one|refused|taken' 'I want a check|taken|taken' 'A note|taken|taken' 'go with a|taken|taken' 'Document it.|taken|taken' 'the file(s)|taken|taken')" ] || { echo "an answer"; return 1; }
+  [ "$(JL -n -c 'include "fix-run"; [("needs decision: (a) describe it, (b) drop it.", "x. (a) The policy,\n documented. (b) Add a `p`. I recommend (a).", "(a) one or (b) two; and (c) three", "Which? (a) one (b) two (a) here (b) there", "the file(s)", "see (b)", "only (a) this") | options | map("\(.l) \(.t)")]')" = '[["a describe it","b drop it."],["a The policy, documented.","b Add a `p`. I recommend (a)."],["a one","b two","c three"],["a one","b two","a here","b there"],[],[],[]]' ] || { echo "options"; return 1; }
   OF="$(jq -c --argjson o "$OAU" '[(.[0] | .id = "F-005" | .suggested_fix = "needs decision: (a) Document it. (b) Reject both."), $o[1]]' <<< "$OAU1")"
-  lr() { # the run up to the first answer: the options are (a) document, (b) reject
-    use "$SQ" "$SB" "$SA"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SA"; pages repos/o/r/pulls/7/comments '[[]]'; new_run; round0 "$OUT" "$OF"
-    fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1
-  }
-  # A letter with no such option is refused with the options, and nothing is recorded.
-  lr && ! fr decide "$RUN" --item F-005 --choice "I prefer C" > "$TMP/d.out" 2>&1 && grep -q '^fix-run.sh: the answer names (c), and F-005 has no such option, so nothing is recorded' "$TMP/d.out" && sq_has "$TMP/d.out" '  (a) Document it.' '  (b) Reject both.' && [ ! -e "$RUN/decisions.json" ] || { cat "$TMP/d.out"; return 1; }
-  ! fr decide "$RUN" --item F-005 --choice "(a) here, (b) there" > "$TMP/d.out" 2>&1 && grep -q 'the answer names (a) and (b), and one answer takes one option, so nothing is recorded' "$TMP/d.out" && sq_has "$TMP/d.out" '  (a) Document it.' && [ ! -e "$RUN/decisions.json" ] || { cat "$TMP/d.out"; return 1; }
-  ! fr decide "$RUN" --item F-006 --choice "(b)" > "$TMP/d.out" 2>&1 && grep -q 'the question of F-006 has no lettered options' "$TMP/d.out" && [ ! -e "$RUN/decisions.json" ] || { cat "$TMP/d.out"; return 1; }
-  fr decide "$RUN" --item F-005 --choice "I prefer B" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "(b) is kept as the text of that option: I prefer $lb" 'show the user that sentence; when it is not what they meant, decide F-005 again before its round' "decided: F-005: I prefer $lb" && [ "$(head -n 1 "$TMP/d.out")" = "(b) is kept as the text of that option: I prefer $lb" ] &&
-    [ "$(jq -r '.[0].choice' "$RUN/decisions.json")" = "I prefer $lb" ] && sq_round 1 && sq_has "$RUN/rounds/1/task.md" "Answer of the user on F-005: I prefer $lb" && grep -q '^Quoted in an answer: what stands in the quotes after "the option" is the text of the option the user took' "$RUN/rounds/1/task.md" || { cat "$TMP/d.out" "$RUN/rounds/1/task.md"; return 1; }
-  # Another finding of the rule is offered the whole answer, and one on the same block has it with no letter that could turn.
-  sq_output && sq_disp 1 '[{"item": "F-005", "decision": "apply"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && jq -c '[.[0] | .summary = "The queue omits one." | .suggested_fix = "needs decision: (a) Reject both. (b) Document it."]' <<< "$OAU1" > "$TMP/q.json" && sq_compare 1 "$TMP/q.json" &&
-    fr decisions "$RUN" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "  choice | the same answer as before: I prefer $lb" && sq_end || { cat "$TMP/d.out"; return 1; }
-  lr && fr decide "$RUN" --item F-005 --choice "(b)" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-005", "decision": "apply"}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && jq -c '[.[0] | .summary += " Still." | .suggested_fix = "needs decision: (a) Reject both. (b) Document it."]' <<< "$OAU1" > "$TMP/q.json" && sq_compare 1 "$TMP/q.json" || return 1
-  sq_round 2 && [ "$(jq -r '.[] | select(.id == "R1-F-001") | .decided.choice' "$RUN/rounds/2/items.json")" = "$lb" ] && sq_end || { cat "$TMP/c.out" "$RUN/rounds/2/task.md"; return 1; }
-  # The maintainer's question has options of its own; a letter that two lists have with other words is refused.
-  lr && fr decide "$RUN" --item F-005 --choice "(a)" > /dev/null 2>&1 && sq_round 1 && sq_output && sq_disp 1 '[{"item": "F-005", "decision": "needs-decision", "question": "Where? (a) In the README. (b) In the input."}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && jq -c '[.[0] | .suggested_fix = "needs decision: (a) Document it. (b) Reject both."]' <<< "$OAU1" > "$TMP/q.json" && sq_compare 1 "$TMP/q.json" &&
-    ! fr decide "$RUN" --item R1-F-001 --choice "(b)" > "$TMP/d.out" 2>&1 && grep -q 'R1-F-001 has two options of that letter' "$TMP/d.out" && sq_has "$TMP/d.out" '  (b) In the input.' '  (b) Reject both.' && fr decide "$RUN" --item R1-F-001 --choice "In the input." > "$TMP/d.out" 2>&1 && sq_end || { cat "$TMP/c.out" "$TMP/d.out"; return 1; }
+  use "$SQ" "$SB" "$SA"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SA"; pages repos/o/r/pulls/7/comments '[[]]'; new_run; round0 "$OUT" "$OF"
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 || return 1
+  for a in "(a)" "Option A sounds good" "go with b"; do
+    ! fr decide "$RUN" --item F-005 --choice "$a" > "$TMP/d.out" 2>&1 && [ "$(cat "$TMP/d.out")" = "$(printf '%s\n' "fix-run.sh: the answer refers to an option by its letter, so nothing is recorded; the options of F-005:" '  (a) Document it.' '  (b) Reject both.' "write the option's words, not its letter")" ] && [ ! -e "$RUN/decisions.json" ] || { echo "$a"; cat "$TMP/d.out"; return 1; }
+  done
+  ! fr decide "$RUN" --item F-006 --choice "(b)" > "$TMP/d.out" 2>&1 && grep -q 'nothing is recorded; F-006 has no lettered options$' "$TMP/d.out" && grep -qx "write the option's words, not its letter" "$TMP/d.out" && [ ! -e "$RUN/decisions.json" ] || { cat "$TMP/d.out"; return 1; }
+  fr decide "$RUN" --item F-005 --choice "Reject both." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'decided: F-005: Reject both.' && sq_round 1 && sq_has "$RUN/rounds/1/task.md" 'Answer of the user on F-005: Reject both.' || { cat "$TMP/d.out"; return 1; }
+  # An earlier id leads to the finding of now, whose options the refusal shows: here they stand the other way round.
+  sq_output && sq_disp 1 '[{"item": "F-005", "decision": "needs-decision", "question": "Where? (a) In the README. (b) In the input."}, {"item": "F-006", "decision": "apply"}]' && sq_ok 1 && jq -c '[.[0] | .suggested_fix = "needs decision: (a) Reject both. (b) Document it."]' <<< "$OAU1" > "$TMP/q.json" && sq_compare 1 "$TMP/q.json" &&
+    ! fr decide "$RUN" --item F-005 --choice "(a)" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" '  (a) Reject both.' '  (b) Document it.' '  (a) In the README.' '  (b) In the input.' && fr decide "$RUN" --item F-005 --choice "In the input." > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" 'decided: R1-F-001: In the input.' && sq_end || { cat "$TMP/c.out" "$TMP/d.out"; return 1; }
 }
 t_letters() { pilot t_letters_; }
-run t_letters "decisions: an option letter in an answer, in any form, is kept as the text of its option, quoted in the task, so an answer that goes on or is offered again holds none; a letter that is no option, or two, is refused with the options"
+run t_letters "decisions: an answer that refers to an option by its letter is refused, with every option of the item and what to write, and nothing is recorded"
 t_said_before_() { # what no round can do is said where the choice is offered
   sq_run "$SR" "$(jq -c '. + [.[0] | .id = "F-009" | .rule_id = "structure.z" | .severity = "LOW" | .file = "outputs.tf" | .line = 1 | .summary = "The output has no text." | .suggested_fix = "needs decision: (a) describe it, (b) drop it."]' <<< "$SR0")" || return 1
   sq_end; use "$SQ" "$SB" "$SR"; new_run; round0 "$OUT" "$(jq -c '(.[0].suggested_fix = "needs decision: (a) an input for it, (b) a comment.") | . + [.[0] | .id = "F-009" | .rule_id = "structure.z" | .severity = "LOW" | .file = "main.tf" | .line = 1 | .summary = "The queue has no text." | .suggested_fix = "needs decision: (a) describe it, (b) drop it."]' <<< "$SR0")"
@@ -4297,9 +4289,9 @@ run t_unused "what is allowed: a permission taken back before a round used it ch
 t_second_() { # a second answer on a wrapper input no round carried out: taken, and the settled request stays settled
   local F5='[{"id": "F-005", "rule_id": "coverage.optional-argument-unexposed", "severity": "MEDIUM", "file": "main.tf", "line": 25, "summary": "`resource \"aws_sqs_queue\" \"this\"` does not expose an argument.", "suggested_fix": "needs decision: (a) Add a variable. (b) Document it."}]'
   use "$SQ" "$SB" "$SR"; fx_default; RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$SR"; owner_asks; echo '[]' > "$TMP/empty.json"; new_run; round0 "$OUT" "$F5"
-  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-005 --choice "(a)" > /dev/null 2>&1 && sq_round 1 && printf 'output "x" {\n  value = 1\n}\n' > "$RUN/clone/outputs.tf" || return 1
+  fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-005 --choice "Add a variable." > /dev/null 2>&1 && sq_round 1 && printf 'output "x" {\n  value = 1\n}\n' > "$RUN/clone/outputs.tf" || return 1
   sq_disp 1 '[{"item": "F-005", "decision": "needs-decision", "reason": "wrapper-inputs"}, {"item": "C-801", "decision": "apply"}]'
-  printf '%s\n' "$F5" > "$TMP/f5.json"; sq_ok 1 && sq_compare 1 "$TMP/f5.json" && fr decide "$RUN" --item R1-F-005 --choice "(b)" --keep-inputs > "$TMP/d.out" 2>&1 && DRAFTS '[{"item": "C-801", "body": "Fixed in <sha>: added."}]' && GATE || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
+  printf '%s\n' "$F5" > "$TMP/f5.json"; sq_ok 1 && sq_compare 1 "$TMP/f5.json" && fr decide "$RUN" --item R1-F-005 --choice "Document it." --keep-inputs > "$TMP/d.out" 2>&1 && DRAFTS '[{"item": "C-801", "body": "Fixed in <sha>: added."}]' && GATE || { cat "$TMP/d.out" "$TMP/gate.last"; return 1; }
   sq_has "$TMP/gate.last" '  replaced by a later decision' && sq_not "$TMP/gate.last" 'open item: C-801' && jq -e 'length == 1' "$OUT/replies.json" > /dev/null && sq_round 2 && jq -e 'all(.[]; .id != "C-801")' "$RUN/rounds/2/items.json" > /dev/null && sq_end
 }
 t_second() { pilot t_second_; }
@@ -4599,22 +4591,31 @@ mutate "no way named to have a LOW fixed" 's/\n    low_lines\n/\n/' t_gate_lines
 mutate "a taken note no item" 's/     \(\$nt\[0\]\[\] \| select\(\(\.id \| IN\(\$noted\[\]\)\)[^\n]*note_item/     (empty | note_item/' t_note_take
 mutate "a note come again taken for the one a round closed" 's/\[to_entries\[\] \| select\(\.value\.id \| IN\(\$over\[\]\.id\) \| not\)\] as \$open/[to_entries[]] as \$open/' t_note_take
 mutate "a second id for a note that is open" 's/--argjson cl "\$\(closed_items\)" --arg x/--argjson cl "\$(noted | jq -c "map({id: .})")" --arg x/' t_note_take
-mutate "the same line of another tree taken for the same note" 's/ and \.value\.tree == \$tree and / and /; s/select\(at == \(\$n \| at\) and \.tree == \$tree\)/select(at == (\$n | at))/' t_note_first
 mutate "a note come again in its old words" 's/line: \$n\.line, reason: \$n\.reason\}/line: \$n.line}/' t_note_first
-mutate "the same words at two places taken for one note" 's/ and \(\.value\.round != \$round or \.value\.line == \$n\.line\)\n/\n/' t_note_first
-mutate "a note of both reviews shown twice" 's/    \| if \$i != null then \.\[\$i\] \+= [^\n]*? else/    | if false then . else/' t_notes
+mutate "a letter in an answer recorded" 's/\| \$c \| by_letter\(\$has\) \| not/| true/' t_letters
+mutate "a lone letter taken where there are options" 's/ or \(\$has and test\("[^\n]*\)\);/;/' t_letters
+mutate "a letter refused with no options shown" 's/, \(\$o\[\] \| "  \(\\\(\.l\)\) \\\(\.t\)"\)//' t_letters
+mutate "a second list of options not shown" 's/\(\$x\.l == "a" and \$m\[\$i \+ 1\]\.l == "b"\)/(\$x.l == "a" and .next == "")/' t_letters
+mutate "a finding a round closed still open beside a later review" 's/IN\(\$closed\[\]\.items\[\]\)/IN(\$closed[])/' t_final_kept
+mutate "a finding that was a note closed with no work" 's/\(\$r\.item \| strings \| root\(\$links\)\) as \$id/(\$r.item) as \$id/' t_note_filed
+mutate "the task silent on what closes a note" 's/    J -r --argjson ln "\$\(links\)" [^\n]*Closed by work alone[^\n]*\n//' t_note_filed
+mutate "one bad entry taking the others with it" 's/def notes_kept\(\$rules\): \[\.\[\] \| select\(note_ok\(\$rules\)\)\]/def notes_kept(\$rules): (if all(.[]; note_ok(\$rules)) then . else [] end)/' t_notes
+mutate "an entry left out in silence" 's/    J -r --argjson rl "\$rules" [^\n]*left out[^\n]*\n//' t_notes
+mutate "words elsewhere before the very place" 's/\(\{\} \| pass\(\(\.\[0\] \| at\) == \(\.\[1\] \| at\) and \(\.\[0\] \| said\) == \(\.\[1\] \| said\)\)/({} | pass((.[0] | said) == (.[1] | said))/' t_note_first
+mutate "the same words at two places taken for one note" 's/if any\(\.\[\]; at == \(\$n \| at\) and said == \(\$n \| said\)\)/if any(.[]; said == (\$n | said))/' t_note_first
+mutate "the same line of another tree taken for the same note" 's/ and \.\[0\]\.tree == \$tree and / and /; s/select\(at == \(\$n \| at\) and \.tree == \$tree\)/select(at == (\$n | at))/' t_note_first
+mutate "a note of both reviews shown twice" 's/    \| if \$i != null then \.\[\$i\] \+= [^\n]*\n      else/    | if false then . else/' t_notes
+mutate "a note with no work closed in the log" 's/if \$ct then worked\(\$nt\[0\]; \$fl\[0\]; \$ln\) else \. end/./' t_note_work
 mutate "a note of an invented rule taken" 's/\(\.rule_id \| IN\(\$rules\[\]\) or test\("\^Check \[A-H\]\\\\z"\)\)/true/' t_notes
 mutate "no word on a missing notes file" 's/ \|\| \{ echo "notes: none written by the reviewer"; return 0; \}/ || return 0/' t_notes
 mutate "a note beside the finding it became" 's/\[\(\$closed\[\]\.id, \(\$f\[0\]\[\]\.id \| root\(\$ln\)\)\)\] as \$over/[\$closed[].id] as \$over/' t_note_filed
 mutate "a note open after its finding closed" 's/\{\(\.item \| root\(\$ln\)\): \.decision\}/{(.item): .decision}/' t_note_filed
 mutate "a note closed with no work" 's/if \$c == \[\] then \.decision = "unworked" else/if false then . else/' t_note_work
 mutate "a file the maintainer names and did not change taken for work" 's/ \| strings \| select\(IN\(\$files\[\$r\.round \| tostring\]\[\]\?\)\)\] as \$c/ | strings] as \$c | (if \$r.file then \$c else [\$c[] | select(IN(\$files[\$r.round | tostring][]?))] end) as \$c/' t_note_work
-mutate "a note with no work closed in the log" 's/if \$ct then worked\(\$nt\[0\]; \$fl\[0\]\) else \. end/./' t_note_work
 mutate "a note left open in silence" 's/  counted_table dispositions\.json \| J -r --argjson k "\$ROUND"[^\n]*\n[^\n]*\n//' t_note_work
 mutate "a note taken before not marked" 's/ \+ \(if \$b == null then \{\} else \{before: [^\n]*? end\)\] end\);/] end);/' t_note_take
 mutate "a note taken before not first" 's/sort_by\(\.before == null, -\.round/sort_by(-.round/' t_note_take
 mutate "a note that waits holding the final review" 's/all\(\$items\[\]; \.note == true or \(/all(\$items[]; (/' t_settled
-mutate "two options in one answer taken" 's/if \(\[\$m\[\]\.l\] \| unique \| length\) > 1 then/if false then/' t_letters
 mutate "a note's reason exempting the user's words" 's/then \. else null end\)\}\]\x27 > "\$RUN\/notes\.tmp"/then . else null end), text: .reason}]\x27 > "\$RUN\/notes.tmp"/' t_note_words
 mutate "a decided finding that needs an id" 's/if freed then \.may\.decided = true/if false then .may.decided = true/' t_settled
 mutate "another defect on a decided block taken as decided" 's/\(\(\.rule_id \| IN\(\$scope\[\]\)\) and /((true) and /' t_settled
@@ -4623,12 +4624,6 @@ mutate "a decided finding in a caller needing no id" 's/ and \.may\.caller != tr
 mutate "the very words the user answered asked about" 's/finding\.text == answer\.text or //' t_settled
 mutate "a decided finding rated higher taken as decided" 's/ and rank <= \(\{severity: [^;\n]*-1\);/;/' t_settled
 mutate "a loop with an id to ask for taken as settled" 's/ and \.asks == \[\] and all/ and all/' t_settled
-mutate "an option letter kept as a letter" 's/  ch="\$\(jq -r \x27\.choice\x27 "\$RUN\/sp\.tmp"\)"\n//' t_letters
-mutate "a letter with no option recorded" 's/\| length != 1\) \| \$l\] \| unique\) as \$bad/| length > 1) | \$l] | unique) as \$bad/' t_letters
-mutate "a letter two options have taken for the first" 's/\| length != 1\) \| \$l\] \| unique\) as \$bad/| length < 1) | \$l] | unique) as \$bad/' t_letters
-mutate "a capital on its own no letter" 's/ \+ "\(\[B-HJ-Z\]\)" \+ \$e/ + "([0])" + \$e/' t_letters
-mutate "a letter inside an option's text read" 's/\[masked \| match\(re; "g"\)/[match(re; "g")/' t_letters
-mutate "an option's text not marked in the task" 's/ \|\| echo "Quoted in an answer: [^\n]*"\n/\n/' t_letters
 mutate "a reviewer's notes not shown" 's/  take_notes "\$\(dirname[^\n]*\n//' t_notes
 mutate "a note printed raw" 's/join\(" "\) \| shown\)";\n# Input: the open notes/join(" "))";\n# Input: the open notes/' t_notes
 mutate "a linked notes file read" 's/-maxdepth 0 -type f -links 1 2> \/dev\/null\)" \] && \[ "\$\(wc/-maxdepth 0 2> \/dev\/null)" ] \&\& [ "\$(wc/' t_notes

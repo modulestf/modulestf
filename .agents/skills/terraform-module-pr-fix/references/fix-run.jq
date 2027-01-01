@@ -312,29 +312,19 @@ def current($f; $id): ($id | root($f.links)) as $g | [.[] | select((.id | root($
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
-# Input: a text. Its lettered options in order, {l: "a", t: <text>} each: (a), then (b) and so on, each up to the next one. Another
-# letter in between, as in "I recommend (a)", starts none, and one alone is no choice.
-def options: . as $t | [match("(?<![A-Za-z0-9_])\\(([A-Za-z])\\)"; "g") | {o: .offset, l: (.captures[0].string | ascii_downcase)}]
-  | reduce .[] as $x ([]; if $x.l == "abcdefghijklmnopqrstuvwxyz"[length:length + 1] then . + [$x] else . end) | . as $s
-  | [range($s | length) as $k | {l: $s[$k].l, t: ($t[$s[$k].o + 3:($s[$k + 1].o // ($t | length))] | gsub("\\s+"; " ") | sub("^ "; "") | sub("[;,]?\\s*(?:\\b(?:or|and))?\\s*$"; "") | shown)}]
-  | if length < 2 then [] else . end;
+# Input: a text. Its lettered options as they stand, {l: "a", t: <text>} each: an (a) with a (b) after it starts a list, and the
+# letters go on from there. A letter out of turn, as in "I recommend (a)", is text. This is for show: nothing is read from it.
+def options: . as $t | [match("(?<![A-Za-z0-9_])\\(([A-Za-z])\\)"; "g") | {o: .offset, l: (.captures[0].string | ascii_downcase)}] as $m
+  | (reduce range($m | length) as $i ({next: "", s: []}; $m[$i] as $x
+      | if ($x.l == "a" and $m[$i + 1].l == "b") or $x.l == .next then {next: ([($x.l | explode[0]) + 1] | implode), s: (.s + [$x])} else . end) | .s) as $s
+  | [range($s | length) as $k | {l: $s[$k].l, t: ($t[$s[$k].o + 3:($s[$k + 1].o // ($t | length))] | gsub("\\s+"; " ") | sub("^ "; "") | sub("[;,]?\\s*(?:\\b(?:or|and))?\\s*$"; "") | shown)}];
 # Input: a round's item. The options of its summary, of its fix and of the question it waits with.
-def item_options: [(.text | split("\nFix: ")[]), (.question | strings | split("\non ")[])] | map(options[]) | unique;
-# Input: an answer. It with each option letter replaced by that option's own text, as: the option "<text>"; {choice, took}, or {bad},
-# the letters that are not exactly one option of $o, or every letter of an answer that names two. A letter counts in parentheses, after "option" and the like, at the start
-# before a mark, as the whole answer, and as a capital on its own; where the question has options also as a small letter on its
-# own. The article a and the pronoun I do not, and nothing does in a code span or in an option's text put in before.
-def spelled($o): . as $s
-  | def masked: reduce match("`[^`]*`|the option \"[^\"]*\""; "g") as $x (.; .[:$x.offset] + ("x" * $x.length) + .[$x.offset + $x.length:]);
-  def re: "(?<![\\w.\u0027/$#@=-])(?<!\\w\\()" as $b | "(?![\\w\u0027/=(]|[.-]\\w)" as $e
-    | "(?=\\s*(?:$|[),.;:!?+&])|\\s+-|\\s+(?:and|or|for|but|with|without|on|in|is|as|to|of|from|by|not|only|also|then|than|so|if|when|where|while|because|since|please|instead|rather)\\b)" as $t
-    | $b + "(?:[Tt]he\\s+)?(?:[Oo]ption|[Cc]hoice|[Vv]ariant|[Aa]nswer)\\s+(?:\\(([A-Za-z])\\)|([b-hj-zB-HJ-Z])" + $e + "|([aiAI])" + $t + ")|(?<![\\w$])\\(([A-Za-z])\\)(?!\\w)"
-      + "|^\\s*([A-Za-z])\\)?(?=[.:,!?]*\\s*$)|^\\s*([A-Za-z])\\)(?=\\s)|^\\s*([a-hj-zA-HJ-Z])(?=[.:,]\\s)|" + $b + "([B-HJ-Z])" + $e + "|" + $b + "(A)" + $t
-      + (if $o == [] then "" else "|" + $b + "([b-hj-z])" + $e + "|" + $b + "(a)" + $t end);
-  [masked | match(re; "g") | {at: .offset, n: .length, l: ([.captures[].string | select(. != null and . != "")][0] | ascii_downcase)}] as $m
-  | ([$m[] | .l as $l | select([$o[] | select(.l == $l)] | length != 1) | $l] | unique) as $bad
-  | if ([$m[].l] | unique | length) > 1 then {bad: ([$m[].l] | unique), two: true} elif $bad != [] then {$bad}
-    else {choice: (reduce ($m | reverse[]) as $x ($s; .[:$x.at] + "the option \"" + ([$o[] | select(.l == $x.l)][0].t | gsub("\""; "\u0027")) + "\"" + .[$x.at + $x.n:])), took: ([$m[].l] | unique)} end;
+def item_options: [(.text | split("\nFix: ")[]), (.question | strings | split("\non ")[]) | options[]];
+# Input: an answer; $has whether its item has lettered options. Whether it refers to an option by its letter, which means something
+# else on the next finding. With options any b to h on its own does, in either case, and an a alone, first before a mark, in
+# brackets or after the word option; without them only a letter in brackets or after that word. It is wide on purpose: a false hit
+# costs one rewrite.
+def by_letter($has): test("(?<!\\w)[(\\[][A-Za-z][)\\]]|\\b[Oo]ption\\s+[A-Za-z]\\b") or ($has and test("(?<!\\w)[b-hB-H](?!\\w)|^\\s*[aA]\\s*([[:punct:]]|$)"));
 # Input: the findings of each review. Each value of g that one review has more than once.
 def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
 # Input: a review's findings to edit for, as finding gives them; $f the output of in_force, $reviews every finding of every
@@ -800,35 +790,44 @@ def public_hits($w; $commit; $owner): . as $t | def plain: [ascii_downcase | sca
         ($w.choices[] | . as $c | first($c | runs(5) | select(. as $r | ($n | contains($r)) and ($own | contains($r) | not))),
           (([scan("[A-Za-z0-9_]+")] | length) as $all | select($all > 1 and ($one | test("\\bby the user\\b|\\bthe user (has |had |also )?(decided|chose|asked|wants|wanted|requested|answered)\\b"))) | first($c | runs([3, $all] | min) | select(. as $r | $n | contains($r)))))]
       | map(gsub("^\\s+|\\s+$"; "") | shown) | select(length > 0) | "it says who decided, or holds the user's own words: " + (unique | .[0:3] | map("\"\(.)\"") | join(", ")));
-# The notes of a review, what it saw and did not file, as the reviewer's findings-schema.md has them: at most 10, {rule_id, file,
-# line, reason} each, a reason of at most 200 characters, a path inside the module and a line from 1 or none, a rule of $rules, the
-# registry, or the name of a check.
-def notes_ok($rules): type == "array" and length <= 10 and all(.[]; type == "object" and keys == ["file", "line", "reason", "rule_id"]
+# A note of a review, what it saw and did not file, as the reviewer's findings-schema.md has it: {rule_id, file, line, reason}, a
+# reason of at most 200 characters, a path inside the module and a line from 1 or none, a rule of $rules, the registry, or the
+# name of a check.
+def note_ok($rules): type == "object" and keys == ["file", "line", "reason", "rule_id"]
   and all(.file, .reason, .rule_id; type == "string" and test("\\S") and length <= 200) and (.file | test("^/|(^|/)\\.\\.(/|$)") | not)
-  and (.rule_id | IN($rules[]) or test("^Check [A-H]\\z")) and (.line == null or (.line | type == "number" and . == floor and . >= 1)));
-# Input: a row of a disposition table with its round; $notes the notes of the run, $files {<round>: the files that round changed}. A row
-# that closes a note is work only when its round changed the note's file, or the other file the row names for it: changed is that
-# file. Else the note stays open: the decision reads unworked.
-def worked($notes; $files): . as $r | (first($notes[] | select(.id == $r.item)) // null) as $n
+  and (.rule_id | IN($rules[]) or test("^Check [A-H]\\z")) and (.line == null or (.line | type == "number" and . == floor and . >= 1));
+# Input: a review's list of notes. Those in that form, 10 at most; the caller counts the rest.
+def notes_kept($rules): [.[] | select(note_ok($rules))][:10];
+# Input: a row of a disposition table with its round; $notes the notes of the run, $files {<round>: the files that round changed},
+# $links as in in_force. A row that closes a note, under its own id or that of a finding it became, is work only when its round
+# changed the note's file, or the other file the row names for it: changed is that file. Else the note stays open: the decision
+# reads unworked.
+def worked($notes; $files; $links): . as $r | ($r.item | strings | root($links)) as $id | (first($notes[] | select(.id == $id)) // null) as $n
   | if $n == null or (.decision | closing | not) then .
     else [($n.file, $r.file) | strings | select(IN($files[$r.round | tostring][]?))] as $c | if $c == [] then .decision = "unworked" else .changed = $c[0] end end;
-# Input: the rows of every counted round; $links as in in_force. {id, round, file} of each finding, note or comment a round closed,
-# under the first id of its history.
-def closures($links): [.[] | select(.decision | closing) | {id: (.item | root($links)), round, file: .changed}] | unique_by(.id);
+# Input: the rows of every counted round; $links as in in_force. {id, items, round, file} of each finding, note or comment a round
+# closed: the first id of its history, the ids it was closed under, and the round that closed it first.
+def closures($links): [.[] | select(.decision | closing) | {id: (.item | root($links)), item, round, file: .changed}] | group_by(.id) | map(.[0] + {items: map(.item)} | del(.item));
 # The notes of the run, $RUN/notes.json: {id, round, tree, rule_id, file, line, reason} each, the file repository-relative and
 # the id for good. Input: that list; $new a review's notes, $round and $tree its own, $over what closures gives. A note
-# is one there is already, and not closed, when it says the same words of the same rule and file and is not another place of this
-# review, or is the only one of its rule on a line of the same tree where the other is the only one too. It keeps the id and
-# takes the later reason, line and tree. One that says again what a closed one said, by its words or its line, has that one in before.
-def add_notes($new; $round; $tree; $over; $x): ($new | map(.file = (if $x == "" then .file elif .file == "." then $x else $x + "/" + .file end))) as $new
-  | def at: [.rule_id, .file, .line]; def plain: ascii_downcase | [scan("[a-z0-9_]+")];
-  reduce $new[] as $n (.; . as $all | [to_entries[] | select(.value.id | IN($over[].id) | not)] as $open
-    | ([$all[] | select((.id | IN($over[].id)) and .rule_id == $n.rule_id and .file == $n.file and ((.reason | plain) == ($n.reason | plain) or ($n.line != null and .line == $n.line))) | .id] | last) as $b
-    | ([$open[] | select(.value.rule_id == $n.rule_id and .value.file == $n.file and (.value.round != $round or .value.line == $n.line)
-        and ((.value.reason | plain) == ($n.reason | plain)
-          or ($n.line != null and .value.line == $n.line and .value.tree == $tree and .value.round != $round
-              and ([$new[] | select(at == ($n | at))] | length) == 1 and ([$open[].value | select(at == ($n | at) and .tree == $tree)] | length) == 1))) | .key] | first) as $i
-    | if $i != null then .[$i] += {round: $round, tree: $tree, line: $n.line, reason: $n.reason} else . + [{id: "N-\("00\(length + 1)"[-3:])", round: $round, tree: $tree} + $n + (if $b == null then {} else {before: first($over[] | select(.id == $b))} end)] end);
+# is one there is already, and not closed: first one with its words at its very place, or the only one of its rule on that line of
+# the same tree where the new one is the only one too; then one with its words elsewhere in the file. One there is stands for one
+# new one. It keeps the id and takes the later reason, line and tree. One that says again what a closed one said, by its words or
+# its line, has that one in before.
+def add_notes($new; $round; $tree; $over; $x):
+  def at: [.rule_id, .file, .line]; def said: [.rule_id, .file, (.reason | ascii_downcase | [scan("[a-z0-9_]+")])];
+  . as $all | (reduce ($new[] | .file = (if $x == "" then .file elif .file == "." then $x else $x + "/" + .file end)) as $n ([]; if any(.[]; at == ($n | at) and said == ($n | said)) then . else . + [$n] end)) as $new
+  | [to_entries[] | select(.value.id | IN($over[].id) | not)] as $open
+  # {<index of a new one>: the index of the one it is}, a pass for each test, whose input is [the one there, the new one].
+  | def pass(same): reduce range($new | length) as $k (.; . as $t | $new[$k] as $n | if $t[$k | tostring] != null then . else
+      (first($open[] | select((.key | IN($t[]) | not) and ([.value, $n] | same))) // null) as $m | if $m == null then . else .[$k | tostring] = $m.key end end);
+  ({} | pass((.[0] | at) == (.[1] | at) and (.[0] | said) == (.[1] | said))
+    | pass(.[1] as $n | $n.line != null and .[0].tree == $tree and (.[0] | at) == ($n | at) and ([$new[] | select(at == ($n | at))] | length) == 1 and ([$open[].value | select(at == ($n | at) and .tree == $tree)] | length) == 1)
+    | pass((.[0] | said) == (.[1] | said))) as $is
+  | reduce range($new | length) as $k ($all; $new[$k] as $n | $is[$k | tostring] as $i
+    | if $i != null then .[$i] += {round: $round, tree: $tree, line: $n.line, reason: $n.reason}
+      else ([$all[] | select((.id | IN($over[].id)) and (said == ($n | said) or ($n.line != null and at == ($n | at)))) | .id] | last) as $b
+        | . + [{id: "N-\("00\(length + 1)"[-3:])", round: $round, tree: $tree} + $n + (if $b == null then {} else {before: first($over[] | select(.id == $b) | {id, round, file})} end)] end);
 # Input: that list. Those the user has not taken: first one they took before under another id, then the latest review's.
 def open_notes($taken): map(select(.id | IN($taken[]) | not)) | sort_by(.before == null, -.round, .id);
 def note_line: "seen, not filed: \(.id) \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " (round \(.round))" + (.before | if . == null then "" else ", noted and taken before as \(.id), round \(.round) " + (if .file then "changed \(.file | shown) for it" else "closed it" end) end) + ": \(.reason | split("\n") | join(" ") | shown)";
