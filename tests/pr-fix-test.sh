@@ -272,9 +272,9 @@ retrust() {
   list="$(sed -n 's/^TRUST_FILES="\(.*\)"$/\1/p' "$FR")"
   [ ! -f "$RUN/reviewed.json" ] || list="$list reviewed.json"
   for k in 1 2 3 4 5; do
-    [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/dispositions.json"
+    [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/files.json rounds/$k/dispositions.json"
   done
-  for k in 1 2 3 4 5; do for f in refused.txt unchanged.txt final.txt seen.json commit.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
+  for k in 1 2 3 4 5; do for f in refused.txt unchanged.txt final.txt commit.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
   for f in $list; do
     if [ -f "$RUN/$f" ]; then printf '%s %s\n' "$(shasum -a 256 < "$RUN/$f" | cut -d' ' -f1)" "$f"; else printf 'absent %s\n' "$f"; fi
   done > "$OUT/trust.sha256"
@@ -2678,11 +2678,11 @@ t_pilot1_remove_() { # path 3: the user lets the alarm go; its inputs cannot go 
   sq1_run || return 1
   # Refused: an address the pull request does not add, and one that is not one plain line.
   for v in aws_sqs_queue.dlq var.create var.none examples/complete:module.this "$ALARM.x" x:var.create_dlq_alarm; do
-    fr decide "$RUN" --item F-002 --choice x --remove "$v" > "$TMP/d.out" 2>&1 && { echo "took $v"; return 1; }
+    fr decide "$RUN" --item F-002 --choice Yes --remove "$v" > "$TMP/d.out" 2>&1 && { echo "took $v"; return 1; }
     grep -qF "is not an address the pull request adds" "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
   done
   for v in ../x:var.create "$ALARM"$'\nvar.create' "$ALARM"$'\033[2J' "$ALARM x"; do
-    fr decide "$RUN" --item F-002 --choice x --remove "$v" > "$TMP/d.out" 2>&1; [ $? = 2 ] || { echo "took $v"; return 1; }; done
+    fr decide "$RUN" --item F-002 --choice Yes --remove "$v" > "$TMP/d.out" 2>&1; [ $? = 2 ] || { echo "took $v"; return 1; }; done
   [ ! -e "$RUN/decisions.json" ] || return 1
   fr decide "$RUN" --item F-002 --choice "Remove it all." "${a[@]}" > "$TMP/d.out" 2>&1 && sq_has "$TMP/d.out" "may remove: $ALARM (F-002)" || { cat "$TMP/d.out"; return 1; }
   sq_round 1 && sq_file base main.tf; sq_file base variables.tf; sq_disp 1 '[{"item": "F-002", "decision": "apply"}]'
@@ -2704,7 +2704,7 @@ t_remove_() { # commented out without a decision; a later decision takes a remov
   sq_round 2 && no_alarm && sq_refused 2 "$RMS $ALARM" || return 1
   # Round 3 is the last: nothing asks a question whose answer cannot be recorded.
   sq_round 3 && printf '# x\n' >> "$RUN/clone/main.tf" && sq_disp 3 '[{"item": "F-002", "decision": "needs-decision"}]' && sq_ok 3 && printf '%s\n' "$BOUND" > "$TMP/b.json" && sq_compare 3 "$TMP/b.json" || return 1
-  sq_not "$TMP/c.out" 'open decisions:' && fr decide "$RUN" --item F-002 --choice x > "$TMP/d.out" 2>&1 && return 1
+  sq_not "$TMP/c.out" 'open decisions:' && fr decide "$RUN" --item F-002 --choice Yes > "$TMP/d.out" 2>&1 && return 1
   grep -q 'round 3 was the last' "$TMP/d.out" && fr decisions "$RUN" > "$TMP/d.out" 2>&1 && grep -q '^next: round 3 was the last, so no round can take an answer' "$TMP/d.out" && sq_not "$TMP/d.out" 'decide ' && sq_end
 }
 t_remove() { pilot t_remove_; }
@@ -3259,7 +3259,7 @@ t_carried_() { # a decision a round carried out cannot change in this run
   grep -v '^patch: ' "$TMP/gate.last" > "$TMP/g1"
   # By the item, no longer open, and by the address, on another item that is.
   carried --item F-002 --choice "Keep the alarm and add the output." && carried --item C-801 --choice "Keep the alarm and add the output." --keep "$ALARM" && GATE && grep -v '^patch: ' "$TMP/gate.last" | cmp -s - "$TMP/g1" || return 1
-  fr decide "$RUN" --choice x --keep "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
+  fr decide "$RUN" --choice Yes --keep "$ALARM" > /dev/null 2>&1; [ $? = 2 ] || return 1
   # An item a round closed with no decision on it: the same way out.
   fr decide "$RUN" --item F-004 --choice "Add it." > "$TMP/d.out" 2>&1 && return 1
   sq_has "$TMP/d.out" "fix-run.sh: no open item F-004, so nothing is recorded; for another answer on an item this run has closed, do not push, start a new run and give the answer there" || return 1
