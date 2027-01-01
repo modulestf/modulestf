@@ -122,6 +122,9 @@ def addr:
   [(.summary // ""), (.suggested_fix // "") | [scan("`([^`]+)`")[0]] | .[]
    | select(test("^(resource|data) \"[^\"]+\" \"[^\"]+\"$|^(variable|output|module) \"[^\"]+\"$|^(locals|terraform)$"))]
   | .[0] // "";
+# A block's header as the engine's address: resource "x" "y" as x.y, variable "z" as var.z; anything else as it is.
+def dotted: if test("^(resource|data) \"") then capture("^(?<k>[a-z]+) \"(?<t>[^\"]+)\" \"(?<n>[^\"]+)\"$") | (if .k == "data" then "data." else "" end) + "\(.t).\(.n)"
+  elif test("^(variable|output|module) \"") then capture("^(?<k>[a-z]+) \"(?<n>[^\"]+)\"$") | (if .k == "variable" then "var" else .k end) + ".\(.n)" else . end;
 # (rule_id, repository-relative file, block address or "", severity); never a line.
 def fp($prefix):
   [.rule_id, (if $prefix == "" then .file elif .file == "." then $prefix else $prefix + "/" + .file end), addr, .severity];
@@ -215,13 +218,13 @@ def introduced_late($pin; $lb; $now; $late): introduced(msub([$pin, $lb] | mmax;
 # Whether a finding is known to be another one than the earlier ones of its tuple: asked about, or the fix's on evidence.
 def another: .may.prior == true or .may.stop == true;
 # Input: a round's review {attributable, late, beside}; $pin and $lb as above. The introduced tuples with the findings beside
-# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that. One known
-# to be another finding takes no place of the earlier ones.
+# the fix's lines left to the user, and asks, the ids of those: each one whose tuple would be introduced without that, but for one
+# the user decided already. One known to be another finding takes no place of the earlier ones.
 def new_of($pin; $lb): [.late[]? | fp("")] as $late | [.beside[]? | select(another | not) | fp("")] as $bs
   | [.attributable[] | select(another | not) | fp("")] as $now
   | introduced_late($pin; $lb; $now; $late) as $all
   | {introduced: (introduced_late($pin; $lb; $now; $late + $bs) + [.attributable[] | select(.may.stop and (.severity | open_sev)) | fp("")] | unique),
-     asks: [.beside[]? | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
+     asks: [.beside[]? | select(.may.decided | not) | select(if .may.prior then .severity | open_sev else fp("") | IN($all[]) end) | .id]};
 # Input: the findings of round 0 and each counted round's late ones, a list of lists. The earlier findings, each once: one a later
 # round repeated is no second one, nor is one that an earlier finding stood for.
 def earlier: reduce (.[] | .[] | select(.may.said | not)) as $f ({k: {}, l: []}; ($f | [fp(""), .summary, .suggested_fix] | tojson) as $k
@@ -235,11 +238,11 @@ def said_before($e; $i; $x): . as $f | $f[$i] as $m | ($m | fp($x)[0:2]) as $k
   | ($new | index($i)) as $at | $at != null and $at < ($left | length);
 
 # Input: the open findings the fix did not introduce, $all the round's attributable ones. A line for each: already in the pull
-# request while its tuple occurs no more often than among the $proven ones, or when an earlier one stands for it, else unproven,
+# request while its tuple occurs no more often than among the $proven ones, or when an earlier one or the user's answer stands for it, else unproven,
 # with what ties it to the fix when that is known. $more is what stands under each line.
 def held_lines($proven; $all; more): ($proven | counts) as $c | ($all | map(select(another | not) | fp("")) | counts) as $n |
   .[] | (fp("") | tojson) as $k
-  | (.may.said == true or ((another | not) and $n[$k] <= ($c[$k] // 0))) as $was
+  | (.may.said == true or .may.decided == true or ((another | not) and $n[$k] <= ($c[$k] // 0))) as $was
   | (if $was then "already in the pull request" elif .may.untouched == false then "the fix may be the cause" else "on code the fix did not change; the cause may be the fix" end)
     + ": \(.rule_id) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " \(.severity)", (select($was | not) | .may.why | strings | "  may be the fix\u0027s: \(shown)"), more;
 def held_lines($proven; $all): held_lines($proven; $all; empty);
@@ -309,6 +312,21 @@ def current($f; $id): ($id | root($f.links)) as $g | [.[] | select((.id | root($
 # A decision in the user's words, with what a later one took back.
 def words: .choice + (.lost | map("\(.address), which a later answer on \(.by) " + (if .was == "keep" then "lets go" else "keeps" end)) | unique
   | if length == 0 then "" else " (no longer so for " + join("; ") + ")" end);
+# Input: an answer. An option letter at its start, such as "(b), reject both", "b." or "option b".
+def lead: "^\\s*(?:option\\s+\\(?[a-z]\\)?|\\(?[a-z][).:])(?=[\\s,;:.]|$)[\\s,;:.-]*";
+# Input: an answer. The option letters it names, which mean something on the finding it was given on alone.
+def letters: [(capture("^\\s*(?:option\\s+)?\\(?(?<l>[a-z])(?:[).:]+)?(?=[\\s,;:.]*$)"; "i").l), (select(test(lead; "i")) | capture("^\\s*(?:option\\s+)?\\(?(?<l>[a-z])"; "i").l),
+  (scan("(?:\\boption\\s+\\(?|(?<![A-Za-z0-9_])\\()([a-z])(?![A-Za-z0-9_])(?=\\)|[\\s,;:.]|$)"; "gi") | .[0])] | map(ascii_downcase) | unique;
+# Input: an answer. What it says on another finding too: its words with no option letter before them, or null when it is only
+# a letter or names one further on.
+def own_words: sub(lead; ""; "i") | if (letters | length > 0) or (test("\\S") | not) then null else . end;
+# Input: the text of a finding, its questions with it. Its options, {<letter>: <text>}.
+def options: [scan("\\(([a-z])\\)\\s*([^\\n]*?)(?=\\s*(?:[;,]\\s*)?(?:or\\s+)?\\([a-z]\\)|\\s*(?:\\n|$))") | {(.[0]): .[1]}] | add // {};
+# Input: a decision; $f the output of in_force. The options its letters name on its own finding, one text each.
+def named_options($f): . as $d | ([.text, ($f.said[] | select(.finding == $d.finding) | .question | strings)] | join("\n") | options) as $o
+  | [$d.choice | letters[] | "(\(.)) \($o[.] // "an option whose text is not on record")"];
+# Input: a decision. Its words as they bind other findings: with what its letters meant where it was given.
+def bound($f): . as $d | words + (named_options($f) | if . == [] then "" else " [on \($d.item): \(join("; "))]" end);
 # Input: the findings of each review. Each value of g that one review has more than once.
 def twice(g): [.[] | map(g) | counts | to_entries[] | select(.value > 1) | .key | fromjson];
 # Input: a review's findings to edit for, as finding gives them; $f the output of in_force, $reviews every finding of every
@@ -329,17 +347,18 @@ def carries($f; $reviews; $round):
      | {kind: "carry", $round, item: .id, from: $d.last.id, file, line, text, fingerprint}];
 # Input: a round's items; $f the output of in_force. decided: the decision that stands on the item, with earlier, the id it
 # was made on, when the finding had another, and before, that text, when its words were others. answered: the last answer
-# given in an earlier review on another finding of the rule and file, {item, text, choice, same}, offered as a choice and
-# never taken; one given on these very words, same, goes before a later one. rows: every answer of the maintainer on the
+# given in an earlier review on another finding of the rule and file, {item, text, choice, same, offer, options}, offered as a
+# choice and never taken, in the words of offer, which hold no option letter, or null when it has no others; options says what
+# its letters meant; one given on these very words, same, goes before a later one. rows: every answer of the maintainer on the
 # finding, own; and, while no answer of the user stands on it, each pending one on a finding of the rule and file that this
 # review no longer has. Those are shown and keep the item open, and decide nothing else about it: nobody can say whose they are.
 def with_decisions($f): . as $now | [.[].id | root($f.links)] as $here
   | map(. as $i | (.fingerprint | block_of) as $b | (.fingerprint | rule_of) as $u | (.id | root($f.links)) as $g | ($f | stands_on($i.id)) as $d
-    | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove}
+    | .decided = (if $d == null then null else {choice: ($d | if .text == $i.text then words else bound($f) end), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove}
         + (if $d.item == .id then {} else {earlier: $d.item} end) + (if $d.text == .text then {} else {before: $d.text} end) end)
     | .carried = ($d != null and $d.held and .decided.before == null)
     # Asked because of an answer of an earlier review on the rule and file, replaced or not: a new answer there ends nothing here.
-    | .answered = (if $d != null or $u == null then null else [$f.decisions[] | select(.basis < $f.at and (.fingerprint | rule_of) == $u) | {item, text, choice: words, same: (.text == $i.text and (.fingerprint | block_of) == $b)}] | (map(select(.same)) | last) // last end)
+    | .answered = (if $d != null or $u == null then null else [$f.decisions[] | select(.basis < $f.at and (.fingerprint | rule_of) == $u) | {item, text, choice: words, same: (.text == $i.text and (.fingerprint | block_of) == $b)} + {offer: (if .choice | letters == [] then words else .choice | own_words end), options: named_options($f)}] | (map(select(.same)) | last) // last end)
     | .rows = ([$f.said[] | select(.finding == $g) | .own = true] + [$f.said[] | (.fingerprint | block_of) as $sb
         | select(.pending and $d == null and $u != null and (.fingerprint | rule_of) == $u and (.finding | IN($here[]) | not)
             and ($sb == null or $sb == $b or (any($now[]; (.fingerprint | block_of) == $sb) | not)))]));
@@ -390,6 +409,7 @@ def owner_candidates: .links as $k | . as $f
      | {item: .last.id, ids: ([.finding] + [$k | keys[] | select(root($k) == $g)] | unique), rule_id: $p[0], file: $p[1], address: $p[2], severity: $p[3], choice, keep, remove,
         round: (if .state == "done" then .row.round else null end),
         acted: (if .fingerprint == null then "an answer on a comment, and the review reads findings"
+          elif .item | test("^N-[0-9]+$") then "an answer on a note, and the review reads findings"
           elif .lost != [] then "a later answer took part of it back"
           elif .state == "open" then "no round carried the answer out" elif .remove != [] then "the answer lets an address go"
           elif .row.decision == "apply" and .state == "done" and .keep != [] then null
@@ -443,8 +463,7 @@ def standing: .[] | .item as $i | .remove[] | "may remove: \(shown) (\($i | show
 def removes($added): (.file // "" | dir_of | in_dir) as $d
   | [.text | sub("^[\\s\\S]*?\nFix: "; "") | split(". ")[] | select(test("^\\s*(remove|delete|drop|disable)\\b"; "i")) | split("`") as $t
       | (first(range(0; $t | length; 2) | select($t[.] | test("\\b(from|in|inside|of|under)\\b"; "i"))) // ($t | length)) as $end | range(1; $end; 2) | $t[.]
-      | if test("^(resource|data) \"[^\"]+\" \"[^\"]+\"$") then capture("^(?<k>[a-z]+) \"(?<t>[^\"]+)\" \"(?<n>[^\"]+)\"$") | (if .k == "data" then "data." else "" end) + "\(.t).\(.n)"
-        elif test("^(variable|output|module) \"[^\"]+\"$") then capture("^(?<k>[a-z]+) \"(?<n>[^\"]+)\"$") | (if .k == "variable" then "var" else .k end) + ".\(.n)"
+      | if test("^(resource|data) \"[^\"]+\" \"[^\"]+\"$|^(variable|output|module) \"[^\"]+\"$") then dotted
         else ., "var." + ., "output." + . end | $d + . | select(IN($added[]))] | unique;
 # Input: a round's items. removes: what the fix of an item would take away, and who names it, one string or null.
 def with_removes($added; $f): . as $all | map(. as $i | .removes = (if .source != "finding" then null else removes($added) | if length == 0 then null else . as $a
@@ -468,6 +487,20 @@ def with_state:
     | .question = ([$rows[] | select(.own) | .question | strings] + [$rows[] | select(.own | not) | (.question // (select(.reason == "wrapper-inputs") | "its fix changes the inputs of a module with a generated wrapper, which only a person can do")) as $q | "on \(.id), a finding of an earlier review: \($q)"] | if length == 0 then null else join("\n") end)
     | del(.removes, .rows)
     | if .person then .apply = false else . end);
+# Input: an item of the round after a review; $f the output of in_force. Whether the user answered its finding and a round that
+# counts left the code as it is on that answer: nothing is open about it, whatever a review says again.
+def left_as_is($f): .id as $i | ($f | stands_on($i)) as $d | .source == "finding" and .note != true and .open == null and $d != null and $d.state == "done" and ($d.row.decision | IN("reject", "out-of-scope"));
+# Input: a round's review.json; $items the items it leaves, $f the output of in_force, $pin and $lb as for new_of. A finding left
+# as it is on the user's answer, not rated higher than when they gave it and on a block the fix did not change, needs no id
+# before a push: may.decided. The loop stops when nothing else of MEDIUM or higher is open: decision.settled.
+def settle($items; $f; $pin; $lb): [$items[] | select(left_as_is($f)) | .id] as $ok
+  | def answered: .id as $i | ($i | IN($ok[])) and rank <= ({severity: ($f | stands_on($i).fingerprint | fromjson | .[3])} | rank // -1);
+  def marked: if answered and .may.block == "same" then .may.decided = true else . end;
+  .attributable |= map(marked) | .beside |= map(marked) | . + new_of($pin; $lb)
+  | if .verdict == "open" and .introduced == [] and all(.attributable[] | select(.severity | open_sev); answered)
+      and all($items[]; .open == null and .note != true and (.source == "finding" or ((.apply or .person) | not)))
+    then .decision = {stop: true, finished_review: false, settled: true, reason: "nothing is open but what the user decided"} else . end;
+
 # --- What the facts engine reports (write-path.md, Declarations) --------------------------------
 
 def changes_ok: type == "object" and .schema_version == 1 and (.files | type == "array" and all(.[]; type == "object"
@@ -761,7 +794,26 @@ def public_hits($w; $commit; $owner): . as $t | def plain: [ascii_downcase | sca
 def notes_ok: type == "array" and length <= 10 and all(.[]; type == "object" and keys == ["file", "line", "reason", "rule_id"]
   and all(.file, .reason, .rule_id; type == "string" and test("\\S") and length <= 200) and (.file | test("^/|(^|/)\\.\\.(/|$)") | not)
   and (.line == null or (.line | type == "number" and . == floor and . >= 1)));
-def note_line: "seen, not filed: \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + ": \(.reason[0:400] | split("\n") | join(" ") | shown)";
+# The notes of the run, $RUN/notes.json: {id, round, tree, rule_id, file, line, reason} each, the file repository-relative and
+# the id for good. Input: that list; $new a review's notes, $round and $tree its own, $taken the ids the user took. A note is one
+# there is already, and not taken, when it says the same words of the same rule and file, or is the only one of its rule on a
+# line of the same tree where the other is the only one too.
+def add_notes($new; $round; $tree; $taken; $x): ($new | map(.file = (if $x == "" then .file elif .file == "." then $x else $x + "/" + .file end))) as $new
+  | def at: [.rule_id, .file, .line]; def plain: ascii_downcase | [scan("[a-z0-9_]+")];
+  reduce $new[] as $n (.; . as $all
+    | ([to_entries[] | select((.value.id | IN($taken[]) | not) and .value.rule_id == $n.rule_id and .value.file == $n.file
+        and ((.value.reason | plain) == ($n.reason | plain)
+          or ($n.line != null and .value.line == $n.line and .value.tree == $tree and .value.round != $round
+              and ([$new[] | select(at == ($n | at))] | length) == 1 and ([$all[] | select(at == ($n | at) and .tree == $tree)] | length) == 1))) | .key] | first) as $i
+    | if $i != null then .[$i].round = $round else . + [{id: "N-\("00\(length + 1)"[-3:])", round: $round, tree: $tree} + $n] end);
+# Input: that list. Those the user has not taken, the latest review's first.
+def open_notes($taken): map(select(.id | IN($taken[]) | not)) | sort_by(-.round, .id);
+def note_line: "seen, not filed: \(.id) \(.rule_id | shown) \(.file | shown)" + (if .line then ":\(.line)" else "" end) + " (round \(.round)): \(.reason | split("\n") | join(" ") | shown)";
+# Input: the open notes to print, 10 at most; $run the run directory, $no why no round can take one, or "".
+def note_lines($run; $no): (.[0:10][] | note_line), (select(length > 10) | "seen, not filed: \(length - 10) more in \($run)/notes.json"),
+  (select(length > 0) | if $no == "" then "to have a round take one of them: decide \($run) --item <note id> --choice <the user\u0027s words>; the others ask nothing" else "a note takes a new run, since \($no)" end);
+# Input: a note the user took. The item a round gets for it: like a finding, and it stays until a round that counts closes it.
+def note_item: {id, file, line, text: .reason, fingerprint: ({rule_id, file, summary: .reason, suggested_fix: "", severity: "NOTE"} | fp("") | tojson), source: "finding", note: true, apply: true};
 def drafts_ok: type == "array" and all(.[]; type == "object" and (.item | type == "string") and (.body | type == "string" and test("\\S"))) and (map(.item) | unique | length) == length;
 # Input: the reply drafts, {item, body}, $want the ids to answer. Each with its endpoint; out says why one is not offered.
 def reply_drafts($state; $want): [.[] | {item, body} | .endpoint = (.item as $i | $state | reply_endpoint($i))
