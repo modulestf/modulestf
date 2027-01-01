@@ -1,3 +1,12 @@
+# [0.30.0](https://github.com/modulestf/modulestf/compare/v0.29.0...v0.30.0) (2027-01-01)
+
+
+### Features
+
+* **reviewer:** Look up a service restriction the provider page does not state ([#429](https://github.com/modulestf/modulestf/issues/429)) ([de7eeb3](https://github.com/modulestf/modulestf/commit/de7eeb31a25d30564024bc00e20f5c393cccb51f))
+
+
+
 # [0.29.0](https://github.com/modulestf/modulestf/compare/v0.28.0...v0.29.0) (2027-01-01)
 
 
