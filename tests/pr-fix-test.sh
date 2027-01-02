@@ -1337,6 +1337,7 @@ t_target_replies() { # SN-002: replies need the target of the user's request, an
   grep -q 'not the pull request this run pinned' "$TMP/t.out" || return 1
   chmod u+w "$RUN/state.json"; jq '.repo = "evil/x"' "$RUN/state.json" > "$TMP/s.json" && cat "$TMP/s.json" > "$RUN/state.json"; retrust
   REPLIES "$TMP/r.json" C-701 > "$TMP/t.out" 2>&1 && return 1
+  grep -qx 'fix-run.sh: --target is not the pull request this run pinned' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   [ ! -s "$FX/posted.log" ] && fr cleanup "$RUN" > /dev/null
 }
 run t_target_replies "replies: --target required and equal to the pinned pull request; a rewritten state.json posts nothing"
@@ -1350,6 +1351,7 @@ t_target_push() { # SN-002: a rewritten state.json that points the push at anoth
   jq '.repo = "evil/r" | .pr.head.repo.full_name = "evil/r" | .pr.base.repo.full_name = "evil/r" | .head_repo.full_name = "evil/r" | .base_repo.full_name = "evil/r"' \
     "$RUN/state.json" > "$TMP/s.json" && cat "$TMP/s.json" > "$RUN/state.json"; retrust; : > "$TMP/git-argv.log"
   PUSH > "$TMP/t.out" 2>&1 && return 1
+  grep -qx 'fix-run.sh: --target is not the pull request this run pinned' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   fr push "$RUN" --confirm-branch feat --expect-sha "$H" > /dev/null 2>&1 && return 1
   ! grep -q ' push ' "$TMP/git-argv.log" && [ "$(RG --git-dir="$REM/evil/r.git" rev-parse refs/heads/feat)" = "$ev" ] || { cat "$TMP/t.out"; return 1; }
   [ ! -d "$RUN" ] || fr cleanup "$RUN" > /dev/null
@@ -1708,13 +1710,33 @@ t_pi_root() { # a temporary directory with a line break, inside its path or at i
   done
 }
 run t_pi_root "prepare: a temporary directory whose path holds a line break is refused"
-t_pi_list_() { # the listing of the temporary root fails, and prints nothing
-  mkdir -p "$TMP/findshim"
-  printf '#!/bin/bash\ncase " $* " in *" pr-review.?????? "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v find)" > "$TMP/findshim/find"; chmod +x "$TMP/findshim/find"
-  PATH="$TMP/findshim:$PATH" pi_refused "the temporary directory $TMP/tmp cannot be listed.*: make it readable for this user; then verify again" && ! grep -q 'review-run.sh cleanup' "$TMP/t.out"
+pi_readdir() { # gone or error, command...: run it while every listing perl reads ends with two entries that are gone by then, one named like a review run, or breaks off with an error after its first entry
+  local how="$1"; shift; mkdir -p "$TMP/perlshim"
+  cat > "$TMP/perlshim/PiList.pm" <<'PM'
+package PiList; my %n;
+BEGIN { *CORE::GLOBAL::readdir = sub (*) {
+  my $i = $n{$_[0]}++; if ($ENV{PI_LIST} eq "error" && $i) { $! = 5; return undef }
+  my $e = CORE::readdir($_[0]); return $e if defined $e;
+  my @gone = $ENV{PI_LIST} eq "gone" ? ("other.gone", "pr-review.gone01") : (); my $k = $n{"end $_[0]"}++; $! = 0; return $gone[$k] } }
+1;
+PM
+  PI_LIST="$how" PERL5LIB="$TMP/perlshim" PERL5OPT=-MPiList "$@"
+}
+PI_LIST="the temporary directory $TMP/tmp cannot be listed.*: make it readable for this user; then verify again"
+t_pi_list_() { # the temporary root cannot be opened, or its listing breaks off: nobody can say what it holds
+  local rc=0
+  if [ "$(id -u)" != 0 ]; then chmod 300 "$TMP/tmp"; pi_refused "$PI_LIST" || rc=1; chmod 700 "$TMP/tmp"; [ "$rc" = 0 ] || return 1; fi
+  pi_readdir error pi_refused "$PI_LIST" && ! grep -q 'review-run.sh cleanup' "$TMP/t.out"
 }
 t_pi_list() { pi t_pi_list_; }
-run t_pi_list "plan inputs: a temporary root that cannot be listed refuses"
+run t_pi_list "plan inputs: a temporary root that cannot be opened, or whose listing breaks off, refuses"
+t_pi_vanish_() { # entries vanish between the read of the names and the look at them, before and after the providers; find ends as it does then
+  mkdir -p "$TMP/findshim"
+  printf '#!/bin/bash\ncase " $* " in *" pr-review.?????? "*) "%s" "$@"; echo "find: other.gone: No such file or directory" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v find)" "$(command -v find)" > "$TMP/findshim/find"; chmod +x "$TMP/findshim/find"
+  held "$PV" "$PA" o/r 7; PATH="$TMP/findshim:$PATH" pi_readdir gone pi_refused "$PI_HELD" && rm -rf "${TMP:?}/tmp/pr-review.pLan01" && PATH="$TMP/findshim:$PATH" pi_readdir gone pi_passes && [ -d "$RUN" ]
+}
+t_pi_vanish() { pi t_pi_vanish_; }
+run t_pi_vanish "plan inputs: an unrelated entry or a review run that vanishes during the listing keeps the run, and a review run that holds the pair beside them still refuses"
 t_pi_owner_() { # an id shim makes the directory another user's
   held "$PV" "$PA" o/r 7; mkdir -p "$TMP/idshim"
   printf '#!/bin/bash\n[ "$*" != -u ] || { echo 64999; exit 0; }\nexec "%s" "$@"\n' "$(command -v id)" > "$TMP/idshim/id"; chmod +x "$TMP/idshim/id"
@@ -5004,7 +5026,10 @@ mutate "the gate silent on the missing plan" 's/  else echo "plan: the fix has n
 mutate "the finished line silent on the plan" 's/checks passing; checked: [^"]*"/checks passing"/' t_e2e
 mutate "the generated-only gate silent on the missing plan" 's/then echo "plan: this commit has not been planned[^\n]*/then :/' t_gen_pilot
 mutate "a failed listing taken as no review run" 's/\{ echo "the temporary directory \$ROOT cannot be listed[^\n]*/true/' t_pi_list
-mutate "a directory of another user read" 's/ -user "\$\(id -u\)"//' t_pi_owner
+mutate "a listing that breaks off taken as whole" 's/exit 1 if \$!; last/last/' t_pi_list
+mutate "every entry of the temporary root looked at" 's/dirs="\$\(perl -e .*? "\$ROOT" "\$\(id -u\)" 2> \/dev\/null\)"/dirs="\$(find "\$ROOT" -mindepth 1 -maxdepth 1 -type d -user "\$(id -u)" -name \x27pr-review.??????\x27 2> \/dev\/null)"/s' t_pi_vanish
+mutate "a review run that vanished refused" 's/next if \$!\{ENOENT\}; exit 1/exit 1/' t_pi_vanish
+mutate "a directory of another user read" 's/ && \$s\[4\] == \$u//' t_pi_owner
 mutate "no second look after the providers" 's/\[ -z "\$left" \] \|\| abort/true || abort/' t_pi_after
 mutate "attribution without A6 (a name the fix changed)" 's/      or \(\$i \| IN\(\$rf\[\]\)\) \) as \$a/ ) as \$a/' t_cross
 mutate "a removal of what the pull request adds not refused" 's/"removes what the pull request adds: \\\(shown\)"/empty/' t_remove
