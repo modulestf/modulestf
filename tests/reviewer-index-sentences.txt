@@ -893,3 +893,6 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-b-coverage.md	A change raises the batch size from 10 to 20 in burst mode, the mode the module's comment recommends: no path leaves a tied mode, so nothing is looked up or filed.
 -	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, and the rules it left unevaluated.
 +	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, or the service documentation to read, with the arguments, and the rules it left unevaluated.
++	SKILL.md	An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say.
++	SKILL.md	What is wrong there goes in one finding, at the highest applicable severity, whose summary and fix cover every part, so one answer settles the input.
++	SKILL.md	The `compat.*` pair of step 1 stays two findings.

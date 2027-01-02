@@ -140,6 +140,18 @@ index_check() {
   awk '/^## / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
     grep -F 'A note may hold a confirmed defect only when the rules already leave it out because it was there before the change. A defect the change introduces, copies, makes reachable or worsens, and one a check files although it was there before, stays a finding.' > /dev/null ||
     printf 'old defect in a note\treferences/findings-schema.md\ta defect the rules file may be left in the notes\n'
+  # A note is something to act on, never a check that passed or a repeat.
+  awk '/^##+ / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
+    grep -F 'A note holds only what a maintainer could act on and you found to be no defect as far as the evidence goes. A check that came out fine, a description of unchanged behaviour with no possible action, and a repeat of a finding or of another note of this review, in the same or other words, are not notes.' > /dev/null ||
+    printf 'empty note\treferences/findings-schema.md\ta note with nothing to act on or a repeat may be written\n'
+  # The same fact is a finding for every reviewer.
+  awk '/^##+ / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
+    grep -F 'To decide which of the two a fact is, read the closest rule'\''s own text against it: a fact that text covers is a finding, unless its age leaves it out as above. When in doubt, file the finding at the band its rule gives, not a note.' > /dev/null ||
+    printf 'note or finding\treferences/findings-schema.md\tno test of note against finding\n'
+  # One pass over an input's dependence on another, one finding.
+  awk '/^##+ / { on = ($0 == "### Final Step: Assemble the Findings") } on' "$d/references/workflow.md" |
+    grep -F 'An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. What is wrong there goes in one finding, at the highest applicable severity, whose summary and fix cover every part, so one answer settles the input. The `compat.*` pair of step 1 stays two findings.' > /dev/null ||
+    printf 'input dependence\treferences/workflow.md\tthe dependence of an input may come out one finding at a time\n'
   heads "$d" > "$TMP/ix-heads"
   IDS=1 heads "$d" > "$TMP/ix-named"
   (cd "$d" && find . -type f | sed 's|^\./||') > "$TMP/ix-files"
@@ -610,6 +622,13 @@ a web fetch that accepts~service lookup~../terraform-module-maintainer/profiles/
 a confirmed defect left to a note~defect in a note~references/findings-schema.md~s/is always a finding, never a note/may be a note/
 a filed old defect left to a note~old defect in a note~references/findings-schema.md~s/, and one a check files although it was there before, stays a finding/, stays a finding/
 an unread page left to a note~defect in a note~references/findings-schema.md~s/that was not read, or could not be, is/that was not read may be/
+a passed check written as a note~empty note~references/findings-schema.md~s/A check that came out fine, a description/A description/
+a repeat written as a note~empty note~references/findings-schema.md~s/, and a repeat of a finding or of another note of this review, in the same or other words, are not notes/ are not notes/
+a note with nothing to act on~empty note~references/findings-schema.md~s/what a maintainer could act on and you found/what you found/
+no test of note against finding~note or finding~references/findings-schema.md~s/a fact that text covers is a finding/a fact that text covers may be a note/
+a doubt filed below its band~note or finding~references/findings-schema.md~s/file the finding at the band its rule gives/file the finding at a lower band/
+part of the dependence checked~input dependence~references/workflow.md~s/is checked for all of that dependence in the same pass/is checked/
+one finding for each part~input dependence~references/workflow.md~s/goes in one finding, at the highest/goes in findings, at the highest/
 an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
 a row deleted~missing row~references/run/check-c.md~/^| `structure.grouping` /d
 a row duplicated~missing row~references/run/check-g.md~/^| `claim.refuted` /p
