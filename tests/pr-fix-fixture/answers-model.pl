@@ -28,8 +28,9 @@ for my $run (1 .. $runs) {
   # e. The answer a finding in other words shows: the one it was shown with, as the user last gave it.
   my $sees = sub { my $s = $shows{$_[0]}; $s && !$own->($who->($_[0])) ? $own->($s) : undef };
   # c, d. Whether the user left a finding as it is: its own answer decides; with none, and for the rule of the block, the latest on the block.
-  my $left = sub { my $f = $find{$_[0]}; return 0 if !$f->{rule}; my $a = $own->($who->($_[0]));
-    if (!$a && $f->{rule} eq 'r.y' && $f->{intact} && $block->($_[0])) { my @b = grep { $block->($_->{item}) eq $block->($_[0]) } @answers; $a = $b[-1] }
+  my $takes = sub { my $f = $find{$_[0]}; return undef if !$f->{rule}; my $a = $own->($who->($_[0]));
+    if (!$a && $f->{rule} eq 'r.y' && $f->{intact} && $block->($_[0])) { my @b = grep { $block->($_->{item}) eq $block->($_[0]) } @answers; $a = $b[-1] } $a };
+  my $left = sub { my $f = $find{$_[0]}; my $a = $takes->($_[0]);
     $a && $a->{leave} && $RANK{$f->{rating}} <= $RANK{$find{$a->{item}}{rating}} ? 1 : 0 };
   # An address may go when the last answer that names it says so.
   my $may = sub { my $x = shift; my $v = 0; for my $a (@answers) { $v = 1 if grep { $_ eq $x } @{$a->{remove}}; $v = 0 if grep { $_ eq $x } @{$a->{keep}} } $v };
@@ -64,7 +65,7 @@ for my $run (1 .. $runs) {
       my @before = $d || !$i->{rule} ? () : grep { $_->{basis} < $basis && $same_rule->($_->{item}, $id) } @answers;
       # An item a round left to a person stays a person's until the user says that no input changes, and is again once a round spoke after that.
       my $person = (grep { $_->{why} eq 'wrapper-inputs' } @own) && !($d && $d->{inputs} && !grep { $_->{round} > $d->{t} } @own);
-      my $open = @mine || @other || @before || (!$d && $i->{rule} && ($i->{text} =~ /needs decision:/ || $i->{removes}));
+      my $open = @mine || @other || @before || (!($d && ($a || $takes->($id))) && $i->{rule} && ($i->{text} =~ /needs decision:/ || $i->{removes}));
       push @out, join ' ', $id, $d ? $d->{choice} : '-', $open ? 'open' : '-', $person ? 'person' : '-', @before ? $before[-1]{choice} : '-', join(',', sort map { $_->{id} } @other) || '-', $left->($id) ? 'left' : '-' }
     # f. The work the user asked for and no round did, on findings this review does not have: still in the round's task.
     my @work = map { $_->{item} } grep { my $a = $_; $find{$a->{item}}{rule} && $own->($a->{who}) == $a && !$a->{leave} && !$did->($a) && !$cur{$a->{who}} } @answers;

@@ -541,7 +541,7 @@ said() { # every round's dispositions as rows (in_force in fix-run.jq), a refuse
     if [ -f "$RUN/rounds/$k/dispositions.json" ] && [ -f "$RUN/rounds/$k/items.json" ]; then
       J -c --argjson k "$k" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" --slurpfile nt <(notes) --slurpfile fl <(round_files) --slurpfile lg <(decisions) 'include "fix-run";
         [.[] | objects | .round = $k | if $ct then worked($nt[0]; $fl[0]; $lg[0]) else . end | . as $r | $it[0][] | select(.id == $r.item) | {round: $k, done: $dn, counted: $ct, id, text, fingerprint, decision: $r.decision, reason: ($r.reason // null),
-          question: ($r.question // null)} + ($r | {changed} | map_values(strings))]' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
+          question: ($r.question // null)} + ($r | {changed, at, says} | map_values(strings))]' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
     fi
   done
   jq -s -c 'add // []' "$RUN/said.tmp"
@@ -590,8 +590,8 @@ round_items() { # reviewed round: the items of the round after it: its findings,
   if [ -f "$RUN/decisions.json" ]; then in_force gone || in_force || return 1; else in_force || return 1; fi
   # A note the user took is an item until a round that counts or the user closes it, and so is each finding they asked for work on.
   J -n --slurpfile f "$RUN/ri-f.tmp" --slurpfile fr "$RUN/ri-e.tmp" --slurpfile s "$RUN/state.json" --argjson closed "$(closed_items)" --slurpfile nt <(notes) --argjson noted "$(noted)" \
-    --slurpfile force "$RUN/in-force.json" --slurpfile added "$RUN/added.json" 'include "fix-run";
-    [($f[0][] | finding + {source: "finding", origin: ($s[0] | own_role), apply: true}),
+    --slurpfile force "$RUN/in-force.json" --slurpfile added "$RUN/added.json" --argjson late "$([ "$1" = 0 ] && echo '[]' || jq -c '[.late[]?.id]' "$RUN/rounds/$1/review.json")" 'include "fix-run";
+    [($f[0][] | judged($late) + {source: "finding", origin: ($s[0] | own_role), apply: true}),
      ($fr[0][] | select(.source != "finding" and (.id | IN($closed[].id) | not))
        | {id, source, origin: .role, file, line, text, apply: .eligible, written_for, fingerprint: null}),
      ($nt[0][] | select((.id | IN($noted[])) and (.id | IN($closed[].id) | not)) | note_item + {origin: ($s[0] | own_role)}),
@@ -636,7 +636,7 @@ ITEM_JQ='$kind + "\(.id | shown) \(.origin)" + (if .file then " \(.file | shown)
   (.written_for | strings | "  note | your own review, written for \(shown) and not for this head: it may ask for what is no longer so"),
   (select(.person) | "  note | this run cannot change the inputs of a module with a generated wrapper: a person makes that change and runs the terraform_wrapper_module_for_each hook. An answer that changes no input is recorded with --keep-inputs"),
   (select((.person | not) and (.text | test("\\b(inputs?|variables?)\\b"; "i")) and ((if .file then .file | dir_of else $px end) | IN($wm[]))) | "  note | this module has a generated wrapper, so no round of this run can add, remove or rename an input or change its default: a person makes such a change and runs the terraform_wrapper_module_for_each hook. A choice that needs none of that can be carried out here"),
-  (.decided | objects | "  decided | " + (.choice | shown)), (.answered | objects | "  before | you answered \(.item | shown): " + (.text | split("\n")[0] | shown), "  choice | the same answer as before: " + (.choice | shown))'
+  (.decided | objects | (if .other then "  your earlier answer on another finding of this block | " else "  decided | " end) + (.choice | shown)), (.answered | objects | "  before | you answered \(.item | shown): " + (.text | split("\n")[0] | shown), "  choice | the same answer as before: " + (.choice | shown))'
 wrapped_modules() { # the directories of the modules whose inputs a generated wrapper main.tf takes, as a JSON list
   G ls-tree -r -z --name-only HEAD -- "${PREFIX:+$PREFIX/}wrappers" 2> /dev/null | J -Rs -c --arg p "$PREFIX" 'include "fix-run"; ($p | if . == "" then "" else . + "/" end) as $x
     | [split("\u0000")[] | select(startswith($x)) | .[($x | length):] | if . == "wrappers/main.tf" then $p else capture("^wrappers/(?<m>[^/]+)/main\\.tf$") | "\($x)modules/\(.m)" end]'
@@ -801,15 +801,16 @@ cmd_round() {
     echo "Hint: $RD/hint.txt (repository-relative paths where the fixes may land; a hint, not a permission)"
     echo "Apply: $(jq -r '[.[] | select(.apply) | .id] | join(", ")' "$RD/items.json")"
     echo "Draft only: $(jq -r '[.[] | select(.apply | not) | .id] | join(", ") | if . == "" then "none" else . end' "$RD/items.json")"
-    echo "Decided by the user: $(jq -r '[.[] | select(.decided and .apply) | .id] | join(", ") | if . == "" then "none" else . end' "$RD/items.json") (the field decided holds the choice: carry it out; only work closes a finding the user asked for, and one they leave as it is needs no edit)"
+    echo "Decided by the user: $(jq -r '[.[] | select(.decided and .decided.other != true and .apply) | .id] | join(", ") | if . == "" then "none" else . end' "$RD/items.json") (the field decided holds the choice: carry it out; only work closes a finding the user asked for, and one they leave as it is needs no edit)"
+    jq -r '[.[] | select(.decided.other) | .id] | select(length > 0) | "Not decided: \(join(", ")) (the field decided holds the user\u0027s earlier answer on another finding of this block: it tells you what they said there and decides nothing here)"' "$RD/items.json"
     jq -r '[.[] | select(.person) | .id] | select(length > 0) | "For a person: \(join(", ")) (the fix changes the inputs of a module with a generated wrapper: edit nothing for it, whatever decided says, and decide it needs-decision with \"reason\": \"wrapper-inputs\")"' "$RD/items.json"
     for k in $ROUNDS; do [ ! -s "$RUN/rounds/$k/inputs.txt" ] || sed "s/^/Refused in round $k: /; s/\$/. Leave the item that asks for it out: needs-decision with \"reason\": \"wrapper-inputs\"/" "$RUN/rounds/$k/inputs.txt"; done
     jq -r '[.[] | select(.open and (.person | not)) | .id] | select(length > 0) | "Waiting for the user: \(join(", ")) (edit nothing for it and decide it needs-decision, with its question)"' "$RD/items.json"
     J -r 'include "fix-run"; .decisions[] | select(.replaced | not) | "Answer of the user on \(.item | shown): \(words | shown)" + (if .leave then " (the code stays as it is)" else "" end)' "$RUN/in-force.json"
     jq -r '[.[] | select(.note) | .id] | select(length > 0) | "Seen, not filed: \(join(", ")) (what a reviewer saw and filed under no rule; the user wants it dealt with as decided says)"' "$RD/items.json"
     jq -r '[.[] | select(.late) | .id] | select(length > 0) | "Of an earlier review: \(join(", ")) (the last review did not repeat it; the user wants it dealt with as decided says)"' "$RD/items.json"
-    J -r 'include "fix-run"; [.[] | select(.apply and stays) | .id] | select(length > 0) | "Closed by work alone: \(join(", ")) (each closes only when this round changes its file; when the work is in another file, its row names that one as \"file\", a repository-relative path)"' "$RD/items.json"
-    [ ! -f "$RUN/decisions.json" ] || echo "Each answer binds every item: a fix that goes against one, or does what one left out, is needs-decision, also when its item is new; when two do not agree, the one listed last counts."
+    J -r 'include "fix-run"; [.[] | select(.apply and stays) | .id] | select(length > 0) | "Closed by work alone: \(join(", ")) (each closes only when its row says apply and this round changed its file; when the work is in another file, its row names that one as \"file\", a repository-relative path)"' "$RD/items.json"
+    [ ! -f "$RUN/decisions.json" ] || echo "Each answer binds every item: a fix that goes against one, or does what one left out, is needs-decision, also when its item is new. For an item the user decided, its own answer comes first.$(J -r 'include "fix-run"; .scope as $s | select(any(.decisions[]; (.replaced | not) and (.fingerprint | named_block) != null and (.fingerprint | fromjson | .[0] | IN($s[])))) | " Of two that do not agree on one block under \($s | join(", ")), the one listed last counts."' "$RUN/in-force.json")"
     echo "Removals: a fix that removes or disables a resource, variable, output or example the change adds, or that contradicts another item, is needs-decision, whoever filed it, unless its item is decided. commit refuses such a removal."
     [ ! -e "$ws/wrappers/main.tf" ] ||
       echo "Inputs: a fix that adds, removes or renames a variable, or changes its default, in a module whose wrapper main.tf exists is needs-decision with \"reason\": \"wrapper-inputs\", naming that wrapper: only the terraform_wrapper_module_for_each hook regenerates it, and commit refuses the fix."
@@ -2175,7 +2176,7 @@ cmd_compare() {
     "loop: " + (if .decision.stop then "stop, " else "" end) + .decision.reason' "$RD/review.json"
   earlier_lines | head -n 20
   counted_table dispositions.json | J -r --argjson k "$ROUND" --arg again "$(again "<id>")" 'include "fix-run"; .[] | select(.round == $k and .decision == "unworked")
-    | "the \(if .item | test("^N-") then "note" else "finding" end) \(.item) stays open: round \($k) changed neither \(.at | shown) nor another file its disposition names for it; \(.item as $i | $again | sub("<id>"; $i))"'
+    | "the \(if .item | test("^N-") then "note" else "finding" end) \(.item) stays open: \(undone); \(.item as $i | $again | sub("<id>"; $i))"'
   noted_lines "$ROUND"
   if final_due; then [ -n "$(final_round)" ] || echo "final review: needed; next: final $RUN"
   elif there "$RD/final.txt" && [ "$used" -ge "$LIMIT" ] && jq -e '.decision.stop | not' "$RD/review.json" > /dev/null; then echo "one extra round may start, for what this review found alone, and no other after it"; fi
@@ -2297,7 +2298,7 @@ decided_lines() {
        elif .state == "left" then ident as $k | "  \(left_line(any($now[]; finding | ident == $k)))"
        elif .state == "held" then "  carried out" + (if .row == null then "" else "; round \(.row.round): \(.row.decision)" end)
        elif .state == "open" then "  not carried out" + (if .row.reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook"
-         elif .row.decision == "unworked" then ": round \(.row.round) changed neither \(.fingerprint | fromjson | .[1] | shown) nor another file its disposition names for it, so \(if .item | test("^N-") then "the note" else "the finding" end) stays open; \(.item as $i | $again | sub("<id>"; $i))"
+         elif .row.decision == "unworked" then ": \(.row | undone), so \(if .item | test("^N-") then "the note" else "the finding" end) stays open; \(.item as $i | $again | sub("<id>"; $i))"
          elif .fingerprint != null and .row != null then ": round \(.row.round) says \(.row.decision) and did no work for it; \(.item as $i | $again | sub("<id>"; $i))" else "" end)
        elif .row.changed then "  round \(.row.round) changed \(.row.changed | shown)"
        elif .row.decision == "apply" then "  round \(.row.round) edited the code on this answer" + (if .fingerprint == null then "" else (.fingerprint | fromjson | .[0:2]) as $p | [$now[] | select(fp("")[0:2] == $p) | .id | shown]
