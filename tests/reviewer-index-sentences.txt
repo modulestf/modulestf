@@ -894,5 +894,4 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 -	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, and the rules it left unevaluated.
 +	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, or the service documentation to read, with the arguments, and the rules it left unevaluated.
 +	SKILL.md	An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say.
-+	SKILL.md	What is wrong there goes in one finding, at the highest applicable severity, whose summary and fix cover every part, so one answer settles the input.
-+	SKILL.md	The `compat.*` pair of step 1 stays two findings.
++	SKILL.md	Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.

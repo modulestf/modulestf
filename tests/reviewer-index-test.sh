@@ -142,16 +142,16 @@ index_check() {
     printf 'old defect in a note\treferences/findings-schema.md\ta defect the rules file may be left in the notes\n'
   # A note is something to act on, never a check that passed or a repeat.
   awk '/^##+ / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
-    grep -F 'A note holds only what a maintainer could act on and you found to be no defect as far as the evidence goes. A check that came out fine, a description of unchanged behaviour with no possible action, and a repeat of a finding or of another note of this review, in the same or other words, are not notes.' > /dev/null ||
+    grep -F 'A note holds only what a maintainer could act on and you found to be no defect as far as the evidence goes. A check that came out fine, a description of unchanged behaviour with no possible action, and a repeat of a finding or of another note of this review, in the same or other words, are not notes. A note a check file calls for is still written, such as one that says a lookup was left out.' > /dev/null ||
     printf 'empty note\treferences/findings-schema.md\ta note with nothing to act on or a repeat may be written\n'
   # The same fact is a finding for every reviewer.
   awk '/^##+ / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
-    grep -F 'To decide which of the two a fact is, read the closest rule'\''s own text against it: a fact that text covers is a finding, unless its age leaves it out as above. When in doubt, file the finding at the band its rule gives, not a note.' > /dev/null ||
+    grep -F 'To decide which of the two a fact is, read the closest rule'\''s own text against it: a fact that text covers is a finding, unless its age leaves it out as above. When in doubt, file the finding, not a note: under the closest rule, at the band that rule gives.' > /dev/null ||
     printf 'note or finding\treferences/findings-schema.md\tno test of note against finding\n'
   # One pass over an input's dependence on another, one finding.
   awk '/^##+ / { on = ($0 == "### Final Step: Assemble the Findings") } on' "$d/references/workflow.md" |
-    grep -F 'An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. What is wrong there goes in one finding, at the highest applicable severity, whose summary and fix cover every part, so one answer settles the input. The `compat.*` pair of step 1 stays two findings.' > /dev/null ||
-    printf 'input dependence\treferences/workflow.md\tthe dependence of an input may come out one finding at a time\n'
+    grep -F 'An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.' > /dev/null ||
+    printf 'input dependence\treferences/workflow.md\tthe dependence of an input may come out one review at a time\n'
   heads "$d" > "$TMP/ix-heads"
   IDS=1 heads "$d" > "$TMP/ix-named"
   (cd "$d" && find . -type f | sed 's|^\./||') > "$TMP/ix-files"
@@ -626,9 +626,11 @@ a passed check written as a note~empty note~references/findings-schema.md~s/A ch
 a repeat written as a note~empty note~references/findings-schema.md~s/, and a repeat of a finding or of another note of this review, in the same or other words, are not notes/ are not notes/
 a note with nothing to act on~empty note~references/findings-schema.md~s/what a maintainer could act on and you found/what you found/
 no test of note against finding~note or finding~references/findings-schema.md~s/a fact that text covers is a finding/a fact that text covers may be a note/
-a doubt filed below its band~note or finding~references/findings-schema.md~s/file the finding at the band its rule gives/file the finding at a lower band/
+a doubt filed below its band~note or finding~references/findings-schema.md~s/at the band that rule gives\./at a lower band./
+a doubt with no rule to file it under~note or finding~references/findings-schema.md~s/under the closest rule, at the band/under its rule, at the band/
+a required note filtered out~empty note~references/findings-schema.md~s/A note a check file calls for is still written/A note a check file calls for is dropped/
 part of the dependence checked~input dependence~references/workflow.md~s/is checked for all of that dependence in the same pass/is checked/
-one finding for each part~input dependence~references/workflow.md~s/goes in one finding, at the highest/goes in findings, at the highest/
+an aspect left for the next review~input dependence~references/workflow.md~s/is filed in this review/may be filed in a later review/
 an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
 a row deleted~missing row~references/run/check-c.md~/^| `structure.grouping` /d
 a row duplicated~missing row~references/run/check-g.md~/^| `claim.refuted` /p
