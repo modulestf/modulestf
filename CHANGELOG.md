@@ -1,3 +1,12 @@
+# [0.31.0](https://github.com/modulestf/modulestf/compare/v0.30.0...v0.31.0) (2027-01-02)
+
+
+### Features
+
+* **pr-fix:** Let the user act on what a reviewer saw and did not file ([#431](https://github.com/modulestf/modulestf/issues/431)) ([a453cf6](https://github.com/modulestf/modulestf/commit/a453cf666f142a8e682ce8b826ebab6dd9a841bc))
+
+
+
 # [0.30.0](https://github.com/modulestf/modulestf/compare/v0.29.0...v0.30.0) (2027-01-01)
 
 
