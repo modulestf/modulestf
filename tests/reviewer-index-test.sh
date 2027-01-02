@@ -142,13 +142,13 @@ index_check() {
     printf 'old defect in a note\treferences/findings-schema.md\ta defect the rules file may be left in the notes\n'
   # A note is something to act on, never a check that passed or a repeat.
   awk '/^##+ / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
-    grep -F 'A note holds only what a maintainer could act on and you found to be no defect as far as the evidence goes. A check that came out fine, a description of unchanged behaviour with no possible action, and a repeat of a finding or of another note of this review, in the same or other words, are not notes. A note a check file calls for is still written, such as one that says a lookup was left out.' > /dev/null ||
+    grep -F 'A note holds only what a maintainer could act on and you found to be no defect as far as the evidence goes. A check that came out fine, a description of unchanged behaviour with no possible action, and a repeat of a finding or of another note of this review, in the same or other words, are not notes. The note of [Check B](check-b-coverage.md#service-restrictions) that its service lookup was left out or gave no answer is still written.' > /dev/null ||
     printf 'empty note\treferences/findings-schema.md\ta note with nothing to act on or a repeat may be written\n'
   # The same fact is a finding for every reviewer.
   awk '/^##+ / { on = ($0 == "## Seen, Not Filed") } on' "$d/references/findings-schema.md" |
-    grep -F 'To decide which of the two a fact is, read the closest rule'\''s own text against it: a fact that text covers is a finding, unless its age leaves it out as above. When in doubt, file the finding, not a note: under the closest rule, at the band that rule gives.' > /dev/null ||
+    grep -F 'To decide which of the two a fact is, read the closest rule'\''s own text against it: a fact that text covers is a finding, unless its age leaves it out as above. When in doubt, file the finding, not a note: under the closest rule, at the band that rule gives, within the limits of [`rule_id` Format](#rule_id-format).' > /dev/null ||
     printf 'note or finding\treferences/findings-schema.md\tno test of note against finding\n'
-  # One pass over an input's dependence on another, one finding.
+  # One pass over an input's dependence on another, one review.
   awk '/^##+ / { on = ($0 == "### Final Step: Assemble the Findings") } on' "$d/references/workflow.md" |
     grep -F 'An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.' > /dev/null ||
     printf 'input dependence\treferences/workflow.md\tthe dependence of an input may come out one review at a time\n'
@@ -626,9 +626,10 @@ a passed check written as a note~empty note~references/findings-schema.md~s/A ch
 a repeat written as a note~empty note~references/findings-schema.md~s/, and a repeat of a finding or of another note of this review, in the same or other words, are not notes/ are not notes/
 a note with nothing to act on~empty note~references/findings-schema.md~s/what a maintainer could act on and you found/what you found/
 no test of note against finding~note or finding~references/findings-schema.md~s/a fact that text covers is a finding/a fact that text covers may be a note/
-a doubt filed below its band~note or finding~references/findings-schema.md~s/at the band that rule gives\./at a lower band./
+a doubt filed below its band~note or finding~references/findings-schema.md~s/at the band that rule gives,/at a lower band,/
 a doubt with no rule to file it under~note or finding~references/findings-schema.md~s/under the closest rule, at the band/under its rule, at the band/
-a required note filtered out~empty note~references/findings-schema.md~s/A note a check file calls for is still written/A note a check file calls for is dropped/
+a required note filtered out~empty note~references/findings-schema.md~s/gave no answer is still written/gave no answer is dropped/
+a doubt filed below its effect~note or finding~references/findings-schema.md~s/, within the limits of \[`rule_id` Format\](#rule_id-format)//
 part of the dependence checked~input dependence~references/workflow.md~s/is checked for all of that dependence in the same pass/is checked/
 an aspect left for the next review~input dependence~references/workflow.md~s/is filed in this review/may be filed in a later review/
 an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
