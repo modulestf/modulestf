@@ -272,7 +272,7 @@ retrust() {
   list="$(sed -n 's/^TRUST_FILES="\(.*\)"$/\1/p' "$FR")"
   [ ! -f "$RUN/reviewed.json" ] || list="$list reviewed.json"
   for k in 1 2 3 4 5; do
-    [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/files.json rounds/$k/dispositions.json"
+    [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/files.json rounds/$k/items.json rounds/$k/dispositions.json"
   done
   for k in 1 2 3 4 5; do for f in refused.txt unchanged.txt final.txt commit.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
   for f in $list; do
