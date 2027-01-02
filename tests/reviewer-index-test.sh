@@ -152,6 +152,12 @@ index_check() {
   awk '/^##+ / { on = ($0 == "### Final Step: Assemble the Findings") } on' "$d/references/workflow.md" |
     grep -F 'An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.' > /dev/null ||
     printf 'input dependence\treferences/workflow.md\tthe dependence of an input may come out one review at a time\n'
+  # A value taken back is asked about, and never settled from a page.
+  grep -F 'For an input or a switch the change adds or changes, also ask what an existing resource gets when a value is taken back: an argument that then gets `null` and is Optional and Computed is not reset and keeps its old value. A text that says otherwise is `structure.docs-contradict-code`; with no such text it is `structure.input-ignored-in-branch`, by its bands. A plain input a caller only unsets files nothing unless a text says it is reset. Here Optional and Computed comes from the type'\''s host fact sheet or a `claim` line in state `verified` with a `plan-*` predicate, never from a page or memory; with neither, it is `review.check-not-run`, MEDIUM, naming the argument, where the finding would be above LOW, and a note otherwise.' "$d/references/workflow.md" > /dev/null ||
+    printf 'taken back value\treferences/workflow.md\tan argument that is not reset may pass unasked\n'
+  # A comment beside the check that enforces it needs no source of its own.
+  grep -F 'A comment that only restates a restriction which a `validation` or `precondition` the change adds or edits enforces is not filed as `structure.comment-unsourced` for its missing source alone; one that a page, sheet or the code shows false or narrower is filed as above.' "$d/references/check-c-structure.md" > /dev/null ||
+    printf 'restated restriction\treferences/check-c-structure.md\ta restated restriction is filed for its source, or a false one is dropped\n'
   heads "$d" > "$TMP/ix-heads"
   IDS=1 heads "$d" > "$TMP/ix-named"
   (cd "$d" && find . -type f | sed 's|^\./||') > "$TMP/ix-files"
@@ -632,6 +638,14 @@ a required note filtered out~empty note~references/findings-schema.md~s/gave no 
 a doubt filed below its effect~note or finding~references/findings-schema.md~s/, within the limits of \[`rule_id` Format\](#rule_id-format)//
 part of the dependence checked~input dependence~references/workflow.md~s/is checked for all of that dependence in the same pass/is checked/
 an aspect left for the next review~input dependence~references/workflow.md~s/is filed in this review/may be filed in a later review/
+a taken back value never asked~taken back value~references/workflow.md~s/also ask what an existing resource gets when a value is taken back/describe the input/
+a false text filed as an ignored input~taken back value~references/workflow.md~s/A text that says otherwise is `structure\.docs-contradict-code`/A text that says otherwise is nothing/
+a silent text filing nothing~taken back value~references/workflow.md~s/with no such text it is `structure\.input-ignored-in-branch`, by its bands/with no such text nothing is filed/
+every unset input filed~taken back value~references/workflow.md~s/A plain input a caller only unsets files nothing unless/A plain input a caller unsets is filed even unless/
+the flags read from a page~taken back value~references/workflow.md~s/never from a page or memory/or from a page/
+unknown flags passed in silence~taken back value~references/workflow.md~s/where the finding would be above LOW, and a note otherwise/and nothing otherwise/
+a restated restriction filed for its source~restated restriction~references/check-c-structure.md~s/is not filed as `structure\.comment-unsourced` for its missing source alone/is filed as `structure.comment-unsourced`/
+a false restated restriction dropped~restated restriction~references/check-c-structure.md~s/shows false or narrower is filed as above/shows false or narrower is not filed/
 an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
 a row deleted~missing row~references/run/check-c.md~/^| `structure.grouping` /d
 a row duplicated~missing row~references/run/check-g.md~/^| `claim.refuted` /p
