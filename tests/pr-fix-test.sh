@@ -1822,11 +1822,11 @@ t_pi_enter_() { # it appears while the providers run
   grep -q "abort: $PI_UNREAD.*; providers of the head ran meanwhile" "$TMP/t.out" && [ -s "$TMP/tf-cwd.log" ] && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
 }
 run t_pi_enter "plan inputs: a review run whose directory or state directory cannot be entered refuses, and aborts after the providers; one with no arguments does not"
-pi_noanswer() { # verify round 1 while the temporary root turns unreadable during the providers: no answer, and no verification tree is left
-  local rc; printf 'chmod 300 "%s/tmp"\n' "$TMP" > "$TMP/plant"; : > "$TMP/tf-cwd.log"
-  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1; rc=$?; chmod 700 "$TMP/tmp"; rm -f "${TMP:?}/plant"
-  [ "$rc" = 1 ] && [ -s "$TMP/tf-cwd.log" ] && grep -q "^fix-run.sh: the temporary directory $TMP/tmp cannot be listed.*; providers of the head ran meanwhile, so round 1 is not verified: nothing of the run is lost, verify again once that directory can be read$" "$TMP/t.out" &&
-    [ -d "$RUN" ] && [ ! -e "$RUN/rounds/1/verified.txt" ] && [ ! -e "$RUN/rounds/1/verify.json" ] && [ -z "$(find "$TMP/tmp" -maxdepth 1 -name 'pr-fix-verify.*')" ] || { echo "status $rc"; cat "$TMP/t.out"; return 1; }
+pi_noanswer() { # [round]: verify it, round 1 by default, while the temporary root turns unreadable during the providers: no answer, and no verification tree is left
+  local rc n="${1:-1}"; printf 'chmod 300 "%s/tmp"\n' "$TMP" > "$TMP/plant"; : > "$TMP/tf-cwd.log"
+  fr verify "$RUN" --round "$n" > "$TMP/t.out" 2>&1; rc=$?; chmod 700 "$TMP/tmp"; rm -f "${TMP:?}/plant"
+  [ "$rc" = 1 ] && [ -s "$TMP/tf-cwd.log" ] && grep -q "^fix-run.sh: the temporary directory $TMP/tmp cannot be listed.*; providers of the head ran meanwhile, so round $n is not verified: nothing of the run is lost, verify again once that directory can be read$" "$TMP/t.out" &&
+    [ -d "$RUN" ] && [ ! -e "$RUN/rounds/$n/verified.txt" ] && [ ! -e "$RUN/rounds/$n/verify.json" ] && [ -z "$(find "$TMP/tmp" -maxdepth 1 -name 'pr-fix-verify.*')" ] || { echo "status $rc"; cat "$TMP/t.out"; return 1; }
 }
 t_pi_relist() { # the second look gets no answer: the run goes on with the next verify, and nothing takes the round as verified before
   local h N='round 1 is not verified' REAL_VERIFY=1; [ "$(id -u)" != 0 ] || return 0
@@ -4853,6 +4853,17 @@ t_unverified() { # a round nobody verified to the end is not compared, and the g
   fr cleanup "$RUN" > /dev/null
 }
 run t_unverified "verification: a round whose verify never started, was cut or failed, or ran on another tree, is not compared, and the gate and the push refuse it; the final review and a round that changed nothing need none"
+t_pi_two() { # round 2 gets no answer, an edit nobody committed puts round 1's tree back and a verify of round 1 passes on it: that says nothing of round 2
+  local REAL_VERIFY=1 N="round 2 is not verified"; [ "$(id -u)" != 0 ] || return 0
+  pi_dirs; cut_round && fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && cmp_n 1 "$FMED" && next_n 2 "Two." && pi_noanswer 2 || { cat "$TMP/t.out"; return 1; }
+  CG checkout -q HEAD~1 -- . && fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && [ "$(CG rev-parse "$(cat "$RUN/rounds/1/verified.txt")^{tree}")" = "$(CG rev-parse 'HEAD~1^{tree}')" ] || { cat "$TMP/t.out"; return 1; }
+  # With the edit still there the proof fits the work tree, which is no tree of the run's head; without it nothing fits.
+  ! cmp_n 2 '[]' > /dev/null && grep -qx 'fix-run.sh: the clone holds changes that no commit of the run holds: undo them; nothing compared' "$TMP/c.out" && ! GATE && grep -qx "$N: verify $RUN --round 2" "$TMP/gate.last" &&
+    CG checkout -q HEAD -- . && ! cmp_n 2 '[]' > /dev/null && grep -qxF "fix-run.sh: $N: no verify of its tree ran to its end; next: verify $RUN --round 2" "$TMP/c.out" && ! GATE && grep -qx "$N: verify $RUN --round 2" "$TMP/gate.last" && [ ! -e "$RUN/rounds/2/review.json" ] || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  : > "$TMP/git-argv.log"; ! PUSH > "$TMP/p.out" 2>&1 && ! grep -q ' push ' "$TMP/git-argv.log" || { cat "$TMP/p.out"; return 1; }
+  fr verify "$RUN" --round 2 > "$TMP/t.out" 2>&1 && cmp_n 2 '[]' && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/gate.last"; return 1; }
+}
+run t_pi_two "verification: a verify that passed on the tree of an earlier round is no proof for the round after it, at compare, the gate and the push"
 
 t_low_spent() { # a LOW a round said apply for without changing its file is no work for another round, so the gate does not offer one; one whose file the round changed is offered
   local A W how; A="$(jq -c --argjson l "$FLOW" '. + [$l[0] | .file = "main.tf" | .line = 1]' <<< "$ROUND0")"; W="$(jq -c '[.[1]]' <<< "$A")"
@@ -5295,6 +5306,10 @@ mutate "the end of a verify taken as recorded" 's/\n    fail "the end of this ve
 mutate "no room for the list taken as no review run" 's/  done <<< "\$dirs" \|\| \{ #[^\n]*\n[^\n]*return 3; \}/  done <<< "\$dirs"/' t_pi_string
 mutate "compare of a round that is not verified" 's/\n  tree_verified "\$tree" \|\| fail [^\n]*//' t_unverified
 mutate "the gate silent on a round that is not verified" 's/\n  \[ -n "\$gen" \] \|\| tree_verified [^\n]*//' t_unverified
+mutate "a verify of an earlier round taken for a later one" 's/(\[ ! -s "\$RUN\/rounds\/\$k\/verified\.txt" \] \|\| )\[ "\$\(G rev-parse [^\n]*? != "\$1" \] \|\| return 0/$1return 0/' t_pi_two
+mutate "a tree no commit holds compared" 's/\n  jq -e [^\n]*fail "the clone holds changes that no commit of the run holds[^\n]*//' t_pi_two
+mutate "the gate takes the proof of the work tree" 's/then pushed="\$\(G rev-parse [^\n]*?\)"; else/then pushed="\$(G write-tree)"; else/' t_pi_two
+mutate "every round held to a proof of its own" 's/\|\| tree_verified "\$pushed" \|\|/|| { for k in \$ROUNDS; do [ ! -d "\$RUN\/rounds\/\$k" ] || [ -s "\$RUN\/rounds\/\$k\/verified.txt" ] || break; done; [ ! -d "\$RUN\/rounds\/\$k" ]; } ||/' t_pi_stranded
 mutate "a verification of another tree taken" 's/(\[ ! -s "\$RUN\/rounds\/\$k\/verified\.txt" \] \|\| )\[ "\$\(G rev-parse [^\n]*? != "\$1" \] \|\| return 0/$1return 0/' t_unverified
 mutate "the record of a verify no trust file" 's/unchanged\.txt final\.txt verified\.txt commit\.txt/unchanged.txt final.txt commit.txt/' t_unverified
 mutate "a round with the pinned tree held to a verify" 's/local k; \[ "\$1" != "\$\(G rev-parse "\$PINNED\^\{tree\}"\)" \] \|\| return 0/local k/' t_unverified

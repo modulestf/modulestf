@@ -2188,8 +2188,9 @@ cmd_compare() {
   [ -z "$(final_round)" ] || first="$(final_round)"
   [ "$first" != "$ROUND" ] || max=$((used + 1)) # what the final review finds gets a round, the one extra round when none was left
   G add -A > /dev/null 2>&1; tree="$(G write-tree)"; head="$(G rev-parse HEAD)"
-  tree_verified "$tree" || fail "round $ROUND is not verified: no verify of its tree ran to its end; next: verify $RUN --round $(to_verify)"
   ! there "$RD/final.txt" || [ "$tree" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fail "the work tree is no longer the one the final review was given; nothing compared"
+  tree_verified "$tree" || fail "round $ROUND is not verified: no verify of its tree ran to its end; next: verify $RUN --round $(to_verify)"
+  jq -e '.commit_identity == null' "$RUN/state.json" > /dev/null || [ "$tree" = "$(G rev-parse 'HEAD^{tree}')" ] || fail "the clone holds changes that no commit of the run holds: undo them; nothing compared"
   # Attribution: the round's changed paths are those between the pinned head and the judged tree.
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$tree" > "$RD/changed" 2> /dev/null || fail "the round's changed paths cannot be read"
   # And those this round changed, against the tree the review before it judged: what closes a note.
@@ -2278,8 +2279,7 @@ gate_check() {
   # With no reviewed round, only a generated-only run passes, judged commit by commit below.
   local gen=""
   if [ ! -f "$RUN/reviewed.json" ]; then [ -s "$RUN/generate/commit.txt" ] || { echo "no round was reviewed"; return 1; }; gen=1; fi
-  local last k; last="$(last_reviewed)"
-  [ -n "$gen" ] || tree_verified "$(jq -r '.tree' "$RUN/reviewed.json")" || { k="$(to_verify)"; echo "round $k is not verified: verify $RUN --round $k"; }
+  local last k pushed; last="$(last_reviewed)"
   # The local configuration holds only the keys this run wrote.
   G config --local --list | LC_ALL=C sort | cmp -s - "$RUN/config-keys.txt" || echo "the clone's local config changed"
   G add -A > /dev/null 2>&1
@@ -2287,6 +2287,9 @@ gate_check() {
   local name email ncommits
   name="$(jq -r '.commit_identity.name // ""' "$RUN/state.json")"; email="$(jq -r '.commit_identity.email // ""' "$RUN/state.json")"
   ncommits="$(G rev-list --count "$PINNED..HEAD" 2> /dev/null)" || ncommits=x
+  # The proof is of the tree that is pushed, the head's, or of the patch's, whatever was verified of another round.
+  if [ -n "$name" ]; then pushed="$(G rev-parse 'HEAD^{tree}')"; else pushed="$(G write-tree)"; fi
+  [ -n "$gen" ] || tree_verified "$pushed" || { k="$(to_verify)"; echo "round $k is not verified: verify $RUN --round $k"; }
   if [ -n "$name" ]; then
     G merge-base --is-ancestor "$PINNED" HEAD 2> /dev/null || echo "the commits do not descend from the pinned head"
     [ -z "$(G rev-list --min-parents=2 "$PINNED..HEAD")" ] || echo "a commit since the pinned head is a merge"
