@@ -1391,7 +1391,7 @@ t_record_lines() { # N-002: the round record in the line form of pr-review's han
 run t_record_lines "record: the round record has the line form of pr-review's handover, equal to review-run.sh's"
 # An interrupt at an exact place: BASH_ENV puts a DEBUG trap into fix-run.sh alone. start is the first command after the run was
 # copied, end the one after the command is done, a number that many commands after the start, and a word of the script the first command that
-# holds it. With CUT_AT=count it writes how many there are, and with CUT_DO it runs that there in place of a signal. The signals are set to their default first, since a background shell ignores INT.
+# holds it. With CUT_AT=count it writes how many there are, and with CUT_DO it runs that there in place of a signal. The signals are set to their default first, since a background shell ignores INT and a CI runner PIPE, and bash cannot catch or get one that was ignored when it started.
 cat > "$TMP/cut.env" <<'CUT'
 unset BASH_ENV # so that only the first shell, which runs fix-run.sh, has the trap; bash 3.2 does not know the script by $0 yet
 CUT_N="" CUT_DONE=""
@@ -1407,7 +1407,7 @@ trap 'cut_hook "$BASH_COMMAND"' DEBUG
 CUT
 cut_at() { # place, signal, command...: fix-run.sh cut there
   local at="$1" sig="$2"; shift 2
-  CUT_AT="$at" CUT_SIG="$sig" CUT_FILE="$TMP/cut.n" BASH_ENV="$TMP/cut.env" perl -e '$SIG{$_} = "DEFAULT" for qw(INT HUP TERM); exec @ARGV' "$SH" "$FR" "$@" > "$TMP/cut.out" 2>&1
+  CUT_AT="$at" CUT_SIG="$sig" CUT_FILE="$TMP/cut.n" BASH_ENV="$TMP/cut.env" perl -e '$SIG{$_} = "DEFAULT" for qw(INT HUP TERM PIPE); exec @ARGV' "$SH" "$FR" "$@" > "$TMP/cut.out" 2>&1
 }
 st_wipe() { local d; for d; do [ ! -e "$d" ] || { find "$d" -type d -exec chmod u+w {} +; rm -rf -- "$d"; }; done; }
 st_keep() { st_wipe "$TMP/st-$1"; mkdir "$TMP/st-$1" && cp -pPR "$RUN" "$TMP/st-$1/run" && cp -pPR "$OUT" "$TMP/st-$1/out"; } # name: the run and its output directory
@@ -4882,6 +4882,17 @@ t_task_gone() { # the review task cannot be made: no random suffix, or a part of
     fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && cmp_n 1 '[]' && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/c.out"; return 1; }
 }
 run t_task_gone "verify: when the review task cannot be made there is no proof either, and a round is compared only with a task of its own"
+
+t_cut_pipe() { # an output nobody reads any more: with PIPE at its default the command is killed and undone by the next one; with PIPE ignored, as on a CI runner, it runs to its end and is whole. Never half of it
+  local how c; cut_run && fr round "$RUN" > /dev/null && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr decisions "$RUN" > /dev/null && st_keep base && st_sum > "$TMP/sum.base" && fr commit "$RUN" --round 1 > /dev/null 2>&1 && fr decisions "$RUN" > /dev/null && st_sum > "$TMP/sum.after" || return 1
+  for how in DEFAULT IGNORE; do
+    st_back base; perl -e '$SIG{PIPE} = shift; pipe(my $r, my $w) or die; close $r; open(STDOUT, ">&", $w) or die; exec @ARGV' "$how" "$SH" "$FR" commit "$RUN" --round 1 2> /dev/null
+    c=after; [ "$how" = IGNORE ] || { c=base; [ -e "$OUT/step.txt" ] || { echo "not killed"; return 1; }; }
+    fr decisions "$RUN" > "$TMP/t.out" 2>&1 && no_left && st_sum > "$TMP/sum.cut" && cmp -s "$TMP/sum.$c" "$TMP/sum.cut" || { echo "$how"; cat "$TMP/t.out"; diff "$TMP/sum.$c" "$TMP/sum.cut" | head; return 1; }
+  done
+  fr cleanup "$RUN" --delete-set-aside > /dev/null
+}
+run t_cut_pipe "interrupts: a command whose output is closed is undone whole or done whole, with PIPE at its default and ignored"
 
 t_cut_keep() { # what somebody wrote in the run before the undo, or between two tries of it, is never lost: it is in the run or in a state set aside, which the output names. A file, a line, two links with their targets swapped, a reviewer's findings
   local k how n at; cut_run && fr round "$RUN" > /dev/null && fix_edit && fr decisions "$RUN" > /dev/null && ln -s one "$RUN/clone/a" && ln -s two "$RUN/clone/b" && st_keep base && st_sum > "$TMP/sum.base" || return 1
