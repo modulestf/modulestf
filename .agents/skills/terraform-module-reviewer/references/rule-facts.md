@@ -76,7 +76,7 @@ The registry columns are for the deterministic facts engine designed in [the fac
 | `profile.template-drift` | none | - | - | never | candidate | path | touched-block | no | root | candidates, file-index | MEDIUM, LOW | lead | lead |
 | `profile.title-misspelling` | none | - | - | never | llm | path | any-file-in-area | yes | root | none | LOW | - | - |
 | `profile.title-truncated` | none | - | - | never | llm | path | any-file-in-area | yes | root | none | MEDIUM | - | - |
-| `profile.title-uninformative` | none | - | - | never | llm | path | any-file-in-area | yes | root | none | MEDIUM | - | - |
+| `profile.title-uninformative` | none | - | - | never | llm | path | any-file-in-area | yes | root | none | LOW | - | - |
 | `profile.unrelated-change-bundled` | none | - | - | never | llm | config-semantic | touched-block | yes | root, submodule | interface-diff | LOW | - | - |
 | `review.check-not-run` | none | - | - | never | llm | path | any-file-in-area | yes | root, submodule, example | area-rules | MEDIUM | - | - |
 | `review.no-change-identified` | none | - | - | never | llm | path | any-file-in-area | yes | root | none | MEDIUM | - | - |
