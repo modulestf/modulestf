@@ -52,7 +52,7 @@ fail() { echo "fix-run.sh: $1"; OVER=1; exit 1; }
 shown() { J -Rr 'include "fix-run"; shown'; } # lines from outside on their way to the terminal; in jq the function of that name
 J() { jq -L "$HERE" -L "$PRR" "$@"; } # jq with fix-run.jq (and stage-contract.jq); every filter starts with include "fix-run";
 there() { [ -e "$1" ] || [ -L "$1" ]; } # a path that exists in any form, a dangling link included
-wipe() { ! there "$1" || { find "$1" -type d -exec chmod u+w {} + 2> /dev/null; rm -rf -- "$1"; }; }
+wipe() { ! there "$1" || { find -P "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2> /dev/null; rm -rf -- "$1"; }; } # follows no link, the path itself included; a shut directory is opened before find goes in
 delete_run() { # the pattern-checked delete of github-io.md, Cleanup, for this skill's template
   case "${ROOT-}" in /?*) ;; *) return 1 ;; esac
   case "${RUN-}" in
@@ -63,12 +63,12 @@ delete_run() { # the pattern-checked delete of github-io.md, Cleanup, for this s
 delete_vtree() { # the verification tree of a verify that is running, under the same pattern check
   case "${ROOT-}" in /?*) ;; *) return 0 ;; esac
   case "${VTREE-}" in
-    "$ROOT"/pr-fix-verify.??????) find "$VTREE" -type d -exec chmod u+w {} + 2> /dev/null; rm -rf -- "$VTREE" ;;
+    "$ROOT"/pr-fix-verify.??????) wipe "$VTREE" ;;
   esac
   VTREE=""
 }
 delete_xtree() { # the extract of write-path.md, Allowed Paths: only the verified path
-  case "${XTREE-}" in "${ROOT-}"/pr-fix-extract.??????) chmod -R u+w "$XTREE" 2> /dev/null; rm -rf -- "$XTREE" ;; esac
+  case "${XTREE-}" in "${ROOT-}"/pr-fix-extract.??????) wipe "$XTREE" ;; esac
   XTREE=""
 }
 abort() { echo "fix-run.sh: abort: $1"; delete_xtree; delete_vtree; delete_run && echo "run directory deleted"; left_line; exit 1; }
@@ -103,7 +103,7 @@ step_begin() {
   wipe "$RUN/.step"; rm -f -- "$OUT/step.trees" "$OUT/step.undo"
   mkdir "$RUN/.step" && find "$RUN" -mindepth 1 -maxdepth 1 ! -name .step -exec sh -c 'd="$1"; shift; cp -pPR -- "$@" "$d/"' sh "$RUN/.step" {} + 2> /dev/null &&
     cp -- "$OUT/trust.sha256" "$OUT/step.sha256" && printf '%s\n' "$CMD" "$$" "$(started "$$")" > "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/step.txt" ||
-    { wipe "$RUN/.step"; fail "the run cannot be copied before $CMD, so an interrupt could not be undone: make room on the disk and every file of the run readable; nothing ran"; }
+    { wipe "$RUN/.step"; fail "the run cannot be copied before $CMD, so an interrupt could not be undone: a file of the run cannot be read, or the disk is full; nothing ran"; }
   STEP=1
 }
 step_end() { # the one moment the step counts: the mark goes first, and no signal stops the rest, which would call the step undone
@@ -136,8 +136,8 @@ step_left() { # at the start of a command: the step an earlier one left unfinish
   # shellcheck disable=SC2009 # one process by its number
   ! kill -0 "$p" 2> /dev/null || [ "$(started "$p")" != "$t" ] || fail "the command $c of this run is still running (process $p): wait for it, or end it; nothing ran"
   STEP=1 # from here on an interrupt undoes it too
-  [ ! -f "$OUT/step.trees" ] || while IFS= read -r e; do VTREE="$e"; delete_vtree; XTREE="$e"; delete_xtree; done < "$OUT/step.trees"
-  step_undo || { STEP=""; fail "the unfinished $c cannot be undone: make room on the disk, and when $SIDE.20 is there take away those nobody needs; then run any command again; nothing is lost"; }
+  [ ! -f "$OUT/step.trees" ] || while IFS= read -r e; do [[ "${e##*/}" =~ ^pr-fix-[a-z]+\.[A-Za-z0-9]{6}$ ]] && [ "${e%/*}" = "$ROOT" ] || continue; VTREE="$e"; delete_vtree; XTREE="$e"; delete_xtree; done < "$OUT/step.trees"
+  step_undo || { STEP=""; fail "the unfinished $c cannot be undone: the temporary directory takes no new name or file, or $SIDE.20 is there and those nobody needs must go first; then run any command again; nothing is lost"; }
   trap on_int INT TERM HUP
   echo "fix-run.sh: $c was cut off and is undone: the run is as it was before it, so run $c again when you still need it"; kept_line
 }
@@ -163,7 +163,9 @@ open_run() {
   exec 9>&1
   trap on_int INT TERM HUP
   trap on_exit EXIT
-  [ "$CMD" = cleanup ] || { step_left; trust_check; }
+  [ "$CMD" = cleanup ] || { step_left
+    for s in clone rounds drafts; do [ ! -L "$RUN/$s" ] || fail "$RUN/$s is a symbolic link, which this script never makes: put the directory back, or cleanup $RUN; nothing ran"; done
+    trust_check; }
   [ "$CMD" = cleanup ] || [ ! -f "$RUN/decisions.json" ] || jq -e 'all(.[]; .kind)' "$RUN/decisions.json" > /dev/null ||
     fail "this run was started by an earlier version of the skill, and its answers cannot be read: start a new run"
   case "$CMD" in decide | round | wrappers | docs | drafts | verify | apply | commit | compare | generate | final | reword) no_host_write ;; esac
@@ -592,7 +594,7 @@ tree_verified() { # tree; the pinned head's own needs none, since the review bef
   for k in $ROUNDS; do [ ! -s "$RUN/rounds/$k/proof.txt" ] || [ "$(G rev-parse -q --verify "$(cat "$RUN/rounds/$k/proof.txt")^{tree}" 2> /dev/null)" != "$1" ] || return 0; done; return 1
 }
 drop_proofs() { # and the review task of each round nobody compared yet: it speaks of a tree verified before
-  local k; for k in $ROUNDS; do rm -f -- "$RUN/rounds/$k/proof.txt" && { there "$RUN/rounds/$k/review.json" || rm -f -- "$RUN/rounds/$k/review-task.md"; } || return 1; done
+  local k; for k in $ROUNDS; do rm -f -- "$RUN/rounds/$k/proof.txt" && { there "$RUN/rounds/$k/review.json" || there "$RUN/rounds/$k/final.txt" || rm -f -- "$RUN/rounds/$k/review-task.md"; } || return 1; done
 }
 to_verify() { local k n=1; for k in $ROUNDS; do [ ! -d "$RUN/rounds/$k" ] || there "$RUN/rounds/$k/final.txt" || ! round_done "$k" || n="$k"; done; echo "$n"; } # the round whose verify judges the tree of now
 round_counts() { [ -f "$RUN/rounds/$1/review.json" ] && round_done "$1"; }
@@ -2863,7 +2865,6 @@ cmd_replies() {
 }
 
 cmd_cleanup() {
-  [ ! -d "$RUN/clone" ] || G worktree prune > /dev/null 2>&1
   delete_run || fail "refusing to delete: $RUN"
   echo "cleanup: run directory deleted; kept: $OUT"
   cleanup_sides
