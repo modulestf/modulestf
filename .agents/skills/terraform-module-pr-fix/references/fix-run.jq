@@ -369,7 +369,7 @@ def with_decisions($f): . as $now | [.[] | ident] as $here
     | (if $own == null and $f.shown[.id] then $f.shown[.id].from as $o | first($f.decisions[] | select(.item == $o)) | own($f) else null end) as $sh | ($own // $sh) as $d
     | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove}
         + (if $d.item == .id then {} else {earlier: $d.item} end) + (if $d.text == .text then {} else {before: $d.text} end) end)
-    | .carried = ($own != null and $own.held and .decided.before == null)
+    | .carried = ($own != null and $own.held)
     # Asked because of an answer of an earlier review on the rule and file, replaced or not: a new answer there ends nothing here.
     | .answered = (if $d != null or $u == null then null else [$f.decisions[] | select(.basis < $f.at and (.fingerprint | rule_of) == $u) | {item, text, choice: words}] | last end)
     | .rows = ([$f.said[] | select(ident | . == $k or ($sh != null and . == ($sh | ident))) | .own = true | .pending = (.pending and ($own.rounds // -1) < .round)] + [$f.said[] | (.fingerprint | block_of) as $sb
@@ -378,12 +378,10 @@ def with_decisions($f): . as $now | [.[] | ident] as $here
 # Input: the items an answer can be given on. The one with the id $id, else the one with the words that id had when it was answered or
 # showed an answer, when exactly one has them: the same finding under its id of today. Or null.
 def named($f; $id): . as $all | first(($all[] | select(.id == $id)), ((([$f.decisions[] | select(.item == $id)] | last) // $f.shown[$id] | select(.) | ident) as $k | [$all[] | select(ident == $k)] | select(length == 1) | .[0]), null);
-# The addresses an answer still lets go, but for those the tree lost already: a new answer on the same finding names each.
-def unsaid($f): (.remove // []) - $f.gone | unique;
 # Input: the items an answer can be given on. What a decision on $id with these addresses meets: {id, entry, others}, with was, the id the
 # user named, when the finding has another now; or {refuse}. others: the answers that stand on other findings of the block, to be named to the user.
 def take($f; $id; $addresses): named($f; $id) as $i | (if $i then $i | own($f) else [$f.decisions[] | select(.item == $id)] | last end) as $own
-  | (($own | unsaid($f)) - $addresses) as $unsaid
+  | (($own.remove // []) - $addresses | unique) as $unsaid
   | if any($addresses[]; IN($f.gone[])) or $own.held == true then {refuse: "this run has carried it out already, so nothing is recorded: do not push, start a new run and give the answer there"}
     elif $i == null then {none: true, refuse: "no open item \($id), so nothing is recorded; for another answer on an item this run has closed, do not push, start a new run and give the answer there"}
     elif ($unsaid | length) > 0
