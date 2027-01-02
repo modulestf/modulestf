@@ -4886,10 +4886,11 @@ run t_task_gone "verify: when the review task cannot be made there is no proof e
 t_cut_keep() { # what somebody wrote in the run before the undo, or between two tries of it, is never lost: it is in the run or in a state set aside, which the output names. A file, a line, two links with their targets swapped, a reviewer's findings
   local k how n at; cut_run && fr round "$RUN" > /dev/null && fix_edit && fr decisions "$RUN" > /dev/null && ln -s one "$RUN/clone/a" && ln -s two "$RUN/clone/b" && st_keep base && st_sum > "$TMP/sum.base" || return 1
   k="$TMPDIR/pr-fix-undone.${RUN##*.}"
+  said() { echo "set aside: $1 of this run, each as an undo found it, with what somebody wrote there since: $2; only cleanup $RUN --delete-set-aside deletes them"; } # how many, the paths
   edits() { printf 'mine\n' > "$RUN/clone/new.txt"; printf '# mine\n' >> "$RUN/clone/variables.tf"; ln -sfn two "$RUN/clone/a"; ln -sfn one "$RUN/clone/b"; echo '["mine"]' > "$RUN/rounds/1/findings.json"; }
   for how in kill signal; do
     st_back base; if [ "$how" = kill ]; then cut_at start KILL docs "$RUN" --round 1; edits; fr decisions "$RUN" > "$TMP/t.out" 2>&1; else CUT_DO="$(declare -f edits); edits; kill -s TERM \$\$" cut_at start TERM docs "$RUN" --round 1; cp "$TMP/cut.out" "$TMP/t.out"; fi
-    [ "$(aside)" = "$k.1" ] && grep -qxF "set aside: the run as the undo found it, with what somebody wrote there since, in $k.1; cleanup of this run deletes it" "$TMP/t.out" && [ "$(cat "$k.1/clone/new.txt")" = mine ] && [ "$(tail -n 1 "$k.1/clone/variables.tf")" = '# mine' ] &&
+    [ "$(aside)" = "$k.1" ] && grep -qxF "$(said 1 "$k.1")" "$TMP/t.out" && [ "$(cat "$k.1/clone/new.txt")" = mine ] && [ "$(tail -n 1 "$k.1/clone/variables.tf")" = '# mine' ] &&
       [ "$(readlink "$k.1/clone/a")$(readlink "$k.1/clone/b")" = twoone ] && [ "$(cat "$k.1/rounds/1/findings.json")" = '["mine"]' ] && [ ! -e "$k.1/.step" ] && [ -n "$(find "$k.1" -maxdepth 0 -perm 700)" ] &&
       no_left && st_sum > "$TMP/sum.cut" && cmp -s "$TMP/sum.base" "$TMP/sum.cut" || { echo "$how"; cat "$TMP/t.out"; aside; return 1; }
   done
@@ -4903,12 +4904,31 @@ t_cut_keep() { # what somebody wrote in the run before the undo, or between two 
   # All the names taken: the undo refuses, and nothing is gone or changed. With one free it goes on.
   st_back base; cut_at start KILL docs "$RUN" --round 1; edits; for n in $(seq 1 20); do mkdir "$k.$n"; done
   ! fr decisions "$RUN" > "$TMP/t.out" 2>&1 && grep -q '^fix-run.sh: the unfinished docs cannot be undone: ' "$TMP/t.out" && [ "$(cat "$RUN/clone/new.txt")" = mine ] && [ -z "$(ls -A "$k.20")" ] && echo later > "$RUN/clone/later" && ! fr decisions "$RUN" > "$TMP/t.out" 2>&1 && echo last > "$RUN/clone/last" && rmdir "$k.7" && fr decisions "$RUN" > "$TMP/t.out" 2>&1 && [ "$(cat "$k.7/clone/new.txt" "$k.7/clone/later" "$k.7/clone/last")" = $'mine\nlater\nlast' ] || { cat "$TMP/t.out"; return 1; }
-  # cleanup names and deletes them; an abort names and leaves them, and a cleanup of the run that is gone takes them.
-  fr cleanup "$RUN" > "$TMP/t.out" && grep -q "^cleanup: deleted too, set aside by an undo: $k.1 .*$k.20 \$" "$TMP/t.out" && [ -z "$(aside)" ] && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
+  # With the option cleanup names and deletes them; an abort names and leaves them.
+  fr cleanup "$RUN" --delete-set-aside > "$TMP/t.out" && grep -q "^cleanup: deleting what an undo set aside: $k.1 .*$k.20\$" "$TMP/t.out" && [ -z "$(aside)" ] && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
   st_back base; cut_at start KILL docs "$RUN" --round 1; edits; fr decisions "$RUN" > /dev/null 2>&1; echo x >> "$OUT/trust.sha256"; fr decisions "$RUN" > "$TMP/t.out" 2>&1 && return 1
-  grep -qxF "set aside by an undo and still there, until cleanup of this run: $k.1 " "$TMP/t.out" && [ ! -e "$RUN" ] && [ "$(cat "$k.1/clone/new.txt")" = mine ] && fr cleanup "$RUN" > "$TMP/t.out" 2>&1 && [ -z "$(aside)" ] && ! fr cleanup "$RUN" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
+  grep -qxF "$(said 1 "$k.1")" "$TMP/t.out" && [ ! -e "$RUN" ] && [ "$(cat "$k.1/clone/new.txt")" = mine ] && fr cleanup "$RUN" --delete-set-aside > "$TMP/t.out" 2>&1 && [ -z "$(aside)" ] && ! fr cleanup "$RUN" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
 }
-run t_cut_keep "interrupts: what somebody wrote in the run before the undo, or between two tries of it, is set aside whole and named, and cleanup takes it"
+run t_cut_keep "interrupts: what somebody wrote in the run before the undo, or between two tries of it, is set aside whole and named"
+
+t_cut_cleanup() { # one HUP, and the session that saw the path is gone: every later command names what was set aside, cleanup leaves it and says how to delete it, and only the option deletes it, named first
+  local k c g="$TMP/siderm"; cut_run && fr round "$RUN" > /dev/null && st_keep base || return 1; k="$TMPDIR/pr-fix-undone.${RUN##*.}"
+  said() { echo "set aside: $1 of this run, each as an undo found it, with what somebody wrote there since: $2; only cleanup $RUN --delete-set-aside deletes them"; }
+  for c in 1 2; do CUT_DO='echo mine > "$RUN/clone/new.txt"; kill -s HUP $$' cut_at start HUP decisions "$RUN"; done
+  for c in decisions path; do fr "$c" "$RUN" > "$TMP/t.out" 2>&1 && [ "$(grep -cxF "$(said 2 "$k.1 $k.2")" "$TMP/t.out")" = 1 ] || { echo "$c"; cat "$TMP/t.out"; return 1; }; done
+  for c in --delete "--delete-set-aside x"; do # shellcheck disable=SC2086 # two words on purpose
+    fr cleanup "$RUN" $c > "$TMP/t.out" 2>&1; [ $? = 2 ] && [ -d "$RUN" ] && [ -d "$k.1" ] || { echo "$c"; cat "$TMP/t.out"; return 1; }; done
+  # Left and named, with the run there and with it gone.
+  for c in there gone; do
+    fr cleanup "$RUN" > "$TMP/t.out" 2>&1 && [ ! -e "$RUN" ] && grep -qxF "$(said 2 "$k.1 $k.2")" "$TMP/t.out" && ! grep -q 'deleting' "$TMP/t.out" && [ "$(cat "$k.1/clone/new.txt" "$k.2/clone/new.txt")" = $'mine\nmine' ] || { echo "$c"; cat "$TMP/t.out"; return 1; }; done
+  # Named before the first one goes, and one that cannot be deleted is named and is no success.
+  mkdir -p "$g"; printf '#!/bin/sh\ncase " $* " in *"/pr-fix-undone."*) echo "rm runs" ;; esac\ncase " $* " in *"/pr-fix-undone."*".2 ") [ -z "$SIDE_STAYS" ] || exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v rm)" > "$g/rm"; chmod +x "$g/rm"
+  SIDE_STAYS=1 PATH="$g:$PATH" fr cleanup "$RUN" --delete-set-aside > "$TMP/t.out" 2>&1; [ $? = 1 ] && [ "$(head -n 2 "$TMP/t.out")" = "cleanup: deleting what an undo set aside: $k.1 $k.2"$'\nrm runs' ] && grep -qxF "fix-run.sh: not deleted, and still there: $k.2" "$TMP/t.out" && [ "$(aside)" = "$k.2" ] || { cat "$TMP/t.out"; return 1; }
+  fr cleanup "$RUN" --delete-set-aside > "$TMP/t.out" 2>&1 && [ -z "$(aside)" ] || { cat "$TMP/t.out"; return 1; }
+  # A verify that was killed, then cleanup at once: its tree goes too.
+  cut_round && cut_at '*/env -i PATH="$PATH" HOME="$RUN/home" TMPDIR' KILL verify "$RUN" --round 1; [ -n "$(find "$TMPDIR" -maxdepth 1 -name 'pr-fix-verify.*')" ] && fr cleanup "$RUN" > "$TMP/t.out" 2>&1 && [ ! -e "$RUN" ] && no_left || { cat "$TMP/t.out"; return 1; }
+}
+run t_cut_cleanup "interrupts: every command names what an undo set aside, and only cleanup with its option deletes it, named first"
 
 t_cut_links() { # a link to a place outside in the run, in a state set aside or in the list of trees: the undo and cleanup change nothing there, and a command refuses it
   local k o="$TMP/outside" what; k=; cut_run && fr round "$RUN" > /dev/null && st_keep base || return 1; k="$TMPDIR/pr-fix-undone.${RUN##*.}"
@@ -4922,12 +4942,12 @@ t_cut_links() { # a link to a place outside in the run, in a state set aside or 
     # After a kill: set aside with the link, and a shut directory goes with cleanup too.
     st_back base; cut_at '*/tf-resolve.sh' KILL verify "$RUN" --round 1; [ -e "$OUT/step.txt" ] || cut_at start KILL docs "$RUN" --round 1
     st_wipe "$RUN/$what"; ln -s "$o" "$RUN/$what"; mkdir -p "$RUN/shut/in"; chmod 000 "$RUN/shut"
-    fr decisions "$RUN" > "$TMP/t.out" 2>&1 && no_left && [ -L "$k.1/$what" ] && [ ! -L "$RUN/$what" ] && same && fr cleanup "$RUN" > "$TMP/t.out" 2>&1 && [ -z "$(aside)" ] && [ ! -e "$RUN" ] && same || { echo "$what"; cat "$TMP/t.out"; return 1; }
+    fr decisions "$RUN" > "$TMP/t.out" 2>&1 && no_left && [ -L "$k.1/$what" ] && [ ! -L "$RUN/$what" ] && same && fr cleanup "$RUN" --delete-set-aside > "$TMP/t.out" 2>&1 && [ -z "$(aside)" ] && [ ! -e "$RUN" ] && same || { echo "$what"; cat "$TMP/t.out"; return 1; }
   done
   # A link under the name of a state, and entries of the list of trees that are a link or lead elsewhere.
   what=names; st_back base; cut_at start KILL docs "$RUN" --round 1; ln -s "$o" "$k.1"; ln -s "$o" "$TMPDIR/pr-fix-extract.aaaaaa"; mkdir -p "$TMPDIR/pr-fix-verify." "$TMPDIR/ab"
   printf '%s\n' "$TMPDIR/pr-fix-extract.aaaaaa" "$TMPDIR/pr-fix-verify./../ab" >> "$OUT/step.trees"
-  fr decisions "$RUN" > "$TMP/t.out" 2>&1 && [ -d "$k.2" ] && [ -d "$TMPDIR/ab" ] && rmdir "$TMPDIR/ab" "$TMPDIR/pr-fix-verify." && no_left && same && fr cleanup "$RUN" > /dev/null && [ -z "$(aside)" ] && same || { cat "$TMP/t.out"; return 1; }
+  fr decisions "$RUN" > "$TMP/t.out" 2>&1 && [ -d "$k.2" ] && [ -d "$TMPDIR/ab" ] && rmdir "$TMPDIR/ab" "$TMPDIR/pr-fix-verify." && no_left && same && fr cleanup "$RUN" --delete-set-aside > /dev/null && [ -z "$(aside)" ] && same || { cat "$TMP/t.out"; return 1; }
   st_wipe "$o"
 }
 run t_cut_links "interrupts: a link in place of the clone, the rounds, a state set aside or a tree is never followed"
@@ -5424,8 +5444,14 @@ mutate "what an undo takes out of the run thrown away" 's/ren "\$RUN" "\$SIDE\.\
 mutate "an undo killed between its renames not taken up" 's/\n      for s in \$SIDES; do s=[^\n]*//' t_cut_keep
 mutate "an undo killed after its renames taken for a forged mark" 's/ \|\| \{ \[ ! -L "\$OUT\/step\.undo" \][^\n]*?; \}; \} \|\|/; } ||/' t_cut_keep
 mutate "a taken name used for what an undo sets aside" 's/ren\(\) \{ ! there "\$2" && /ren() { /' t_cut_keep
-mutate "what an undo set aside not named" 's/\nkept_line\(\) \{ /\nkept_line() { return 0; /' t_cut_keep
-mutate "cleanup leaves what an undo set aside" 's/for s in \$SIDES; do wipe "\$SIDE\.\$s"; done; //' t_cut_keep
+mutate "what an undo set aside not named" 's/is undone and the run kept as it was before it"; left_line/is undone and the run kept as it was before it"/' t_cut_keep
+mutate "what an undo set aside named by the undo alone" 's/step_left; left_line\n/step_left\n/' t_cut_cleanup
+mutate "cleanup deletes what was set aside without being told" 's/\n  \[ -n "\$DROP" \] \|\| \{ left_line; return 0; \}//' t_cut_cleanup
+mutate "what was set aside deleted before it is named" 's/\n  echo "cleanup: deleting what an undo set aside[^\n]*//' t_cut_cleanup
+mutate "a delete that failed reported as done" 's/ n="\$\(sides\)"; \[ -z "\$n" \] \|\| fail "not deleted[^\n]*//' t_cut_cleanup
+mutate "an unknown option of cleanup taken" 's/ \*\) die "cleanup takes the run directory[^\n]*?;; esac/ *) DROP=1 ;; esac/' t_cut_cleanup
+mutate "the tree of a killed verify left by cleanup" 's/  left_trees; delete_run/  delete_run/' t_cut_cleanup
+mutate "cleanup leaves what an undo set aside" 's/for s in \$SIDES; do wipe "\$SIDE\.\$s"; done; //' t_cut_cleanup
 mutate "the task of a round from before the last verify taken" 's/ && \{ there "\$RUN\/rounds\/\$k\/review\.json" \|\| there [^\n]*?review-task\.md"; \}//' t_pi_two
 mutate "the proof written before the review task" 's/\n  review_task "\$RD" "\$c"\n(.*?)\n  trust_record\n/\n$1\n  trust_record\n  review_task "\$RD" "\$c"\n/s' t_task_gone
 mutate "a review task with a part missing taken" 's/prose_block "\$n" &&/prose_block "\$n";/' t_task_gone
@@ -5442,7 +5468,7 @@ mutate "an interrupt after a host write silent on the run" 's/interrupted; the r
 mutate "an interrupted step kept" 's/  \[ -z "\$STEP" \] \|\| step_undo \|\| \{/  [ -z "\$STEP" ] || { rm -f -- "\$OUT\/step.txt"; step_end; } || {/' t_cut_signals
 mutate "an exit nobody meant taken for the end of the step" 's/on_exit\(\) \{ delete_xtree; \[ -z "\$OVER" \] \|\| /on_exit() { delete_xtree; /' t_cut_signals
 mutate "a hangup not caught" 's/  trap on_int INT TERM HUP\n  trap on_exit EXIT/  trap on_int INT TERM\n  trap on_exit EXIT/' t_cut_signals
-mutate "a step left by a kill not undone" 's/= cleanup \] \|\| \{ step_left\n/= cleanup ] || { :\n/' t_cut_signals
+mutate "a step left by a kill not undone" 's/= cleanup \] \|\| \{ step_left; /= cleanup ] || { /' t_cut_signals
 mutate "the message of an interrupt in the file the script was writing" 's/\n  exec >&9 [^\n]*//' t_cut_signals
 mutate "a copy that was not finished left behind" 's/\n  \[ -n "\$STEP" \] \|\| there "\$OUT\/step\.txt" \|\| \{[^\n]*//' t_cut_signals
 mutate "a clone cut in the middle kept" 's/case "\$CMD" in clone \| items \| cleanup\) WROTE=1/case "\$CMD" in cleanup) WROTE=1/' t_cut_signals

@@ -26,7 +26,7 @@
 #   fix-run.sh push <run> --confirm-branch <ref> --expect-sha <sha> [--confirm-findings <id>,...]
 #   fix-run.sh checks <run>              the checks at the pushed SHA
 #   fix-run.sh replies <run> --file <replies.json> --confirm-items <id,...>
-#   fix-run.sh cleanup <run>             deletes the run directory
+#   fix-run.sh cleanup <run> [--delete-set-aside]   deletes the run directory; what an undo set aside only with the option
 #
 # Every command prints at most 30 lines. Host strings travel in files and through jq --arg,
 # never through eval. Exit 0 done, 1 a refusal or an abort with its reason printed, 2 a usage
@@ -82,7 +82,7 @@ on_int() { # the step is undone at once; before the fix clone and the items stan
   [ -z "$WROTE" ] || { delete_run && echo "fix-run.sh: interrupted; the run directory is deleted"; left_line; exit 130; }
   [ -n "$STEP" ] || there "$OUT/step.txt" || { wipe "$RUN/.step"; rm -f -- "$OUT/step.tmp" "$OUT/step.sha256"; } # cut while the copy was made
   [ -z "$STEP" ] || step_undo || { echo "fix-run.sh: interrupted; the next command undoes the unfinished $CMD, before anything is edited in $RUN"; exit 130; }
-  echo "fix-run.sh: interrupted; the unfinished $CMD is undone and the run kept as it was before it"; kept_line
+  echo "fix-run.sh: interrupted; the unfinished $CMD is undone and the run kept as it was before it"; left_line
   echo "next: $CMD $RUN with the same arguments, or cleanup $RUN, which deletes the run"
   exit 130
 }
@@ -93,10 +93,14 @@ on_int() { # the step is undone at once; before the fix clone and the items stan
 # While the mark is there the step is not done: an interrupt undoes it at once, and after a kill, which runs no trap, the next command
 # does. The undo renames the whole run to a name beside it and the copy in it to the run's: it deletes and compares nothing, so what
 # somebody wrote there meanwhile is never lost. The trust record of before the step is kept beside the mark and judges the copy.
-STEP="" WROTE="" KEPT=""
+STEP="" WROTE="" KEPT="" DROP="" # DROP: cleanup was told to delete what an undo set aside
 SIDE="" SIDES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" # <root>/pr-fix-undone.<the run's six letters>.<number>, and how many there can be
 sides() { local n; [ -z "$SIDE" ] || for n in $SIDES; do ! there "$SIDE.$n" || printf '%s ' "$SIDE.$n"; done; }
-left_line() { [ -z "$(sides)" ] || echo "set aside by an undo and still there, until cleanup of this run: $(sides)"; }
+left_line() { # in every command of the run, since the one that made the undo may have printed it to nobody
+  local n s i=0; n="$(sides)"; [ -n "$n" ] || return 0
+  for s in $SIDES; do ! there "$SIDE.$s" || i=$((i + 1)); done
+  echo "set aside: $i of this run, each as an undo found it, with what somebody wrote there since: ${n% }; only cleanup ${SIDE%/*}/pr-fix.${SIDE##*.} --delete-set-aside deletes them"
+}
 ren() { ! there "$2" && perl -e 'rename $ARGV[0], $ARGV[1] or exit 1' "$1" "$2"; } # mv would move into a directory of that name
 started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2> /dev/null; } # when that process started, as ps prints it
 step_begin() {
@@ -109,7 +113,6 @@ step_begin() {
 step_end() { # the one moment the step counts: the mark goes first, and no signal stops the rest, which would call the step undone
   [ -z "$STEP" ] || { trap '' INT TERM HUP; rm -f -- "$OUT/step.txt"; STEP=""; wipe "$RUN/.step"; rm -f -- "$OUT/step.sha256" "$OUT/step.trees" "$OUT/step.undo"; }
 }
-kept_line() { [ -z "$KEPT" ] || echo "set aside: the run as the undo found it, with what somebody wrote there since, in $KEPT; cleanup of this run deletes it"; }
 step_undo() { # cut at any place it goes on from there when it runs again: each part is done already or does the same once more
   local c n
   IFS= read -r c < "$OUT/step.txt" || return 1
@@ -126,8 +129,12 @@ step_undo() { # cut at any place it goes on from there when it runs again: each 
   [ "$c" != checks ] || find "$OUT" -mindepth 1 -maxdepth 1 -type f -name 'owner-decisions.??????' -exec rm -f -- {} +
   STEP=1; step_end
 }
+left_trees() { # the extracts and verification trees of a command that was killed
+  local e
+  [ ! -f "$OUT/step.trees" ] || while IFS= read -r e; do [[ "${e##*/}" =~ ^pr-fix-[a-z]+\.[A-Za-z0-9]{6}$ ]] && [ "${e%/*}" = "$ROOT" ] || continue; VTREE="$e"; delete_vtree; XTREE="$e"; delete_xtree; done < "$OUT/step.trees"
+}
 step_left() { # at the start of a command: the step an earlier one left unfinished
-  local c p t e
+  local c p t
   there "$OUT/step.txt" || return 0
   [ -f "$OUT/step.txt" ] && [ ! -L "$OUT/step.txt" ] && { IFS= read -r c; IFS= read -r p; IFS= read -r t; } < "$OUT/step.txt" &&
     [[ "$c" =~ ^[a-z]{2,12}$ && "$p" =~ ^[1-9][0-9]{0,9}$ ]] && [ -f "$OUT/step.sha256" ] &&
@@ -136,13 +143,18 @@ step_left() { # at the start of a command: the step an earlier one left unfinish
   # shellcheck disable=SC2009 # one process by its number
   ! kill -0 "$p" 2> /dev/null || [ "$(started "$p")" != "$t" ] || fail "the command $c of this run is still running (process $p): wait for it, or end it; nothing ran"
   STEP=1 # from here on an interrupt undoes it too
-  [ ! -f "$OUT/step.trees" ] || while IFS= read -r e; do [[ "${e##*/}" =~ ^pr-fix-[a-z]+\.[A-Za-z0-9]{6}$ ]] && [ "${e%/*}" = "$ROOT" ] || continue; VTREE="$e"; delete_vtree; XTREE="$e"; delete_xtree; done < "$OUT/step.trees"
+  left_trees
   step_undo || { STEP=""; fail "the unfinished $c cannot be undone: the temporary directory takes no new name or file, or $SIDE.20 is there and those nobody needs must go first; then run any command again; nothing is lost"; }
   trap on_int INT TERM HUP
-  echo "fix-run.sh: $c was cut off and is undone: the run is as it was before it, so run $c again when you still need it"; kept_line
+  echo "fix-run.sh: $c was cut off and is undone: the run is as it was before it, so run $c again when you still need it"
 }
 
-cleanup_sides() { local s n; n="$(sides)"; [ -z "$n" ] || { for s in $SIDES; do wipe "$SIDE.$s"; done; echo "cleanup: deleted too, set aside by an undo: $n"; }; }
+cleanup_sides() { # named and left, or with --delete-set-aside named and then deleted
+  local s n; n="$(sides)"; [ -n "$n" ] || return 0
+  [ -n "$DROP" ] || { left_line; return 0; }
+  echo "cleanup: deleting what an undo set aside: ${n% }"
+  for s in $SIDES; do wipe "$SIDE.$s"; done; n="$(sides)"; [ -z "$n" ] || fail "not deleted, and still there: ${n% }"
+}
 open_run() {
   local d="${1-}" s
   case "$d" in /*/pr-fix.??????) ;; *) die "the run directory must be <root>/pr-fix.XXXXXX" ;; esac
@@ -163,7 +175,7 @@ open_run() {
   exec 9>&1
   trap on_int INT TERM HUP
   trap on_exit EXIT
-  [ "$CMD" = cleanup ] || { step_left
+  [ "$CMD" = cleanup ] || { step_left; left_line
     for s in clone rounds drafts; do [ ! -L "$RUN/$s" ] || fail "$RUN/$s is a symbolic link, which this script never makes: put the directory back, or cleanup $RUN; nothing ran"; done
     trust_check; }
   [ "$CMD" = cleanup ] || [ ! -f "$RUN/decisions.json" ] || jq -e 'all(.[]; .kind)' "$RUN/decisions.json" > /dev/null ||
@@ -2865,7 +2877,8 @@ cmd_replies() {
 }
 
 cmd_cleanup() {
-  delete_run || fail "refusing to delete: $RUN"
+  left_trees; delete_run || fail "refusing to delete: $RUN"
+  ! there "$RUN" || fail "not deleted, and still there: $RUN"
   echo "cleanup: run directory deleted; kept: $OUT"
   cleanup_sides
 }
@@ -2875,6 +2888,7 @@ case "$cmd" in
   prepare) cmd_prepare "$@" ;;
   clone | path | items | apply | decisions | decide | round | wrappers | docs | commit | generate | verify | compare | final | drafts | reword | gate | push | checks | replies | cleanup)
     run_dir="${1-}"; shift || die "$cmd needs the run directory"
+    [ "$cmd" != cleanup ] || case "$#:${1-}" in 0:) ;; 1:--delete-set-aside) DROP=1 ;; *) die "cleanup takes the run directory and at most --delete-set-aside" ;; esac
     RUN=""; open_run "$run_dir"
     case "$cmd" in clone | items | cleanup) ;; *) step_begin ;; esac
     case "$cmd" in
