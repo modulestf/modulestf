@@ -1414,7 +1414,7 @@ st_keep() { st_wipe "$TMP/st-$1"; mkdir "$TMP/st-$1" && cp -pPR "$RUN" "$TMP/st-
 st_back() { st_wipe "${RUN:?}" "${OUT:?}"; cp -pPR "$TMP/st-$1/run" "$RUN" && cp -pPR "$TMP/st-$1/out" "$OUT"; }
 st_sum() { # [all]: the run as text, every file but the clone's store and scratch, with no hash and no time, then the clone's tree, messages and state; with all the output directory too
   (cd "$RUN" && find . \( -path ./clone/.git -o -path ./home -o -path ./push.git \) -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do echo "= $f"; [ -L "$f" ] || LC_ALL=C sed -E 's/[0-9a-f]{12,}/H/g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z/T/g' "$f"; done)
-  [ "${1-}" != all ] || (cd "$OUT" && find . -path ./undone -prune -o ! -path ./trust.sha256 \( -type f -o -type l \) | LC_ALL=C sort | while IFS= read -r f; do echo "= out/$f"; [ -L "$f" ] || LC_ALL=C sed -E 's/[0-9a-f]{12,}/H/g' "$f"; done)
+  [ "${1-}" != all ] || (cd "$OUT" && find . -path ./undone -prune -o ! -path ./trust.sha256 \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do echo "= out/$f"; [ -L "$f" ] || LC_ALL=C sed -E 's/[0-9a-f]{12,}/H/g' "$f"; done)
   CG rev-parse 'HEAD^{tree}'; CG log --format=%B "$H..HEAD"; CG status --porcelain --untracked-files=all
 }
 no_left() { [ ! -e "$OUT/step.txt" ] && [ ! -e "$OUT/step.tmp" ] && [ ! -e "$OUT/step.sha256" ] && [ ! -e "$OUT/step.trees" ] && [ ! -e "$RUN/.step" ] && [ -z "$(find "$TMPDIR" -maxdepth 1 \( -name 'pr-fix-verify.*' -o -name 'pr-fix-extract.*' \))" ]; }
