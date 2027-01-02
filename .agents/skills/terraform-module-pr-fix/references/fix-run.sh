@@ -1676,8 +1676,10 @@ vcommit() { # verification repository, message: commit its whole tree with a thr
     GDIR="$1" G rev-parse HEAD
 }
 
+# Whether a file is surely not there. Any other error, such as a directory that cannot be entered, is no answer.
+surely_gone() { perl -e 'exit(!stat($ARGV[0]) && ($!{ENOENT} || $!{ENOTDIR}) ? 0 : 1)' "$1" 2> /dev/null; }
 # The reason a review run of this pull request holds the AWS profile or review role on disk, or why
-# that cannot be told; nothing when none does (write-path.md, Plan Inputs). Directories of another
+# that cannot be told; nothing when none does (write-path.md, Plan Inputs). Status 3 when the directory cannot be listed. Directories of another
 # user are not read. Only the names of the temporary directory are read, and only an entry named like a review run
 # is looked at: other programs add and remove theirs all the time. One that is gone by then holds nothing.
 plan_inputs_left() {
@@ -1685,9 +1687,9 @@ plan_inputs_left() {
   dirs="$(perl -e 'my ($r, $u) = @ARGV; $u =~ /\A[0-9]+\z/ && opendir(my $h, $r) or exit 1; my @n;
     while (1) { $! = 0; my $e = readdir $h; if (!defined $e) { exit 1 if $!; last } push @n, $e if $e =~ /\Apr-review\..{6}\z/ }
     for (@n) { my @s = lstat "$r/$_"; if (!@s) { next if $!{ENOENT}; exit 1 } print "$r/$_\n" if -d _ && $s[4] == $u }' "$ROOT" "$(id -u)" 2> /dev/null)" ||
-    { echo "the temporary directory $ROOT cannot be listed, so a review run that holds the AWS profile and review role cannot be ruled out: make it readable for this user"; return; }
+    { echo "the temporary directory $ROOT cannot be listed, so a review run that holds the AWS profile and review role cannot be ruled out: make it readable for this user"; return 3; }
   while IFS= read -r d; do
-    [ -n "$d" ] && [ -e "$d/state/args.json" ] || continue
+    [ -n "$d" ] && ! surely_gone "$d/state/args.json" || continue
     for try in 1 2; do # a file prepare is still writing reads on the second try
       jq -e --slurpfile s "$RUN/state.json" '((.profile // "") != "" or (.role_arn // "") != "") and (.pr == $s[0].number)
         and ((.repo // "" | ascii_downcase) == ($s[0].repo | ascii_downcase))' "$d/state/args.json" > /dev/null 2>&1; rc=$?
@@ -1697,7 +1699,7 @@ plan_inputs_left() {
     case "$rc" in
       0) echo "the review run ${d##*/} under the temporary directory $ROOT holds the AWS profile and review role: when that review is finished, run review-run.sh cleanup on it"; return ;;
       1) ;;
-      *) [ -e "$d/state/args.json" ] || continue # cleaned up while it was read
+      *) ! surely_gone "$d/state/args.json" || continue # cleaned up while it was read
         echo "the arguments of the review run ${d##*/} under the temporary directory $ROOT cannot be read, so it may hold the AWS profile and review role: when that review is finished, run review-run.sh cleanup on it"; return ;;
     esac
   done <<< "$dirs"
@@ -1741,9 +1743,13 @@ cmd_verify() {
   [ "$(trust_lines)" = "$before" ] || abort "a trust file changed during verification"
   # A review that started after the first look overlapped the providers: nothing of this run is pushed.
   left="$(plan_inputs_left)"
+  if [ $? = 3 ]; then # no sign of one, and no answer either: the run stays, and compare and the gate refuse the round until verify passes
+    rm -f -- "$RD/verified.txt" "$RD/verify.json"; : > "$RD/unverified.txt" || abort "$left; the round cannot be marked as not verified"
+    fail "$left; providers of the head ran meanwhile, so round $ROUND is not verified: nothing of the run is lost, verify again once that directory can be read"
+  fi
   [ -z "$left" ] || abort "$left; providers of the head ran meanwhile, so this run ends"
   [ "$rc" = 0 ] || fail "verify-pass.sh failed (rounds/$ROUND/verify.out)"
-  printf '%s\n' "$c" > "$RD/verified.txt"
+  printf '%s\n' "$c" > "$RD/verified.txt" && rm -f -- "$RD/unverified.txt"
   grep '^verify-pass.sh: ' "$RD/verify.out" | sort -u | head -n 3 # what this machine lacks, for the user
   # verify-pass.sh validates examples only, so each wrapper is named as not validated.
   local wd; wd="$(wrapper_dirs "$c")"
@@ -2089,6 +2095,7 @@ cmd_compare() {
     fail "round $ROUND cannot be compared any more: round $later is, and its review judged this round's work too; next: decisions $RUN, then round $RUN or gate $RUN"
   done
   round_done "$ROUND" || fail "round $ROUND has no commit: a refused round is not compared; start the next one"
+  ! there "$RD/unverified.txt" || fail "round $ROUND is not verified; next: verify $RUN --round $ROUND"
   own_findings "$f"
   J -e -s 'include "fix-run"; length == 1 and (.[0] | findings_ok)' "$f" > /dev/null 2>&1 || fail "the findings are not one findings list; the reviewer writes $f again"
   if [ -f "$RD/dispositions.json" ]; then
@@ -2193,7 +2200,8 @@ gate_check() {
   # With no reviewed round, only a generated-only run passes, judged commit by commit below.
   local gen=""
   if [ ! -f "$RUN/reviewed.json" ]; then [ -s "$RUN/generate/commit.txt" ] || { echo "no round was reviewed"; return 1; }; gen=1; fi
-  local last; last="$(last_reviewed)"
+  local last k; last="$(last_reviewed)"
+  for k in $ROUNDS; do ! there "$RUN/rounds/$k/unverified.txt" || echo "round $k is not verified: verify $RUN --round $k"; done
   # The local configuration holds only the keys this run wrote.
   G config --local --list | LC_ALL=C sort | cmp -s - "$RUN/config-keys.txt" || echo "the clone's local config changed"
   G add -A > /dev/null 2>&1

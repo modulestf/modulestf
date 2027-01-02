@@ -1655,7 +1655,7 @@ t_bump_() { # a fix of one example alone leaves the author's bump of the other s
 t_bump() { pilot t_bump_; }
 
 PV="$CANARY-profile"; PA="arn:aws:iam::000000000000:role/$CANARY-role"
-pi_dirs() { rm -rf "${TMP:?}/tmp/pr-review.pLan01" "${TMP:?}/idshim" "${TMP:?}/findshim"; rm -f "${TMP:?}/plant"; }
+pi_dirs() { [ ! -d "$TMP/tmp/pr-review.pLan01" ] || { chmod 700 "$TMP/tmp/pr-review.pLan01"; [ ! -d "$TMP/tmp/pr-review.pLan01/state" ] || chmod 700 "$TMP/tmp/pr-review.pLan01/state"; }; rm -rf "${TMP:?}/tmp/pr-review.pLan01" "${TMP:?}/idshim" "${TMP:?}/findshim"; rm -f "${TMP:?}/plant"; }
 held() { # profile, role ARN, repository, number: a review run directory that holds them
   mkdir -p "$TMP/tmp/pr-review.pLan01/state"
   jq -n --arg p "$1" --arg r "$2" --arg repo "$3" --argjson n "$4" '{repo: $repo, pr: $n, profile: $p, role_arn: $r}' > "$TMP/tmp/pr-review.pLan01/state/args.json"
@@ -1752,6 +1752,41 @@ t_pi_after_() { # a review that starts while the providers run: the run aborts, 
 }
 t_pi_after() { pi t_pi_after_; }
 run t_pi_after "plan inputs: a review run that appears while the providers run aborts the run"
+PI_UNREAD="the arguments of the review run pr-review.pLan01 under the temporary directory $TMP/tmp cannot be read"
+t_pi_enter() { # a review run's directory, or its state directory, that cannot be entered: it is there, so it may hold the pair
+  local d; [ "$(id -u)" != 0 ] || return 0
+  for d in "" /state; do
+    pi eval 'held "$PV" "$PA" o/r 7; chmod 000 "$TMP/tmp/pr-review.pLan01$d"; pi_refused "$PI_UNREAD"' || { echo "before: $d"; return 1; }
+    pi t_pi_enter_ "$d" || { echo "after: $d"; return 1; }
+  done
+  # One that can be entered and holds no arguments is none.
+  pi eval 'mkdir "$TMP/tmp/pr-review.pLan01"; pi_passes' && pi eval 'mkdir -p "$TMP/tmp/pr-review.pLan01/state"; pi_passes' && pi eval 'mkdir "$TMP/tmp/pr-review.pLan01"; : > "$TMP/tmp/pr-review.pLan01/state"; pi_passes'
+}
+t_pi_enter_() { # it appears while the providers run
+  mkdir -p "$TMP/tmp/pr-review.pLan01/state"; printf 'chmod 000 "%s/tmp/pr-review.pLan01%s"\n' "$TMP" "$1" > "$TMP/plant"
+  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "verified"; return 1; }
+  grep -q "abort: $PI_UNREAD.*; providers of the head ran meanwhile" "$TMP/t.out" && [ -s "$TMP/tf-cwd.log" ] && [ ! -e "$RUN" ] || { cat "$TMP/t.out"; return 1; }
+}
+run t_pi_enter "plan inputs: a review run whose directory or state directory cannot be entered refuses, and aborts after the providers; one with no arguments does not"
+pi_noanswer() { # verify round 1 while the temporary root turns unreadable during the providers: no answer, and no verification tree is left
+  local rc; printf 'chmod 300 "%s/tmp"\n' "$TMP" > "$TMP/plant"; : > "$TMP/tf-cwd.log"
+  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1; rc=$?; chmod 700 "$TMP/tmp"; rm -f "${TMP:?}/plant"
+  [ "$rc" = 1 ] && [ -s "$TMP/tf-cwd.log" ] && grep -q "^fix-run.sh: the temporary directory $TMP/tmp cannot be listed.*; providers of the head ran meanwhile, so round 1 is not verified: nothing of the run is lost, verify again once that directory can be read$" "$TMP/t.out" &&
+    [ -d "$RUN" ] && [ ! -e "$RUN/rounds/1/verified.txt" ] && [ ! -e "$RUN/rounds/1/verify.json" ] && [ -z "$(find "$TMP/tmp" -maxdepth 1 -name 'pr-fix-verify.*')" ] || { echo "status $rc"; cat "$TMP/t.out"; return 1; }
+}
+t_pi_relist() { # the second look gets no answer: the run goes on with the next verify, and nothing takes the round as verified before
+  local h N='round 1 is not verified'; [ "$(id -u)" != 0 ] || return 0
+  pi_dirs; fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-001 --choice "Say what it is." > /dev/null 2>&1 &&
+    fr round "$RUN" > /dev/null && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1 || return 1
+  h="$(CG rev-parse HEAD) $(cat "$RUN/rounds/1/commit.txt" "$RUN/rounds/1/dispositions.json" "$RUN/decisions.json" | shasum)"; echo '[]' > "$TMP/empty.json"
+  pi_noanswer && [ "$h" = "$(CG rev-parse HEAD) $(cat "$RUN/rounds/1/commit.txt" "$RUN/rounds/1/dispositions.json" "$RUN/decisions.json" | shasum)" ] || return 1
+  ! fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && grep -qxF "fix-run.sh: $N; next: verify $RUN --round 1" "$TMP/c.out" && [ ! -e "$RUN/rounds/1/review.json" ] && ! GATE && ! fr round "$RUN" > /dev/null 2>&1 || { cat "$TMP/c.out"; return 1; }
+  pi_passes && [ -s "$RUN/rounds/1/verified.txt" ] && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && GATE || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  # The same for a round that was verified and compared before: the gate and the push refuse until it is verified again.
+  pi_noanswer && : > "$TMP/git-argv.log" && ! PUSH > "$TMP/p.out" 2>&1 && grep -qF "$N: verify $RUN --round 1" "$TMP/p.out" && ! grep -q ' push ' "$TMP/git-argv.log" && ! GATE && grep -qF "$N: verify $RUN --round 1" "$TMP/gate.last" || { cat "$TMP/p.out" "$TMP/gate.last"; return 1; }
+  pi_passes && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+}
+run t_pi_relist "plan inputs: a temporary root that cannot be listed after the providers keeps the run, its commit and the answers, compare, the gate and the push refuse the round, and the next verify goes on"
 t_plan_text() { # each review of the run is told to take the pair, and the missing pair is announced before prepare
   local w="$SKILLS/terraform-module-pr-fix/references/workflow.md" s
   sec() { awk -v h="## $1" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$w"; }
@@ -4991,7 +5026,7 @@ mutate "the host write record appended by the shell" 's/perl -e "\$RECORD_PL" "\
 mutate "a hard link taken as the host write record" 's/ && \$s\[3\] == 1;/;/' t_hw_race
 mutate "an empty or dangling record taken as none" 's/! there "\$RUN\/\$f" \|\| fail/[ ! -s "\$RUN\/\$f" ] || fail/' t_hw_forms
 mutate "a planted posted list read" 's/ \|\| fail "the posted list is not a regular file; nothing posted"/ || true/' t_hw_forms
-mutate "a review run cleaned up while it is read refuses" 's/\[ -e "\$d\/state\/args\.json" \] \|\| continue # cleaned/true || continue # cleaned/' t_pi_gone
+mutate "a review run cleaned up while it is read refuses" 's/\*\) ! surely_gone "\$d\/state\/args\.json" \|\| continue/*) :/' t_pi_gone
 mutate "a temporary directory with a line break taken" 's/\[\[ "\$ROOT" != \*[^\n]*? \]\] \|\|/true ||/' t_pi_root
 mutate "a comment from before the run taken as its post" 's/\(\$conv\[\] \| select\(\.id \| IN\(\$oc\[\]\) \| not\)\)/\$conv[]/' t_reply_twice
 mutate "no record before the replies" 's/false\) host_write replies ;;/false) ;;/' t_hw_postfail
@@ -5030,6 +5065,12 @@ mutate "a listing that breaks off taken as whole" 's/exit 1 if \$!; last/last/' 
 mutate "every entry of the temporary root looked at" 's/dirs="\$\(perl -e .*? "\$ROOT" "\$\(id -u\)" 2> \/dev\/null\)"/dirs="\$(find "\$ROOT" -mindepth 1 -maxdepth 1 -type d -user "\$(id -u)" -name \x27pr-review.??????\x27 2> \/dev\/null)"/s' t_pi_vanish
 mutate "a review run that vanished refused" 's/next if \$!\{ENOENT\}; exit 1/exit 1/' t_pi_vanish
 mutate "a directory of another user read" 's/ && \$s\[4\] == \$u//' t_pi_owner
+mutate "a review run that cannot be entered taken as gone" 's/^surely_gone\(\) \{[^\n]*/surely_gone() { [ ! -e "\$1" ]; }/m' t_pi_enter
+mutate "a listing with no answer after the providers ending the run" 's/if \[ \$\? = 3 \]; then/if false; then/' t_pi_relist
+mutate "a review run found after the providers keeping the run" 's/if \[ \$\? = 3 \]; then/if [ -n "\$left" ]; then/' t_pi_enter
+mutate "an earlier verification kept after a look with no answer" 's/rm -f -- "\$RD\/verified\.txt" "\$RD\/verify\.json"; //' t_pi_relist
+mutate "compare of a round that is not verified" 's/\n  ! there "\$RD\/unverified\.txt" \|\| fail [^\n]*//' t_pi_relist
+mutate "the gate silent on a round that is not verified" 's/\n  for k in \$ROUNDS; do ! there "\$RUN\/rounds\/\$k\/unverified\.txt"[^\n]*//' t_pi_relist
 mutate "no second look after the providers" 's/\[ -z "\$left" \] \|\| abort/true || abort/' t_pi_after
 mutate "attribution without A6 (a name the fix changed)" 's/      or \(\$i \| IN\(\$rf\[\]\)\) \) as \$a/ ) as \$a/' t_cross
 mutate "a removal of what the pull request adds not refused" 's/"removes what the pull request adds: \\\(shown\)"/empty/' t_remove
