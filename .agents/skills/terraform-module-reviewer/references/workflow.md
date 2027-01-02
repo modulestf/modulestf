@@ -58,6 +58,8 @@ Rules: [check-h-non-hcl.md](check-h-non-hcl.md), opened by section through its [
 
 ### Final Step: Assemble the Findings
 
+An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.
+
 1. Deduplicate: one finding per defect, at the highest applicable severity. Never report the same defect once per check. One underlying defect yields one finding, and where two rules describe the same break, the rule naming the code wins over the rule naming the author's description. The overlap that comes up most: a new `enable_*` or `attach_*` input defaulting to `true` is both a polarity defect under Check C and a behaviour change for every existing caller under Check A. Keep the Check A finding and drop the Check C one. One pair is carved out of that clause: a `compat.*` code finding and the description claim it refutes are two defects, not one, so both are reported, the description one band lower. See [Check A](check-a-compatibility.md).
 2. Sort by severity, CRITICAL first, then by `file`, then by `line` with null last.
 3. Assign `id` values in that order, so `F-001` is the most severe finding of the run.
