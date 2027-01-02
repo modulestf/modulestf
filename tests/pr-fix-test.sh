@@ -1787,6 +1787,31 @@ t_pi_relist() { # the second look gets no answer: the run goes on with the next 
   pi_passes && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
 }
 run t_pi_relist "plan inputs: a temporary root that cannot be listed after the providers keeps the run, its commit and the answers, compare, the gate and the push refuse the round, and the next verify goes on"
+t_pi_stranded() { # round 1 gets no answer, its next commit is refused and round 2 takes over: the verify of round 2 covers the tree, so no mark of round 1 is left
+  [ "$(id -u)" != 0 ] || return 0
+  pi_dirs; fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 &&
+    fr round "$RUN" > /dev/null && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1 && pi_noanswer || return 1
+  printf 'x\n' > "$RUN/clone/Makefile"; ! fr commit "$RUN" --round 1 > "$TMP/t.out" 2>&1 && fr round "$RUN" > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
+  perl -pi -e 's/description = .*/description = "Two."/' "$RUN/clone/variables.tf"; printf 'docs: say what size is\n' > "$RUN/rounds/2/commit-message.txt"; cp "$RUN/rounds/1/dispositions.json" "$RUN/rounds/2/dispositions.json"; echo '[]' > "$TMP/empty.json"
+  fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1 && fr verify "$RUN" --round 2 > "$TMP/t.out" 2>&1 && fr compare "$RUN" --round 2 --findings "$TMP/empty.json" > "$TMP/t.out" 2>&1 && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/gate.last"; return 1; }
+}
+run t_pi_stranded "plan inputs: a round with no answer whose next commit is refused holds nothing back once a later round is verified"
+t_pi_record() { # the end of a verify that cannot be recorded, by its file or by a mark that stays: it fails, says so and writes no review task
+  local f; for f in verified.txt unverified.txt; do
+    fx_default; reviewed_run || return 1; rm -f "$RUN/rounds/1/review-task.md"; mkdir "$RUN/rounds/1/$f"
+    fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "$f: verified"; return 1; }
+    grep -q '^fix-run.sh: the end of this verification cannot be recorded, so round 1 is not verified: ' "$TMP/t.out" && ! grep -q 'review-task.md\|^verify: ' "$TMP/t.out" && [ ! -e "$RUN/rounds/1/review-task.md" ] && [ -d "$RUN" ] && fr cleanup "$RUN" > /dev/null || { echo "$f"; cat "$TMP/t.out"; return 1; }
+  done
+}
+run t_pi_record "verify: when its end cannot be recorded it fails and writes no review task"
+t_pi_string() { # the list of the review runs cannot be written to the shell's temporary file: no answer. The list is longer than a pipe, which newer shells use instead
+  local root out rc; root="$TMP/many-$(printf 'a%.0s' $(seq 100))"; mkdir -p "$root/run"; echo '{"repo": "o/r", "number": 7}' > "$root/run/state.json"
+  perl -e 'mkdir sprintf("%s/pr-review.%06d", $ARGV[0], $_) for 1 .. 700' "$root"; sed -n '/^surely_gone() {/p; /^plan_inputs_left() {/,/^}/p' "$FR" > "$TMP/pil.sh"
+  out="$(ROOT="$root" RUN="$root/run" "$SH" -c '. "$1"; plan_inputs_left' sh "$TMP/pil.sh" 2> /dev/null)"; rc=$?; [ "$rc" != 3 ] && [ -z "$out" ] || { echo "with room: $rc $out"; return 1; }
+  out="$(ROOT="$root" RUN="$root/run" "$SH" -c 'trap "" XFSZ; ulimit -f 0; . "$1"; plan_inputs_left' sh "$TMP/pil.sh" 2> /dev/null)"; rc=$?; rm -rf "${root:?}"
+  [ "$rc" = 3 ] && grep -q '^the review runs under the temporary directory .* cannot be looked at, ' <<< "$out" || { echo "without room: $rc $out"; return 1; }
+}
+run t_pi_string "plan inputs: review runs that cannot be looked at, since the shell has no room for their list, are no answer"
 t_plan_text() { # each review of the run is told to take the pair, and the missing pair is announced before prepare
   local w="$SKILLS/terraform-module-pr-fix/references/workflow.md" s
   sec() { awk -v h="## $1" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$w"; }
@@ -5071,6 +5096,10 @@ mutate "a review run found after the providers keeping the run" 's/if \[ \$\? = 
 mutate "an earlier verification kept after a look with no answer" 's/rm -f -- "\$RD\/verified\.txt" "\$RD\/verify\.json"; //' t_pi_relist
 mutate "compare of a round that is not verified" 's/\n  ! there "\$RD\/unverified\.txt" \|\| fail [^\n]*//' t_pi_relist
 mutate "the gate silent on a round that is not verified" 's/\n  for k in \$ROUNDS; do ! there "\$RUN\/rounds\/\$k\/unverified\.txt"[^\n]*//' t_pi_relist
+mutate "a mark of an earlier round left by a good verify" 's/for k in \$ROUNDS; do marks\+=\("\$RUN\/rounds\/\$k\/unverified\.txt"\); done/marks=("\$RD\/unverified.txt")/' t_pi_stranded
+mutate "the end of a verify taken as recorded" 's/; \} 2> \/dev\/null \|\|\n    fail "the end of this verification[^\n]*/; } 2> \/dev\/null/' t_pi_record
+mutate "a mark that stays taken as removed" 's/ && rm -f -- "\$\{marks\[\@\]\}"; \} 2>/; rm -f -- "\${marks[\@]}"; :; } 2>/' t_pi_record
+mutate "no room for the list taken as no review run" 's/  done <<< "\$dirs" \|\| \{ #[^\n]*\n[^\n]*return 3; \}/  done <<< "\$dirs"/' t_pi_string
 mutate "no second look after the providers" 's/\[ -z "\$left" \] \|\| abort/true || abort/' t_pi_after
 mutate "attribution without A6 (a name the fix changed)" 's/      or \(\$i \| IN\(\$rf\[\]\)\) \) as \$a/ ) as \$a/' t_cross
 mutate "a removal of what the pull request adds not refused" 's/"removes what the pull request adds: \\\(shown\)"/empty/' t_remove
