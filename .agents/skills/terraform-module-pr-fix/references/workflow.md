@@ -102,7 +102,9 @@ After each round's commit, verify it:
 fix-run.sh verify "$RUN" --round <n>
 ```
 
-It runs pr-review's `verify-pass.sh` as [Verification](write-path.md#verification) says, prints the per-example result with each wrapper directory as not validated, and writes `$RUN/rounds/<n>/review-task.md` for Step 9: the base reference, the merge base's tree as a directory (`Base tree:`), the output path, and the untrusted block with round 0's title and prose and this round's record. A trust file changed by the pass aborts the run. Run no other review of this pull request while `verify` runs: one that holds the AWS profile and review role refuses the step, or aborts the run when it started meanwhile ([Plan Inputs](write-path.md#plan-inputs)).
+It runs pr-review's `verify-pass.sh` as [Verification](write-path.md#verification) says, prints the per-example result with each wrapper directory as not validated, and writes `$RUN/rounds/<n>/review-task.md` for Step 9: the base reference, the merge base's tree as a directory (`Base tree:`), the output path, and the untrusted block with round 0's title and prose and this round's record. A trust file changed by the pass aborts the run. Without a `verify` that ended, `compare`, `gate` and `push` refuse the round. Run no other review of this pull request while `verify` runs: one that holds the AWS profile and review role refuses the step, or aborts the run when it started meanwhile ([Plan Inputs](write-path.md#plan-inputs)).
+
+After an interrupt in this or any later step the run is still there, as it was before the command, and the output says so: run the command again. When a command was killed or you cannot tell how it ended, run `fix-run.sh decisions "$RUN"` before anyone edits a file: it undoes the unfinished step and says which one ([Interrupts](write-path.md#interrupts)). Run one command of a run at a time.
 
 ## Step 7
 

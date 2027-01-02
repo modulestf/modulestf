@@ -30,7 +30,7 @@
 #
 # Every command prints at most 30 lines. Host strings travel in files and through jq --arg,
 # never through eval. Exit 0 done, 1 a refusal or an abort with its reason printed, 2 a usage
-# error. An abort deletes the run directory; a refusal keeps it.
+# error, 130 an interrupt. An abort deletes the run directory; a refusal keeps it, and so does an interrupt, which undoes the step.
 set -uo pipefail
 set -f
 umask 077
@@ -46,14 +46,17 @@ SCOPE_RULES="" # filled by scope_rules, never from the environment
 LIMIT=3 # the rounds that edit; a final review that finds something after the last one allows one more
 ROUNDS="1 2 3 4 5" # the round directories there can be: those four, and the final review
 
-die() { echo "fix-run.sh: $1" >&2; exit 2; }
-fail() { echo "fix-run.sh: $1"; exit 1; }
+OVER="" # set where a command ends by itself, done or refused; an exit without it leaves the step unfinished
+die() { echo "fix-run.sh: $1" >&2; OVER=1; exit 2; }
+fail() { echo "fix-run.sh: $1"; OVER=1; exit 1; }
 shown() { J -Rr 'include "fix-run"; shown'; } # lines from outside on their way to the terminal; in jq the function of that name
 J() { jq -L "$HERE" -L "$PRR" "$@"; } # jq with fix-run.jq (and stage-contract.jq); every filter starts with include "fix-run";
+there() { [ -e "$1" ] || [ -L "$1" ]; } # a path that exists in any form, a dangling link included
+wipe() { ! there "$1" || { find "$1" -type d -exec chmod u+w {} + 2> /dev/null; rm -rf -- "$1"; }; }
 delete_run() { # the pattern-checked delete of github-io.md, Cleanup, for this skill's template
   case "${ROOT-}" in /?*) ;; *) return 1 ;; esac
   case "${RUN-}" in
-    "$ROOT"/pr-fix.??????) [ -d "$RUN" ] || return 0; find "$RUN" -type d -exec chmod u+w {} + 2> /dev/null; rm -rf -- "$RUN" ;;
+    "$ROOT"/pr-fix.??????) [ -d "$RUN" ] || return 0; wipe "$RUN"; [ -z "${OUT-}" ] || rm -f -- "$OUT/step.txt" "$OUT/step.tmp" "$OUT/step.sha256" "$OUT/step.trees" ;;
     *) echo "fix-run.sh: refusing to delete: ${RUN-}" >&2; return 1 ;;
   esac
 }
@@ -69,7 +72,68 @@ delete_xtree() { # the extract of write-path.md, Allowed Paths: only the verifie
   XTREE=""
 }
 abort() { echo "fix-run.sh: abort: $1"; delete_xtree; delete_vtree; delete_run && echo "run directory deleted"; exit 1; }
-on_int() { echo "fix-run.sh: interrupted"; delete_xtree; delete_vtree; delete_run; exit 130; }
+on_exit() { delete_xtree; [ -z "$OVER" ] || [ "$BASH_SUBSHELL" != 0 ] || step_end; }
+on_int() { # the step is undone at once; before the fix clone and the items stand, and from a host write on, the run goes
+  trap '' INT TERM HUP
+  delete_xtree; [ "$BASH_SUBSHELL" = 0 ] || exit 130
+  exec >&9 # the caller's output, also when a function with a redirection was running
+  delete_vtree
+  case "$CMD" in clone | items | cleanup) WROTE=1 ;; esac
+  [ -z "$WROTE" ] || { delete_run; echo "fix-run.sh: interrupted"; exit 130; }
+  [ -n "$STEP" ] || there "$OUT/step.txt" || { wipe "$RUN/.step"; rm -f -- "$OUT/step.tmp" "$OUT/step.sha256"; } # cut while the copy was made
+  [ -z "$STEP" ] || step_undo || { echo "fix-run.sh: interrupted; the next command undoes the unfinished $CMD, before anything is edited in $RUN"; exit 130; }
+  echo "fix-run.sh: interrupted; the unfinished $CMD is undone and the run kept as it was before it"
+  echo "next: $CMD $RUN with the same arguments, or cleanup $RUN, which deletes the run"
+  exit 130
+}
+
+# --- An unfinished step (write-path.md, Interrupts) ----------------------------------------------
+
+# Before a command changes anything the run is copied into its own .step, then a mark in the output directory names the command.
+# While the mark is there the step is not done: an interrupt puts the copy back at once, and after a kill, which runs no trap, the next
+# command does. The trust record of that moment is kept beside the mark, outside the run, and judges what was put back.
+STEP="" WROTE=""
+started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2> /dev/null; } # when that process started, as ps prints it
+step_begin() {
+  wipe "$RUN/.step"; rm -f -- "$OUT/step.trees"
+  mkdir "$RUN/.step" && find "$RUN" -mindepth 1 -maxdepth 1 ! -name .step -exec sh -c 'd="$1"; shift; cp -pPR -- "$@" "$d/"' sh "$RUN/.step" {} + 2> /dev/null &&
+    cp -- "$OUT/trust.sha256" "$OUT/step.sha256" && printf '%s\n' "$CMD" "$$" "$(started "$$")" > "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/step.txt" ||
+    { wipe "$RUN/.step"; fail "the run cannot be copied before $CMD, so an interrupt could not be undone: make room on the disk; nothing ran"; }
+  STEP=1
+}
+step_end() { # the one moment the step counts: the mark goes first
+  [ -z "$STEP" ] || { rm -f -- "$OUT/step.txt"; STEP=""; wipe "$RUN/.step"; rm -f -- "$OUT/step.sha256" "$OUT/step.trees"; }
+}
+step_undo() { # every entry of the run as the copy has it, one by one, so that a second interrupt only starts it again
+  local c
+  IFS= read -r c < "$OUT/step.txt" || return 1
+  find "$RUN" -mindepth 1 -maxdepth 1 ! -name .step -exec sh -c 's="$1"; shift; for e; do [ -e "$s/${e##*/}" ] || [ -L "$s/${e##*/}" ] ||
+      { find "$e" -type d -exec chmod u+w {} +; rm -rf -- "$e"; } || exit 1; done' sh "$RUN/.step" {} + 2> /dev/null &&
+    find "$RUN/.step" -mindepth 1 -maxdepth 1 -exec sh -c 'r="$1"; shift; for e; do t="$r/.step-one"; n="$r/${e##*/}"; cp -pPR -- "$e" "$t" || exit 1
+      [ ! -d "$n" ] || { find "$n" -type d -exec chmod u+w {} +; rm -rf -- "$n"; } || exit 1; mv -f -- "$t" "$n" || exit 1; done' sh "$RUN" {} + 2> /dev/null &&
+    cp -- "$OUT/step.sha256" "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/trust.sha256" || return 1
+  # Providers of the head may have run with no look after them, so the proof of an earlier verify does not come back.
+  if [ "$c" = verify ] && [ "$(trust_lines)" = "$(cat "$OUT/step.sha256")" ]; then
+    drop_proofs && trust_lines > "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/trust.sha256" || return 1
+  fi
+  # What an unfinished gate or checks wrote beside the run is of no gate the user saw.
+  [ "$c" != gate ] || rm -f -- "$OUT/fix.patch" "$OUT/applied.json" "$OUT/applied.json.tmp" "$OUT/replies.json"
+  [ "$c" != checks ] || find "$OUT" -mindepth 1 -maxdepth 1 -type f -name 'owner-decisions.??????' -exec rm -f -- {} +
+  STEP=1; step_end
+}
+step_left() { # at the start of a command: the step an earlier one left unfinished
+  local c p t e
+  there "$OUT/step.txt" || return 0
+  [ -f "$OUT/step.txt" ] && [ ! -L "$OUT/step.txt" ] && { IFS= read -r c; IFS= read -r p; IFS= read -r t; } < "$OUT/step.txt" &&
+    [[ "$c" =~ ^[a-z]{2,12}$ && "$p" =~ ^[1-9][0-9]{0,9}$ ]] && [ -d "$RUN/.step" ] && [ ! -L "$RUN/.step" ] && [ -f "$OUT/step.sha256" ] ||
+    abort "the mark of an unfinished step is not one this script wrote, or its copy is gone"
+  # shellcheck disable=SC2009 # one process by its number
+  ! kill -0 "$p" 2> /dev/null || [ "$(started "$p")" != "$t" ] || fail "the command $c of this run is still running (process $p): wait for it, or end it; nothing ran"
+  STEP=1 # from here on an interrupt undoes it too
+  [ ! -f "$OUT/step.trees" ] || while IFS= read -r e; do VTREE="$e"; delete_vtree; XTREE="$e"; delete_xtree; done < "$OUT/step.trees"
+  step_undo || { STEP=""; fail "the unfinished $c cannot be undone: make room on the disk, then run any command again; nothing is lost"; }
+  echo "fix-run.sh: $c was cut off and is undone: the run is as it was before it, so run $c again when you still need it"
+}
 
 open_run() {
   local d="${1-}"
@@ -81,9 +145,10 @@ open_run() {
   [ -f "$RUN/state.json" ] || die "no prepared run in that directory"
   OUT="$(cat "$RUN/out.txt")"; PREFIX="$(jq -r '.frozen.prefix // ""' "$RUN/state.json")"
   PINNED="$(jq -r '.pr.head.sha' "$RUN/state.json")"
-  trap on_int INT TERM
-  trap delete_xtree EXIT
-  [ "$CMD" = cleanup ] || trust_check
+  exec 9>&1
+  trap on_int INT TERM HUP
+  trap on_exit EXIT
+  [ "$CMD" = cleanup ] || { step_left; trust_check; }
   [ "$CMD" = cleanup ] || [ ! -f "$RUN/decisions.json" ] || jq -e 'all(.[]; .kind)' "$RUN/decisions.json" > /dev/null ||
     fail "this run was started by an earlier version of the skill, and its answers cannot be read: start a new run"
   case "$CMD" in decide | round | drafts | verify | apply | commit | compare | generate | final | reword) no_host_write ;; esac
@@ -100,10 +165,10 @@ my @s = stat $h; exit 1 unless S_ISREG($s[2]) && $s[3] == 1;
 my @p = lstat $f; exit(@p && $p[0] == $s[0] && $p[1] == $s[1] && $p[7] > 0 ? 0 : 1);'
 host_write() { # what
   trust_check
+  step_end; WROTE=1 # from here on nothing is undone: the host may hold it
   perl -e "$RECORD_PL" "$RUN/host-write.txt" "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ)" || fail "the host write record cannot be written; nothing written to the host"
   trust_record
 }
-there() { [ -e "$1" ] || [ -L "$1" ]; } # a path that exists in any form, a dangling link included
 no_host_write() {
   local f live
   for f in host-write.txt pushed.json unlock.txt posted.txt; do
@@ -147,7 +212,7 @@ trust_lines() {
   done
   # The marks a refused round, or one with nothing to commit, leaves.
   for k in $ROUNDS; do
-    for f in refused.txt unchanged.txt final.txt commit.txt; do ! there "$RUN/rounds/$k/$f" || list="$list rounds/$k/$f"; done
+    for f in refused.txt unchanged.txt final.txt verified.txt commit.txt; do ! there "$RUN/rounds/$k/$f" || list="$list rounds/$k/$f"; done
   done
   # What exists but is no regular file with one name, such as a link, a fifo or a hard link, is
   # neither read nor taken as absent.
@@ -504,6 +569,14 @@ round_arg() {
 # there is no commit to ask for. round_counts: it was compared with a review too.
 round_done() { ! there "$RUN/rounds/$1/refused.txt" && round_work "$1"; }
 round_work() { [ -s "$RUN/rounds/$1/commit.txt" ] || [ -f "$RUN/rounds/$1/unchanged.txt" ] || jq -e '.commit_identity == null' "$RUN/state.json" > /dev/null; }
+# The proof that a tree was verified: verified.txt of a round names the tree a verify ran to its end on. It is a trust file, goes before
+# providers of the head run, and is written at the end alone, so a verify that did not end, for whatever reason, leaves none.
+tree_verified() { # tree; the pinned head's own needs none, since the review before round 1 verified it
+  local k; [ "$1" != "$(G rev-parse "$PINNED^{tree}")" ] || return 0
+  for k in $ROUNDS; do [ ! -s "$RUN/rounds/$k/verified.txt" ] || [ "$(G rev-parse -q --verify "$(cat "$RUN/rounds/$k/verified.txt")^{tree}" 2> /dev/null)" != "$1" ] || return 0; done; return 1
+}
+drop_proofs() { local k; for k in $ROUNDS; do rm -f -- "$RUN/rounds/$k/verified.txt" || return 1; done; }
+to_verify() { local k n=1; for k in $ROUNDS; do [ ! -d "$RUN/rounds/$k" ] || there "$RUN/rounds/$k/final.txt" || ! round_done "$k" || n="$k"; done; echo "$n"; } # the round whose verify judges the tree of now
 round_counts() { [ -f "$RUN/rounds/$1/review.json" ] && round_done "$1"; }
 counted_rounds() { # [up to]: the rounds that count, in order
   local k
@@ -794,7 +867,7 @@ cmd_round() {
     echo "Workspace: $ws"
     echo "Trust: untrusted"
     jq -r 'select(.module_profile != "") | "profile: \(.module_profile)"' "$RUN/run.json"
-    echo "Round: $(fix_nth "$n") of $(round_limit)"
+    echo "Round: $(round_name "$n")"
     echo "Review loop: caller"
     echo "Commit: one commit per round, made by the caller. Write the commit message to $RD/commit-message.txt and run no git command. It is public: say what changes in the code and why, in plain words, as somebody reads it who knows only the repository. No table, no item id, no rule name, no word on a review, a finding or who decided what: that belongs in the disposition table alone. commit refuses it."
     echo "Verification: caller. Run no terraform command and no other command in the workspace."
@@ -889,8 +962,9 @@ print join("\t", @out), "\n";'
 # $RUN/rule/docs.out and its workspace $XTREE/tree.
 docs_extract() { # tree-ish, its ls-tree listing
   local real
-  trap delete_xtree EXIT; trap on_int INT TERM
+  trap on_exit EXIT; trap on_int INT TERM HUP
   XTREE="$(mktemp -d "$ROOT/pr-fix-extract.XXXXXX")" || { XTREE=""; return 1; }
+  [ -z "$STEP" ] || printf '%s\n' "$XTREE" >> "$OUT/step.trees"
   real="$(cd -P -- "$XTREE" && pwd -P)" || return 1
   case "$real" in "$RUN" | "$RUN"/* | "$ROOT"/pr-fix.*) XTREE=""; return 1 ;; esac
   chmod 700 "$XTREE" && mkdir "$XTREE/tree" && export_tree "$1" "$XTREE/tree" "$XTREE/index" nolinks || return 1
@@ -1719,7 +1793,7 @@ cmd_verify() {
   # path back: the merge base tree, then the round's tree. verify-pass.sh takes a run directory
   # named like pr-review's, so one is made inside it.
   v="$(mktemp -d "$ROOT/pr-fix-verify.XXXXXX")" || fail "no verification directory"
-  VTREE="$v"
+  VTREE="$v"; printf '%s\n' "$v" >> "$OUT/step.trees"
   vr="$(mktemp -d "$v/pr-review.XXXXXX")" && ginit "$vr/clone" || { delete_vtree; fail "no verification repository"; }
   files_json "$mb" "$c" > "$v/files.json"
   # What the fix itself changed: the version bump skip stands only where none of it can matter (verify-pass.md).
@@ -1729,6 +1803,7 @@ cmd_verify() {
     export_tree "$c" "$vr/clone" "$v/index" && vcommit "$vr/clone" head > /dev/null ||
     { delete_vtree; fail "the verification tree cannot be written"; }
   rm -f "$v/index"
+  drop_proofs || { delete_vtree; fail "the record of an earlier verification cannot be removed: make the run's files writable; nothing ran"; }; trust_record
   # Provider code runs as this user; every trust file must come out of the pass unchanged.
   local before; before="$(trust_lines)"
   # Which terraform binary: asked while the user's environment is still there, as pr-review asks it.
@@ -1736,7 +1811,7 @@ cmd_verify() {
   # The same no-credential exception as pr-review, with no inherited environment at all.
   env -i PATH="$PATH" HOME="$RUN/home" TMPDIR="$ROOT" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     bash "$PRR/verify-pass.sh" run "$vr" --files "$v/files.json" --base "$lb" --out "$v/verify.json" \
-    --prefix "$PREFIX" --fix-paths "$v/fix-paths" --resolved "$v/terraform.txt" > "$v/verify.out" 2>&1
+    --prefix "$PREFIX" --fix-paths "$v/fix-paths" --resolved "$v/terraform.txt" > "$v/verify.out" 2>&1 9>&-
   local rc=$?
   cp -- "$v/verify.out" "$RD/verify.out" 2> /dev/null
   [ "$rc" != 0 ] || cp -- "$v/verify.json" "$RD/verify.json" || rc=1
@@ -1744,16 +1819,15 @@ cmd_verify() {
   [ "$(trust_lines)" = "$before" ] || abort "a trust file changed during verification"
   # A review that started after the first look overlapped the providers: nothing of this run is pushed.
   left="$(plan_inputs_left)"
-  if [ $? = 3 ]; then # no sign of one, and no answer either: the run stays, and compare and the gate refuse the round until verify passes
-    rm -f -- "$RD/verified.txt" "$RD/verify.json"; : > "$RD/unverified.txt" || abort "$left; the round cannot be marked as not verified"
+  if [ $? = 3 ]; then # no sign of one, and no answer either: the run stays, and with no proof compare and the gate refuse the round
+    rm -f -- "$RD/verify.json"
     fail "$left; providers of the head ran meanwhile, so round $ROUND is not verified: nothing of the run is lost, verify again once that directory can be read"
   fi
   [ -z "$left" ] || abort "$left; providers of the head ran meanwhile, so this run ends"
   [ "$rc" = 0 ] || fail "verify-pass.sh failed (rounds/$ROUND/verify.out)"
-  # The tree that was verified holds every round up to now, so the marks of the earlier ones go too.
-  local k marks=(); for k in $ROUNDS; do marks+=("$RUN/rounds/$k/unverified.txt"); done
-  { printf '%s\n' "$c" > "$RD/verified.txt" && rm -f -- "${marks[@]}"; } 2> /dev/null ||
-    fail "the end of this verification cannot be recorded, so round $ROUND is not verified: make room on the disk and the run's files writable, then verify again"
+  { printf '%s\n' "$c" > "$RD/verified.txt"; } 2> /dev/null || { rm -f -- "$RD/verified.txt" 2> /dev/null
+    fail "the end of this verification cannot be recorded, so round $ROUND is not verified: make room on the disk and the run's files writable, then verify again"; }
+  trust_record
   grep '^verify-pass.sh: ' "$RD/verify.out" | sort -u | head -n 3 # what this machine lacks, for the user
   # verify-pass.sh validates examples only, so each wrapper is named as not validated.
   local wd; wd="$(wrapper_dirs "$c")"
@@ -2099,7 +2173,6 @@ cmd_compare() {
     fail "round $ROUND cannot be compared any more: round $later is, and its review judged this round's work too; next: decisions $RUN, then round $RUN or gate $RUN"
   done
   round_done "$ROUND" || fail "round $ROUND has no commit: a refused round is not compared; start the next one"
-  ! there "$RD/unverified.txt" || fail "round $ROUND is not verified; next: verify $RUN --round $ROUND"
   own_findings "$f"
   J -e -s 'include "fix-run"; length == 1 and (.[0] | findings_ok)' "$f" > /dev/null 2>&1 || fail "the findings are not one findings list; the reviewer writes $f again"
   if [ -f "$RD/dispositions.json" ]; then
@@ -2115,6 +2188,7 @@ cmd_compare() {
   [ -z "$(final_round)" ] || first="$(final_round)"
   [ "$first" != "$ROUND" ] || max=$((used + 1)) # what the final review finds gets a round, the one extra round when none was left
   G add -A > /dev/null 2>&1; tree="$(G write-tree)"; head="$(G rev-parse HEAD)"
+  tree_verified "$tree" || fail "round $ROUND is not verified: no verify of its tree ran to its end; next: verify $RUN --round $(to_verify)"
   ! there "$RD/final.txt" || [ "$tree" = "$(jq -r '.tree' "$RUN/reviewed.json")" ] || fail "the work tree is no longer the one the final review was given; nothing compared"
   # Attribution: the round's changed paths are those between the pinned head and the judged tree.
   G diff-tree -r -z --name-only --no-renames "$PINNED" "$tree" > "$RD/changed" 2> /dev/null || fail "the round's changed paths cannot be read"
@@ -2205,7 +2279,7 @@ gate_check() {
   local gen=""
   if [ ! -f "$RUN/reviewed.json" ]; then [ -s "$RUN/generate/commit.txt" ] || { echo "no round was reviewed"; return 1; }; gen=1; fi
   local last k; last="$(last_reviewed)"
-  for k in $ROUNDS; do ! there "$RUN/rounds/$k/unverified.txt" || echo "round $k is not verified: verify $RUN --round $k"; done
+  [ -n "$gen" ] || tree_verified "$(jq -r '.tree' "$RUN/reviewed.json")" || { k="$(to_verify)"; echo "round $k is not verified: verify $RUN --round $k"; }
   # The local configuration holds only the keys this run wrote.
   G config --local --list | LC_ALL=C sort | cmp -s - "$RUN/config-keys.txt" || echo "the clone's local config changed"
   G add -A > /dev/null 2>&1
@@ -2296,8 +2370,10 @@ gate_check() {
 # Each decision with what became of it: the latest disposition of a counted round after it. A choice no
 # such round applied or answered was not carried out.
 low_lines() { # the way to have a LOW that is still open fixed before the push
-  J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile f "$RUN/in-force.json" 'include "fix-run"; . as $now
-    | [.[] | select(.source == "finding" and (stays | not) and (.apply or .person) and (.fingerprint | fromjson | .[3]) == "LOW") | .id | select(. as $i | first($now[] | select(.id == $i)) | own($f[0]).held != true)]
+  J -r --arg r "$RUN" --arg no "$(may_decide)" --slurpfile f "$RUN/in-force.json" --slurpfile fl <(round_files) 'include "fix-run"; . as $now
+    # One a round applied without changing its file has no work left that a round can do.
+    | def spent: .file as $p | (.fingerprint | fromjson | .[0:3]) as $k | any($f[0].said[]; .counted and .decision == "apply" and .fingerprint != null and (.fingerprint | fromjson | .[0:3]) == $k and ($fl[0][.round | tostring] // [] | index($p)) == null);
+    [.[] | select(.source == "finding" and (stays | not) and (.apply or .person) and (.fingerprint | fromjson | .[3]) == "LOW" and (spent | not)) | .id | select(. as $i | first($now[] | select(.id == $i)) | own($f[0]).held != true)]
     | select(length > 0) | if $no == "" then "to have a LOW fixed before the push: decide \($r) --item <id> --choice <the user\u0027s words>, then round \($r), and not this push; the ids: \(map(shown) | join(", "))"
       else "a LOW still open takes a new run, since \($no)" end' "$RUN/gate/items.json"
 }
@@ -2773,6 +2849,7 @@ case "$cmd" in
   clone | path | items | apply | decisions | decide | round | wrappers | docs | commit | generate | verify | compare | final | drafts | reword | gate | push | checks | replies | cleanup)
     run_dir="${1-}"; shift || die "$cmd needs the run directory"
     RUN=""; open_run "$run_dir"
+    case "$cmd" in clone | items | cleanup) ;; *) step_begin ;; esac
     case "$cmd" in
       clone) cmd_clone "$@" ;;
       path) cmd_path ;;
@@ -2798,3 +2875,4 @@ case "$cmd" in
     esac ;;
   *) die "unknown subcommand" ;;
 esac
+rc=$?; OVER=1; exit "$rc"

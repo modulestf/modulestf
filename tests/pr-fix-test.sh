@@ -38,7 +38,11 @@ run() { # case function, what it holds; with a shard only every Nth case
   "$1"; check "$2" $?
 }
 SH="${PR_FIX_TEST_SHELL:-bash}" # bash, or /bin/bash for the 3.2 that macOS ships
-fr() { "$SH" "$FR" "$@"; }
+fr() { [ "${1-}" != compare ] || [ -n "${REAL_VERIFY-}" ] || as_verified "$@"; "$SH" "$FR" "$@"; }
+as_verified() { # a compare's arguments: the proof a verify that ended leaves, for a round that has none, and only while the trust record is right; REAL_VERIFY=1 leaves it to the case
+  local RUN="$2" OUT d="$2/rounds/${4:-0}"; [ -d "$d" ] && [ -d "$RUN/clone" ] && [ ! -e "$d/verified.txt" ] && [ ! -e "$d/review.json" ] && [ ! -e "$d/final.txt" ] && [ ! -e "$d/refused.txt" ] || return 0
+  OUT="$(cat "$RUN/out.txt")"; cp "$OUT/trust.sha256" "$TMP/trust.was"; retrust; if cmp -s "$TMP/trust.was" "$OUT/trust.sha256"; then CG add -A 2> /dev/null; CG write-tree > "$d/verified.txt" 2> /dev/null; retrust; else cp "$TMP/trust.was" "$OUT/trust.sha256"; fi
+}
 JL() { jq -L "$(dirname "$FR")" -L "$SKILLS/terraform-module-pr-review/references" "$@"; } # the decision functions of the script under test
 outof() { "$@" 2>&1; true; } # the output of a command expected to refuse, under pipefail
 
@@ -274,7 +278,7 @@ retrust() {
   for k in 1 2 3 4 5; do
     [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/files.json rounds/$k/items.json rounds/$k/dispositions.json"
   done
-  for k in 1 2 3 4 5; do for f in refused.txt unchanged.txt final.txt commit.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
+  for k in 1 2 3 4 5; do for f in refused.txt unchanged.txt final.txt verified.txt commit.txt; do [ ! -e "$RUN/rounds/$k/$f" ] || list="$list rounds/$k/$f"; done; done
   for f in $list; do
     if [ -f "$RUN/$f" ]; then printf '%s %s\n' "$(shasum -a 256 < "$RUN/$f" | cut -d' ' -f1)" "$f"; else printf 'absent %s\n' "$f"; fi
   done > "$OUT/trust.sha256"
@@ -1385,16 +1389,66 @@ t_record_lines() { # N-002: the round record in the line form of pr-review's han
     [ "$(jq -r "$vl" "$SRC/tests/review-run-fixture/verify.json")" = "$(JL -r 'include "fix-run"; verify_lines' "$SRC/tests/review-run-fixture/verify.json")" ]
 }
 run t_record_lines "record: the round record has the line form of pr-review's handover, equal to review-run.sh's"
-t_interrupt() { # N-003: an interrupt during verify deletes the verification tree and the run
+# An interrupt at an exact place: BASH_ENV puts a DEBUG trap into fix-run.sh alone. start is the first command after the run was
+# copied, end the one after the command is done, a number that many commands after the start, and a word of the script the first command that
+# holds it. With CUT_AT=count it writes how many there are, and with CUT_DO it runs that there in place of a signal. The signals are set to their default first, since a background shell ignores INT.
+cat > "$TMP/cut.env" <<'CUT'
+unset BASH_ENV
+case "$0" in */fix-run.sh) ;; *) return 0 ;; esac
+CUT_N="" CUT_DONE=""
+cut_hook() {
+  [ "$BASH_SUBSHELL" = 0 ] && [ -z "$CUT_DONE" ] || return 0
+  case "$1" in 'rc=$?') [ "$CUT_AT" != count ] || echo "$CUT_N" > "$CUT_FILE"; [ "$CUT_AT" != end ] || cut_now ;; esac
+  case "$CUT_AT" in */*) case "$1" in *"${CUT_AT#*/}"*) cut_now ;; esac ;; esac
+  if [ -n "$CUT_N" ]; then CUT_N=$((CUT_N + 1)); [ "$CUT_AT" != "$CUT_N" ] || cut_now; elif [ "$1" = 'STEP=1' ]; then CUT_N=0; [ "$CUT_AT" != start ] || CUT_AT=1; fi
+}
+cut_now() { CUT_DONE=1; if [ -n "${CUT_DO-}" ]; then eval "$CUT_DO"; else kill -s "$CUT_SIG" $$; fi; }
+set -T
+trap 'cut_hook "$BASH_COMMAND"' DEBUG
+CUT
+cut_at() { # place, signal, command...: fix-run.sh cut there
+  local at="$1" sig="$2"; shift 2
+  CUT_AT="$at" CUT_SIG="$sig" CUT_FILE="$TMP/cut.n" BASH_ENV="$TMP/cut.env" perl -e '$SIG{$_} = "DEFAULT" for qw(INT HUP TERM); exec @ARGV' "$SH" "$FR" "$@" > "$TMP/cut.out" 2>&1
+}
+st_wipe() { local d; for d; do [ ! -e "$d" ] || { find "$d" -type d -exec chmod u+w {} +; rm -rf -- "$d"; }; done; }
+st_keep() { st_wipe "$TMP/st-$1"; mkdir "$TMP/st-$1" && cp -pPR "$RUN" "$TMP/st-$1/run" && cp -pPR "$OUT" "$TMP/st-$1/out"; } # name: the run and its output directory
+st_back() { st_wipe "${RUN:?}" "${OUT:?}"; cp -pPR "$TMP/st-$1/run" "$RUN" && cp -pPR "$TMP/st-$1/out" "$OUT"; }
+st_sum() { # [all]: the run as text, every file but the clone's store and scratch, with no hash and no time, then the clone's tree, messages and state; with all the output directory too
+  (cd "$RUN" && find . \( -path ./clone/.git -o -path ./home -o -path ./push.git \) -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do echo "= $f"; [ -L "$f" ] || LC_ALL=C sed -E 's/[0-9a-f]{12,}/H/g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z/T/g' "$f"; done)
+  [ "${1-}" != all ] || (cd "$OUT" && for f in *; do case "$f" in trust.sha256 | '*') ;; *) echo "= out/$f"; LC_ALL=C sed -E 's/[0-9a-f]{12,}/H/g' "$f" ;; esac; done)
+  CG rev-parse 'HEAD^{tree}'; CG log --format=%B "$H..HEAD"; CG status --porcelain --untracked-files=all
+}
+no_left() { [ ! -e "$OUT/step.txt" ] && [ ! -e "$OUT/step.tmp" ] && [ ! -e "$OUT/step.sha256" ] && [ ! -e "$OUT/step.trees" ] && [ ! -e "$RUN/.step" ] && [ -z "$(find "$TMPDIR" -maxdepth 1 \( -name 'pr-fix-verify.*' -o -name 'pr-fix-extract.*' \))" ]; }
+# A command cut at its start by TERM, and in its middle and right before its end by TERM and by KILL: after TERM the run is what it was before, and
+# after the command ran again everything is what it is with no cut. The run then stands behind the command.
+cut_each() {
+  local at sig n; st_keep before; st_sum > "$TMP/sum.before"
+  cut_at count TERM "$@" || { echo "uncut: $*"; cat "$TMP/cut.out"; return 1; }
+  n="$(cat "$TMP/cut.n")"; st_sum all > "$TMP/sum.after"; st_keep after; no_left || { echo "left behind: $*"; return 1; }
+  for at in start "$((n / 2 + 1))" end; do for sig in TERM KILL; do
+    [ "$at $sig" != "start KILL" ] || continue
+    st_back before; cut_at "$at" "$sig" "$@" && { echo "not cut: $* $at $sig"; return 1; }
+    if [ "$sig" = TERM ]; then
+      no_left && sq_has "$TMP/cut.out" "fix-run.sh: interrupted; the unfinished $1 is undone and the run kept as it was before it" "next: $1 $RUN with the same arguments, or cleanup $RUN, which deletes the run" && cmp -s "$OUT/trust.sha256" "$TMP/st-before/out/trust.sha256" || { echo "$* $at"; return 1; }
+      [ "$1" != gate ] || [ -z "$(find "$OUT" -name fix.patch -o -name 'applied.json*' -o -name replies.json)" ] || { echo "of an unfinished gate: $(ls "$OUT")"; return 1; }
+      st_sum > "$TMP/sum.cut"; cmp -s "$TMP/sum.before" "$TMP/sum.cut" || { echo "not as before: $* $at of $n"; diff "$TMP/sum.before" "$TMP/sum.cut" | head; return 1; }
+    fi
+    fr "$@" > "$TMP/again.out" 2>&1 || { echo "refused after $sig: $* $at of $n"; cat "$TMP/again.out"; return 1; }
+    [ "$sig" = TERM ] || sq_has "$TMP/again.out" "fix-run.sh: $1 was cut off and is undone: the run is as it was before it, so run $1 again when you still need it" || return 1
+    st_sum all > "$TMP/sum.cut"; no_left && cmp -s "$TMP/sum.after" "$TMP/sum.cut" || { echo "not as with no cut: $* $at of $n $sig"; diff "$TMP/sum.after" "$TMP/sum.cut" | head; return 1; }
+  done; done
+  st_back after
+}
+t_interrupt() { # N-003: an interrupt while terraform runs deletes the verification tree and keeps the run
   fx_default; reviewed_run || return 1
   : > "$TMP/tf-cwd.log"; touch "$TMP/slow"
   "$SH" "$FR" verify "$RUN" --round 1 > "$TMP/i.out" 2>&1 &
   local pid=$! n=0
   until grep -qF "$TMPDIR/pr-fix-verify." "$TMP/tf-cwd.log" 2> /dev/null || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
   kill -TERM "$pid"; wait "$pid"; rm -f "$TMP/slow"
-  grep -q 'interrupted' "$TMP/i.out" && [ ! -e "$RUN" ] && [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'pr-fix-verify.*')" ] || { cat "$TMP/i.out"; return 1; }
+  grep -q '^fix-run.sh: interrupted; the unfinished verify is undone' "$TMP/i.out" && [ -d "$RUN" ] && no_left && fr cleanup "$RUN" > /dev/null && [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'pr-fix-verify.*')" ] || { cat "$TMP/i.out"; return 1; }
 }
-run t_interrupt "verify: an interrupt deletes the verification tree with the run"
+run t_interrupt "verify: an interrupt while terraform runs deletes the verification tree and keeps the run"
 t_trust_rounds() { # N-004: a compared round's files join the trust record
   fx_default; reviewed_run || return 1
   grep -q ' rounds/1/review.json$' "$OUT/trust.sha256" && grep -q ' rounds/1/dispositions.json$' "$OUT/trust.sha256" &&
@@ -1775,12 +1829,12 @@ pi_noanswer() { # verify round 1 while the temporary root turns unreadable durin
     [ -d "$RUN" ] && [ ! -e "$RUN/rounds/1/verified.txt" ] && [ ! -e "$RUN/rounds/1/verify.json" ] && [ -z "$(find "$TMP/tmp" -maxdepth 1 -name 'pr-fix-verify.*')" ] || { echo "status $rc"; cat "$TMP/t.out"; return 1; }
 }
 t_pi_relist() { # the second look gets no answer: the run goes on with the next verify, and nothing takes the round as verified before
-  local h N='round 1 is not verified'; [ "$(id -u)" != 0 ] || return 0
+  local h N='round 1 is not verified' REAL_VERIFY=1; [ "$(id -u)" != 0 ] || return 0
   pi_dirs; fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-001 --choice "Say what it is." > /dev/null 2>&1 &&
     fr round "$RUN" > /dev/null && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1 || return 1
   h="$(CG rev-parse HEAD) $(cat "$RUN/rounds/1/commit.txt" "$RUN/rounds/1/dispositions.json" "$RUN/decisions.json" | shasum)"; echo '[]' > "$TMP/empty.json"
   pi_noanswer && [ "$h" = "$(CG rev-parse HEAD) $(cat "$RUN/rounds/1/commit.txt" "$RUN/rounds/1/dispositions.json" "$RUN/decisions.json" | shasum)" ] || return 1
-  ! fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && grep -qxF "fix-run.sh: $N; next: verify $RUN --round 1" "$TMP/c.out" && [ ! -e "$RUN/rounds/1/review.json" ] && ! GATE && ! fr round "$RUN" > /dev/null 2>&1 || { cat "$TMP/c.out"; return 1; }
+  ! fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && grep -qxF "fix-run.sh: $N: no verify of its tree ran to its end; next: verify $RUN --round 1" "$TMP/c.out" && [ ! -e "$RUN/rounds/1/review.json" ] && ! GATE && ! fr round "$RUN" > /dev/null 2>&1 || { cat "$TMP/c.out"; return 1; }
   pi_passes && [ -s "$RUN/rounds/1/verified.txt" ] && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && GATE || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
   # The same for a round that was verified and compared before: the gate and the push refuse until it is verified again.
   pi_noanswer && : > "$TMP/git-argv.log" && ! PUSH > "$TMP/p.out" 2>&1 && grep -qF "$N: verify $RUN --round 1" "$TMP/p.out" && ! grep -q ' push ' "$TMP/git-argv.log" && ! GATE && grep -qF "$N: verify $RUN --round 1" "$TMP/gate.last" || { cat "$TMP/p.out" "$TMP/gate.last"; return 1; }
@@ -1796,12 +1850,10 @@ t_pi_stranded() { # round 1 gets no answer, its next commit is refused and round
   fr docs "$RUN" --round 2 > /dev/null 2>&1 && fr commit "$RUN" --round 2 > "$TMP/t.out" 2>&1 && fr verify "$RUN" --round 2 > "$TMP/t.out" 2>&1 && fr compare "$RUN" --round 2 --findings "$TMP/empty.json" > "$TMP/t.out" 2>&1 && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out" "$TMP/gate.last"; return 1; }
 }
 run t_pi_stranded "plan inputs: a round with no answer whose next commit is refused holds nothing back once a later round is verified"
-t_pi_record() { # the end of a verify that cannot be recorded, by its file or by a mark that stays: it fails, says so and writes no review task
-  local f; for f in verified.txt unverified.txt; do
-    fx_default; reviewed_run || return 1; rm -f "$RUN/rounds/1/review-task.md"; mkdir "$RUN/rounds/1/$f"
-    fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && { echo "$f: verified"; return 1; }
-    grep -q '^fix-run.sh: the end of this verification cannot be recorded, so round 1 is not verified: ' "$TMP/t.out" && ! grep -q 'review-task.md\|^verify: ' "$TMP/t.out" && [ ! -e "$RUN/rounds/1/review-task.md" ] && [ -d "$RUN" ] && fr cleanup "$RUN" > /dev/null || { echo "$f"; cat "$TMP/t.out"; return 1; }
-  done
+t_pi_record() { # the end of a verify that cannot be recorded: it fails, says so, and writes no review task and no proof
+  fx_default; reviewed_run || return 1; rm -f "$RUN/rounds/1/review-task.md"
+  CUT_DO='mkdir "$RD/verified.txt"' cut_at '*/> "$RD/verified.txt"' TERM verify "$RUN" --round 1 && { echo verified; return 1; }
+  grep -q '^fix-run.sh: the end of this verification cannot be recorded, so round 1 is not verified: ' "$TMP/cut.out" && ! grep -q 'review-task.md\|^verify: ' "$TMP/cut.out" && [ ! -e "$RUN/rounds/1/review-task.md" ] && rmdir "$RUN/rounds/1/verified.txt" && ! GATE && grep -qx "round 1 is not verified: verify $RUN --round 1" "$TMP/gate.last" && fr cleanup "$RUN" > /dev/null || { cat "$TMP/cut.out" "$TMP/gate.last"; return 1; }
 }
 run t_pi_record "verify: when its end cannot be recorded it fails and writes no review task"
 t_pi_string() { # the list of the review runs cannot be written to the shell's temporary file: no answer. The list is longer than a pipe, which newer shells use instead
@@ -3804,7 +3856,7 @@ t_final() { # a clean review asks for one more; the second reviewer is told noth
   cmp_n 2 "$FMED" && sq_has "$TMP/c.out" 'round 2: verdict open, 1 open, 1 new or rated higher' 'loop: the next round may start' && sq_not "$TMP/c.out" 'final review: needed' 'one extra round' || return 1
   ! fin && grep -q 'this run had its one final review, round 2' "$TMP/fin.out" || return 1
   GATE; sq_not "$TMP/gate.last" 'no final review ran' || return 1
-  next_n 3 "Size in GiB." && sq_has "$TMP/r.out" 'round 3 (2 of the 3 that may edit); round 2 was the final review' && grep -qx 'Round: 2 of 3' "$RUN/rounds/3/task.md" && grep -qx 'Apply: R2-F-001' "$RUN/rounds/3/task.md" || { cat "$TMP/r.out" "$RUN/rounds/3/task.md"; return 1; }
+  next_n 3 "Size in GiB." && sq_has "$TMP/r.out" 'round 3 (2 of the 3 that may edit); round 2 was the final review' && grep -qx 'Round: 3 (2 of the 3 that may edit)' "$RUN/rounds/3/task.md" && grep -qx 'Apply: R2-F-001' "$RUN/rounds/3/task.md" || { cat "$TMP/r.out" "$RUN/rounds/3/task.md"; return 1; }
   # Neither round takes the gate's copy of another one's findings.
   [ -f "$OUT/findings-round-2.json" ] && ! fr compare "$RUN" --round 3 --findings "$OUT/findings-round-2.json" > "$TMP/t.out" 2>&1 && grep -qxF "fix-run.sh: that is the findings file of another review; round 3's task names $RUN/rounds/3/findings.json" "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
   cmp_n 3 '[]' && sq_has "$TMP/c.out" 'loop: stop, the local verdict is clean: finished among attributable findings, 0 unattributed' && sq_not "$TMP/c.out" 'final review: needed' &&
@@ -4015,7 +4067,7 @@ t_final_extra() { # after the third round: one extra round for what the final re
   chmod u+w "$RUN/rounds/1/dispositions.json" 2> /dev/null; printf '[{"item": "F-001", "decision": "apply"}, {"item": "T-601", "decision": "needs-decision", "question": "Which?"}]\n' > "$RUN/rounds/1/dispositions.json"; retrust
   fr decisions "$RUN" > "$TMP/d.out" 2>&1; sq_has "$TMP/d.out" 'comments the extra round cannot take, questions for a new run: T-601' && sq_not "$TMP/d.out" 'decision: T-601' || return 1
   ! fr decide "$RUN" --item T-601 --choice "This one." > "$TMP/t.out" 2>&1 && grep -q 'T-601 is a comment, and the one extra round takes only what the final review found' "$TMP/t.out" && fr decide "$RUN" --item R4-F-001 --choice "Fix it." > "$TMP/t.out" 2>&1 && grep -qx "next: round $RUN, which is round 5 (4 of the 4 that may edit)" "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
-  next_n 5 "Five." && [ "$(jq -c 'map(.id)' "$RUN/rounds/5/items.json")" = '["R4-F-001"]' ] && grep -qx 'Round: 4 of 4' "$RUN/rounds/5/task.md" || { cat "$RUN/rounds/5/task.md"; return 1; }
+  next_n 5 "Five." && [ "$(jq -c 'map(.id)' "$RUN/rounds/5/items.json")" = '["R4-F-001"]' ] && grep -qx 'Round: 5 (4 of the 4 that may edit)' "$RUN/rounds/5/task.md" || { cat "$RUN/rounds/5/task.md"; return 1; }
   cmp_n 5 "$(jq -c '.[0].rule_id = "structure.t"' <<< "$FMED")" && sq_has "$TMP/c.out" 'loop: stop, round 5 is the last' && sq_not "$TMP/c.out" 'one extra round' || return 1
   ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -qx 'fix-run.sh: round 5 was the last; the loop stops' "$TMP/t.out" && ! fr decide "$RUN" --item R5-F-001 --choice "Yes." > "$TMP/t.out" 2>&1 && grep -q 'round 5 was the last, so no round can take a decision' "$TMP/t.out" && [ ! -e "$RUN/rounds/6" ] || { cat "$TMP/t.out"; return 1; }
   fr cleanup "$RUN" > /dev/null
@@ -4670,6 +4722,151 @@ t_closed() { # a closed or merged pull request ends at prepare, with no director
 }
 run t_closed "prepare: a closed or merged pull request is refused before any review, and no directory is left"
 
+# --- Interrupts (write-path.md, Interrupts) ------------------------------------------------------
+cut_run() { fx_default; new_run; round0 "$OUT"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1; }
+t_cut_round() { # a round up to its commit, with the user's answer before it
+  cut_run && cut_each decide "$RUN" --item F-001 --choice "Say what it is." && cut_each round "$RUN" && fix_edit && cut_each wrappers "$RUN" --round 1 && cut_each docs "$RUN" --round 1 && cut_each commit "$RUN" --round 1 && fr cleanup "$RUN" > /dev/null
+}
+run t_cut_round "interrupts: decide, round, wrappers, docs and commit cut at their start, middle and end are undone, and run again they give what they give uncut"
+cut_round() { cut_run && fr round "$RUN" > /dev/null && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && fr commit "$RUN" --round 1 > /dev/null 2>&1; }
+t_cut_review() { # the review of a round
+  cut_round && cut_each verify "$RUN" --round 1 && echo '[]' > "$RUN/rounds/1/findings.json" && cut_each compare "$RUN" --round 1 --findings "$RUN/rounds/1/findings.json" && fr cleanup "$RUN" > /dev/null
+}
+run t_cut_review "interrupts: verify and compare cut at their start, middle and end are undone, and run again they give what they give uncut"
+t_cut_gate() { # behind the last review
+  cut_round && echo '[]' > "$TMP/empty.json" && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > /dev/null 2>&1 && cut_each final "$RUN" && cut_each drafts "$RUN" && cut_each gate "$RUN" && fr cleanup "$RUN" > /dev/null
+}
+run t_cut_gate "interrupts: final, drafts and gate cut at their start, middle and end are undone, and run again they give what they give uncut"
+
+t_cut_more() { # the other commands that change the run, and those that only read it
+  cut_run && cut_each path "$RUN" && cut_each decisions "$RUN" && cut_each apply "$RUN" --item C-701 && fr cleanup "$RUN" > /dev/null && reviewed_run &&
+    printf 'docs: say what size is\n' > "$RUN/rounds/1/commit-message.txt" && cut_each reword "$RUN" --round 1 && fr cleanup "$RUN" > /dev/null
+}
+run t_cut_more "interrupts: path, decisions, apply and reword cut at their start, middle and end are undone, and run again they give what they give uncut"
+t_cut_gen() { pilot t_cut_gen_; }
+t_cut_gen_() { # the generated-only mode
+  use "$GMD" "$GB" "$GH"; fx_default; new_run; fr clone "$RUN" > /dev/null 2>&1 && cut_each generate "$RUN" && GATE && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+}
+run t_cut_gen "interrupts: generate cut at its start, middle and end is undone, and run again it gives what it gives uncut, with no verification, which that mode has none of"
+t_cut_host() { # a host write: before its record an interrupt undoes the command; from the record on the rules are those of the write, and nothing is undone
+  local sig; fx_default; reviewed_run && GATE && st_keep gate || return 1
+  set -- --target o/r#7 --confirm-branch feat --expect-sha "$H" --confirm-head "$(sed -n 's/^new SHA: //p' "$TMP/gate.last")" --confirm-patch "$(sed -n 's/^patch sha256: //p' "$TMP/gate.last")"
+  : > "$TMP/git-argv.log"
+  for sig in TERM KILL; do
+    st_back gate; cut_at '*/host_write push' "$sig" push "$RUN" "$@" && return 1
+    [ -d "$RUN" ] && [ ! -e "$RUN/host-write.txt" ] && ! grep -q ' push ' "$TMP/git-argv.log" && GATE && no_left && [ ! -e "$RUN/push.git" ] || { echo "before $sig"; cat "$TMP/cut.out" "$TMP/gate.last"; return 1; }
+  done
+  # After the record, and after the push landed: TERM ends the run as before, and after a kill the record stands.
+  for sig in '*/err="$("${GHENV[@]}" GIT_CONFIG_GLOBAL' '*/trust_record'; do
+    st_back gate; cut_at "$sig" TERM push "$RUN" "$@"; [ ! -e "$RUN" ] && no_left && grep -qx 'fix-run.sh: interrupted' "$TMP/cut.out" || { echo "after $sig"; cat "$TMP/cut.out"; return 1; }
+  done
+  RG --git-dir="$REM/o/r.git" update-ref refs/heads/feat "$H"; st_back gate; cut_at '*/err="$("${GHENV[@]}" GIT_CONFIG_GLOBAL' KILL push "$RUN" "$@"; [ -s "$RUN/host-write.txt" ] && no_left && ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -q 'this run wrote to the host already (host-write.txt)' "$TMP/t.out" || { cat "$TMP/t.out"; return 1; }
+  # checks after a push that landed is a step like any other, and the record of the push stays.
+  st_back gate; PUSH > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }; LIVE
+  cut_each checks "$RUN" && [ -s "$RUN/host-write.txt" ] && ! fr round "$RUN" > /dev/null 2>&1 && fr cleanup "$RUN" > /dev/null
+}
+run t_cut_host "interrupts: a push cut before its record is undone, from the record on nothing is undone and no round starts, and checks after a push is undone with the record of the push kept"
+t_cut_replies() { # the same for the replies: nothing is posted before the record, and a cut after the first post posts nothing again
+  drafted_run && st_keep drafts || return 1; local d; d="$(shasum -a 256 < "$OUT/replies.json" | cut -d' ' -f1)"
+  set -- --target o/r#7 --file "$OUT/replies.json" --confirm-items C-701,T-602 --confirm-head "$H" --confirm-replies "$d"
+  cut_at '*/host_write replies' TERM replies "$RUN" "$@"; grep -q '^fix-run.sh: interrupted; the unfinished replies is undone' "$TMP/cut.out" && [ -d "$RUN" ] && no_left && [ ! -s "$FX/posted.log" ] && [ ! -e "$RUN/host-write.txt" ] || { cat "$TMP/cut.out"; return 1; }
+  cut_at '*/>> "$RUN/posted.txt"' KILL replies "$RUN" "$@"; [ "$(wc -l < "$FX/posted.log" | tr -d ' ')" = 1 ] && [ -s "$RUN/host-write.txt" ] && no_left || { cat "$TMP/cut.out"; return 1; }
+  ! fr round "$RUN" > "$TMP/t.out" 2>&1 && grep -q 'this run wrote to the host already' "$TMP/t.out" && st_back drafts && : > "$FX/posted.log" && cut_at '*/>> "$RUN/posted.txt"' TERM replies "$RUN" "$@"; [ ! -e "$RUN" ] && no_left
+}
+run t_cut_replies "interrupts: replies cut before their record are undone and nothing is posted; cut after the first one nothing is undone and no round starts"
+t_cut_signals() { # every signal that can be caught, a second one, a kill inside the undo, and output that goes to a file inside the script
+  local sig; cut_run || return 1
+  # Where the output of the script goes to a file of the run: the message reaches the caller.
+  cut_at '*/echo "Mode: Resolve feedback"' TERM round "$RUN"; grep -q '^fix-run.sh: interrupted; the unfinished round is undone' "$TMP/cut.out" && no_left && [ ! -e "$RUN/rounds/1" ] || { echo output; cat "$TMP/cut.out"; return 1; }
+  fr round "$RUN" > /dev/null && fix_edit && fr docs "$RUN" --round 1 > /dev/null 2>&1 && st_keep base && st_sum > "$TMP/sum.base" || return 1
+  for sig in INT HUP TERM; do
+    cut_at '*/G update-ref --no-deref' "$sig" commit "$RUN" --round 1; [ $? = 130 ] && grep -q '^fix-run.sh: interrupted; the unfinished commit is undone' "$TMP/cut.out" && no_left && st_sum > "$TMP/sum.cut" && cmp -s "$TMP/sum.base" "$TMP/sum.cut" || { echo "$sig"; cat "$TMP/cut.out"; return 1; }
+  done
+  # While the copy is made.
+  cut_at '*/cp -- "$OUT/trust.sha256"' TERM commit "$RUN" --round 1; no_left && st_sum > "$TMP/sum.cut" && cmp -s "$TMP/sum.base" "$TMP/sum.cut" && GATE; no_left || { echo copy; return 1; }
+  # A signal nothing catches ends the command as a kill does: the step is not done.
+  cut_at '*/G update-ref --no-deref' PIPE commit "$RUN" --round 1; [ -e "$OUT/step.txt" ] && ! GATE && no_left && [ ! -e "$RUN/rounds/1/commit.txt" ] || { echo PIPE; cat "$TMP/gate.last"; return 1; }
+  # Killed in the middle of the undo after an interrupt: the next command starts the undo again. The same twice, and with an interrupt in place of the second kill.
+  cut_at '*/G update-ref --no-deref' KILL commit "$RUN" --round 1
+  cut_at '*/cp -- "$OUT/step.sha256"' KILL decisions "$RUN"; [ -e "$OUT/step.txt" ] && cut_at '*/find "$RUN/.step" -mindepth' KILL decisions "$RUN"; [ -e "$OUT/step.txt" ] || return 1
+  cut_at '*/cp -- "$OUT/step.sha256"' TERM decisions "$RUN"; no_left && st_sum > "$TMP/sum.cut" && cmp -s "$TMP/sum.base" "$TMP/sum.cut" || { cat "$TMP/cut.out"; diff "$TMP/sum.base" "$TMP/sum.cut" | head; return 1; }
+  fr commit "$RUN" --round 1 > "$TMP/t.out" 2>&1 && fr cleanup "$RUN" > /dev/null || { cat "$TMP/t.out"; return 1; }
+  # Before the items stand an interrupt still ends the run.
+  fx_default; new_run; cut_at '*/G checkout -q --detach' TERM clone "$RUN"; [ ! -e "$RUN" ] && grep -qx 'fix-run.sh: interrupted' "$TMP/cut.out" || { cat "$TMP/cut.out"; return 1; }
+  # cleanup takes an unfinished step with the run, and an abort inside a step leaves no mark.
+  cut_run && fr round "$RUN" > /dev/null && fix_edit && cut_at '*/docs_body' KILL docs "$RUN" --round 1; [ -e "$OUT/step.txt" ] && fr cleanup "$RUN" > /dev/null && [ ! -e "$RUN" ] && no_left
+}
+run t_cut_signals "interrupts: INT, HUP and TERM undo the step and say so, a kill or an interrupt inside the undo is taken up by the next command, and cleanup takes an unfinished step with the run"
+t_cut_forged() { # a mark nobody wrote, a copy changed meanwhile, and a command that still runs
+  local p; fx_default; reviewed_run && st_keep base || return 1
+  # A copy with no mark is nothing: the run stays as it is.
+  mkdir "$RUN/.step" && cp "$RUN/state.json" "$RUN/.step/" && GATE && no_left || { cat "$TMP/gate.last"; return 1; }
+  # A mark with no copy, with another form, or as a link ends the run.
+  for p in "gate|999999|x" "gate; rm|1|x" "gate|none|x"; do
+    st_back base; [ "$p" = "gate|999999|x" ] || mkdir "$RUN/.step"; cp "$OUT/trust.sha256" "$OUT/step.sha256"; tr '|' '\n' <<< "$p" > "$OUT/step.txt"
+    GATE && return 1; grep -q 'abort: the mark of an unfinished step is not one this script wrote' "$TMP/gate.last" && [ ! -e "$RUN" ] && no_left || { echo "$p"; cat "$TMP/gate.last"; return 1; }
+  done
+  # A trust file changed in the copy of a real step: what was put back is judged by the record kept beside the mark.
+  st_back base; cut_at end KILL gate "$RUN"; chmod u+w "$RUN/.step/reviewed.json"; jq '.tree = "x"' "$RUN/.step/reviewed.json" > "$TMP/rv" && cat "$TMP/rv" > "$RUN/.step/reviewed.json"
+  GATE && return 1; grep -q 'abort: a trust file differs from its recorded digest' "$TMP/gate.last" && [ ! -e "$RUN" ] && no_left || { cat "$TMP/gate.last"; return 1; }
+  # The command is still running: nothing is undone under it, and with another process under its number it is.
+  st_back base; cut_at end KILL gate "$RUN"; sleep 30 & p=$!
+  printf '%s\n' gate "$p" "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$p")" > "$OUT/step.txt"; GATE && { kill "$p"; return 1; }
+  grep -qx "fix-run.sh: the command gate of this run is still running (process $p): wait for it, or end it; nothing ran" "$TMP/gate.last" && [ -d "$RUN/.step" ] && [ -e "$OUT/step.txt" ] || { kill "$p"; cat "$TMP/gate.last"; return 1; }
+  printf '%s\n' gate "$p" "another time" > "$OUT/step.txt"; GATE; local rc=$?; kill "$p"; wait "$p" 2> /dev/null; [ "$rc" = 0 ] && no_left && fr cleanup "$RUN" > /dev/null || { cat "$TMP/gate.last"; return 1; }
+}
+run t_cut_forged "interrupts: a copy with no mark changes nothing, a forged mark and a changed copy end the run, and nothing is undone under a command that still runs"
+t_cut_verify() { # a verify cut after the providers ran with no look after them: the round waits for a verify that ends, also when it was compared before
+  local sig; fx_default; reviewed_run && fr verify "$RUN" --round 1 > /dev/null 2>&1 && GATE || return 1
+  for sig in TERM KILL; do
+    cut_at '*/[ "$(trust_lines)" = "$before" ]' "$sig" verify "$RUN" --round 1; ! GATE && grep -q "^round 1 is not verified: verify $RUN --round 1$" "$TMP/gate.last" && no_left && pi_passes && GATE || { echo "$sig"; cat "$TMP/cut.out" "$TMP/gate.last"; return 1; }
+  done
+  fr cleanup "$RUN" > /dev/null
+}
+run t_cut_verify "interrupts: after a verify cut behind the providers the gate refuses the round until a verify ends"
+
+t_unverified() { # a round nobody verified to the end is not compared, and the gate and the push refuse one that was compared; an example that failed is a result
+  local N="is not verified" k; local REAL_VERIFY=1; echo '[]' > "$TMP/empty.json"; cut_round || return 1
+  not_yet() { ! fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && grep -qxF "fix-run.sh: round 1 $N: no verify of its tree ran to its end; next: verify $RUN --round 1" "$TMP/c.out" && [ ! -e "$RUN/rounds/1/review.json" ] && ! GATE || { echo "$1"; cat "$TMP/c.out"; return 1; }; }
+  not_yet "never started" || return 1
+  cut_at '*/env -i PATH="$PATH" HOME="$RUN/home" TMPDIR' KILL verify "$RUN" --round 1; [ -n "$(find "$TMPDIR" -maxdepth 1 -name 'pr-fix-verify.*')" ] && not_yet cut && no_left || return 1
+  mkdir -p "$TMP/vfail"; printf '#!/bin/bash\ncase " $* " in *"/verify-pass.sh run "*) exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v bash)" > "$TMP/vfail/bash"; chmod +x "$TMP/vfail/bash"
+  PATH="$TMP/vfail:$PATH" "$SH" "$FR" verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 && return 1; grep -qx 'fix-run.sh: verify-pass.sh failed (rounds/1/verify.out)' "$TMP/t.out" && not_yet "verify-pass.sh failed" || { cat "$TMP/t.out"; return 1; }
+  # Ended, whatever it says of an example; then the tree changes, and the record is of another one.
+  fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1 || { cat "$TMP/t.out"; return 1; }
+  printf '# later\n' >> "$RUN/clone/variables.tf"; not_yet "another tree" && CG checkout -q HEAD -- variables.tf && fr compare "$RUN" --round 1 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 && GATE || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  # A round that changed nothing and the final review have no verification of their own.
+  fr final "$RUN" > /dev/null 2>&1 && fr compare "$RUN" --round 2 --findings "$TMP/empty.json" > "$TMP/c.out" 2>&1 || { echo '[]' > "$RUN/rounds/2/findings.json"; fr compare "$RUN" --round 2 --findings "$RUN/rounds/2/findings.json" > "$TMP/c.out" 2>&1; } || { cat "$TMP/c.out"; return 1; }
+  GATE || { cat "$TMP/gate.last"; return 1; }
+  # A proof nobody recorded, written while the providers run or after, ends the run.
+  st_keep good; printf 'echo %s > "$1/rounds/2/verified.txt"\n' "$(CG rev-parse HEAD)" > "$TMP/plant"; fr verify "$RUN" --round 1 > "$TMP/t.out" 2>&1; rm -f "${TMP:?}/plant"
+  grep -q 'abort: a trust file changed during verification' "$TMP/t.out" && [ ! -e "$RUN" ] && st_back good || { cat "$TMP/t.out"; return 1; }
+  CG rev-parse HEAD > "$RUN/rounds/2/verified.txt"; GATE && return 1; grep -q 'a trust file differs from its recorded digest' "$TMP/gate.last" && st_back good || { cat "$TMP/gate.last"; return 1; }
+  # The record gone, with the digests rewritten: the gate and the push refuse.
+  for k in gone other; do
+    st_keep good; if [ "$k" = gone ]; then rm -f "$RUN/rounds/1/verified.txt"; else printf '%s\n' "$H" > "$RUN/rounds/1/verified.txt"; fi
+    GATE && return 1; grep -q 'a trust file differs from its recorded digest' "$TMP/gate.last" || { cat "$TMP/gate.last"; return 1; }
+    st_back good; GATE || return 1; if [ "$k" = gone ]; then rm -f "$RUN/rounds/1/verified.txt"; else printf '%s\n' "$H" > "$RUN/rounds/1/verified.txt"; fi; retrust; : > "$TMP/git-argv.log"
+    ! PUSH > "$TMP/p.out" 2>&1 && grep -qx "round 1 $N: verify $RUN --round 1" "$TMP/p.out" && ! grep -q ' push ' "$TMP/git-argv.log" && ! GATE && grep -qx "round 1 $N: verify $RUN --round 1" "$TMP/gate.last" || { echo "$k"; cat "$TMP/p.out" "$TMP/gate.last"; return 1; }
+    st_back good
+  done
+  fr cleanup "$RUN" > /dev/null
+}
+run t_unverified "verification: a round whose verify never started, was cut or failed, or ran on another tree, is not compared, and the gate and the push refuse it; the final review and a round that changed nothing need none"
+
+t_low_spent() { # a LOW a round said apply for without changing its file is no work for another round, so the gate does not offer one; one whose file the round changed is offered
+  local A W how; A="$(jq -c --argjson l "$FLOW" '. + [$l[0] | .file = "main.tf" | .line = 1]' <<< "$ROUND0")"; W="$(jq -c '[.[1]]' <<< "$A")"
+  for how in left changed; do
+    fx_default; new_run; round0 "$OUT" "$A"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr round "$RUN" > /dev/null && grep -qx 'Round: 1 of 3' "$RUN/rounds/1/task.md" && fix_edit &&
+      sq_disp 1 '[{"item": "F-001", "decision": "apply"}, {"item": "F-009", "decision": "apply"}, {"item": "T-601", "decision": "apply"}]' || return 1
+    [ "$how" = left ] || printf '# The queue.\n' >> "$RUN/clone/main.tf"
+    { fr docs "$RUN" --round 1; fr commit "$RUN" --round 1; } > "$TMP/t.out" 2>&1 && cmp_n 1 "$W" && GATE && grep -qE '^(already in the pull request|still open): (R1-F-009 )?structure.low main.tf:1 LOW$' "$TMP/gate.last" || { cat "$TMP/t.out" "$TMP/gate.last"; return 1; }
+    if [ "$how" = left ]; then sq_not "$TMP/gate.last" 'to have a LOW fixed before the push'; else grep -q '^to have a LOW fixed before the push: .*; the ids: R1-F-009$' "$TMP/gate.last"; fi || { echo "$how"; cat "$TMP/gate.last"; return 1; }
+    fr cleanup "$RUN" > /dev/null
+  done
+}
+run t_low_spent "gate: a LOW a round closed without changing its file gets no offer of another round, and stays listed as open"
+
 # --- Negative self-check: each mutation of a temp copy must make its named case fail. ------------
 
 oc=0
@@ -4711,7 +4908,7 @@ mutate "the round limit dropped" 's/  \[ "\$\(fix_rounds\)" -lt "\$\(round_limit
 mutate "the output directory symlink check dropped" 's/\[ "\$real" = "\$\{o%\/\}" \] \|\|/true ||/' t_out
 mutate "the verification tree inside the run" 's/mktemp -d "\$ROOT\/pr-fix-verify\.XXXXXX"/mktemp -d "\$RUN\/pr-fix-verify.XXXXXX"/' t_e2e
 mutate "the trust compare after verification dropped" 's/\[ "\$\(trust_lines\)" = "\$before" \] \|\| abort/true || abort/' t_attack
-mutate "the trust check at each command dropped" 's/\[ "\$CMD" = cleanup \] \|\| trust_check/true/' t_trust
+mutate "the trust check at each command dropped" 's/\{ step_left; trust_check; \}/step_left/' t_trust
 mutate "the reply endpoint read from the item set" 's/ep="\$\(J -r -n --slurpfile s "\$RUN\/state\.json" --arg i "\$id" \x27include "fix-run"; \$s\[0\] \| reply_endpoint\(\$i\) \/\/ ""\x27\)"/ep="\$(jq -r --arg i "\$id" \x27.[] | select(.id == \$i) | .reply\x27 "\$RUN\/items.json")"/' t_endpoint
 mutate "the push from the fix clone" 's/git --no-pager -C "\$pg" -c core\.hooksPath/git --no-pager -C "\$RUN\/clone" -c core.hooksPath/' t_pushrepo
 mutate "replace objects honoured" 's/GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1/GIT_NO_LAZY_FETCH=1/' t_replace
@@ -4736,7 +4933,7 @@ mutate "replies not bound to the target" 's/\[ "\$\(lower "\$TREPO"\)" = "\$\(lo
 mutate "the push not bound to the target" 's/\[ "\$\(lower "\$TREPO"\)" = "\$\(lower "\$\(jq -r .\.repo. "\$RUN\/state\.json"\)"\)" \] && \[ "\$TNUM" = "\$\(jq -r .\.number. "\$RUN\/state\.json"\)" \] \|\|/true ||/; s/read_host "\$TREPO" "\$TNUM" false/read_host "\$(jq -r .repo "\$RUN\/state.json")" "\$TNUM" false/' t_target_push
 mutate "the leak scan set bound to its last term" 's/\(\(\[ \{name: "the run directory"/([ {name: "the run directory"/; s/\{name: "the value of \\\(\.key\)", v: \.value\} \]\) as \$lits/{name: "the value of \\(.key)", v: .value} ] as \$lits/' t_jq17
 mutate "the round record as JSON" 's/J -r .include "fix-run"; verify_lines. "\$from\/verify\.json"/jq -c "{selection, dirs}" "\$from\/verify.json"/' t_e2e
-mutate "the verification tree kept on an interrupt" 's/interrupted"; delete_xtree; delete_vtree; delete_run/interrupted"; delete_xtree; delete_run/' t_interrupt
+mutate "the verification tree kept on an interrupt" 's/\n  delete_vtree\n  case/\n  case/' t_interrupt
 mutate "a compared round left out of the trust record" 's/\[ ! -f "\$RUN\/rounds\/\$k\/review\.json" \] \|\| list=/false \&\& list=/' t_trust_rounds
 mutate "the replies digest not checked" 's/\[\[ "\$cr" =~ \^\[0-9a-f\]\{64\}\$ \]\] && \[ "\$\(printf .%s. "\$data" \| shasum -a 256 \| cut -d. . -f1\)" = "\$cr" \] \|\|/true ||/' t_replies_confirm
 mutate "replies trust a local pushed.json" 's/live="\$\(gh api "repos\/\$TREPO\/pulls\/\$TNUM" --jq .\.head\.sha \+ " " \+ \(\.locked \| tostring\). 2> \/dev\/null\)" \|\| live=""/live="\$(jq -r \x27.sha + " false"\x27 "\$RUN\/pushed.json" 2> \/dev\/null)"/' t_replies_confirm
@@ -5093,13 +5290,32 @@ mutate "a directory of another user read" 's/ && \$s\[4\] == \$u//' t_pi_owner
 mutate "a review run that cannot be entered taken as gone" 's/^surely_gone\(\) \{[^\n]*/surely_gone() { [ ! -e "\$1" ]; }/m' t_pi_enter
 mutate "a listing with no answer after the providers ending the run" 's/if \[ \$\? = 3 \]; then/if false; then/' t_pi_relist
 mutate "a review run found after the providers keeping the run" 's/if \[ \$\? = 3 \]; then/if [ -n "\$left" ]; then/' t_pi_enter
-mutate "an earlier verification kept after a look with no answer" 's/rm -f -- "\$RD\/verified\.txt" "\$RD\/verify\.json"; //' t_pi_relist
-mutate "compare of a round that is not verified" 's/\n  ! there "\$RD\/unverified\.txt" \|\| fail [^\n]*//' t_pi_relist
-mutate "the gate silent on a round that is not verified" 's/\n  for k in \$ROUNDS; do ! there "\$RUN\/rounds\/\$k\/unverified\.txt"[^\n]*//' t_pi_relist
-mutate "a mark of an earlier round left by a good verify" 's/for k in \$ROUNDS; do marks\+=\("\$RUN\/rounds\/\$k\/unverified\.txt"\); done/marks=("\$RD\/unverified.txt")/' t_pi_stranded
-mutate "the end of a verify taken as recorded" 's/; \} 2> \/dev\/null \|\|\n    fail "the end of this verification[^\n]*/; } 2> \/dev\/null/' t_pi_record
-mutate "a mark that stays taken as removed" 's/ && rm -f -- "\$\{marks\[\@\]\}"; \} 2>/; rm -f -- "\${marks[\@]}"; :; } 2>/' t_pi_record
+mutate "an earlier verification kept while the providers run" 's/\n  drop_proofs \|\| \{ delete_vtree; [^\n]*//' t_pi_relist
+mutate "the end of a verify taken as recorded" 's/\n    fail "the end of this verification[^\n]*; \}/\n    :; }/' t_pi_record
 mutate "no room for the list taken as no review run" 's/  done <<< "\$dirs" \|\| \{ #[^\n]*\n[^\n]*return 3; \}/  done <<< "\$dirs"/' t_pi_string
+mutate "compare of a round that is not verified" 's/\n  tree_verified "\$tree" \|\| fail [^\n]*//' t_unverified
+mutate "the gate silent on a round that is not verified" 's/\n  \[ -n "\$gen" \] \|\| tree_verified [^\n]*//' t_unverified
+mutate "a verification of another tree taken" 's/(\[ ! -s "\$RUN\/rounds\/\$k\/verified\.txt" \] \|\| )\[ "\$\(G rev-parse [^\n]*? != "\$1" \] \|\| return 0/$1return 0/' t_unverified
+mutate "the record of a verify no trust file" 's/unchanged\.txt final\.txt verified\.txt commit\.txt/unchanged.txt final.txt commit.txt/' t_unverified
+mutate "a round with the pinned tree held to a verify" 's/local k; \[ "\$1" != "\$\(G rev-parse "\$PINNED\^\{tree\}"\)" \] \|\| return 0/local k/' t_unverified
+mutate "an interrupted step kept" 's/  \[ -z "\$STEP" \] \|\| step_undo \|\| \{/  [ -z "\$STEP" ] || { rm -f -- "\$OUT\/step.txt"; step_end; } || {/' t_cut_signals
+mutate "an exit nobody meant taken for the end of the step" 's/on_exit\(\) \{ delete_xtree; \[ -z "\$OVER" \] \|\| /on_exit() { delete_xtree; /' t_cut_signals
+mutate "a hangup not caught" 's/  trap on_int INT TERM HUP\n  trap on_exit EXIT/  trap on_int INT TERM\n  trap on_exit EXIT/' t_cut_signals
+mutate "a step left by a kill not undone" 's/\{ step_left; trust_check; \}/trust_check/' t_cut_signals
+mutate "the message of an interrupt in the file the script was writing" 's/\n  exec >&9 [^\n]*//' t_cut_signals
+mutate "a copy that was not finished left behind" 's/\n  \[ -n "\$STEP" \] \|\| there "\$OUT\/step\.txt" \|\| \{[^\n]*//' t_cut_signals
+mutate "a clone cut in the middle kept" 's/case "\$CMD" in clone \| items \| cleanup\) WROTE=1/case "\$CMD" in cleanup) WROTE=1/' t_cut_signals
+mutate "a step undone under a command that runs" 's/\n  ! kill -0 "\$p" 2> \/dev\/null \|\| [^\n]*//' t_cut_forged
+mutate "another process under the number taken for the command" 's/ \|\| \[ "\$\(started "\$p"\)" != "\$t" \] \|\| fail/ || fail/' t_cut_forged
+mutate "a mark in any form taken" 's/\[\[ "\$c" =~ \^\[a-z\]\{2,12\}\$ && [^\n]*? \]\] && //; s/kill -0 "\$p" 2>/kill -0 999999 2>/' t_cut_forged
+mutate "a mark without its copy taken" 's/ && \[ -d "\$RUN\/\.step" \] && \[ ! -L "\$RUN\/\.step" \]//' t_cut_forged
+mutate "the copy of a step not judged by the record from before it" 's/    cp -- "\$OUT\/step\.sha256" "\$OUT\/step\.tmp" && mv -f -- "\$OUT\/step\.tmp" "\$OUT\/trust\.sha256" \|\| return 1/    trust_lines > "\$OUT\/trust.sha256"/' t_cut_forged
+mutate "a host write that an interrupt undoes" 's/\n  step_end; WROTE=1 [^\n]*//' t_cut_host
+mutate "the patch of an unfinished gate kept" 's/\n  \[ "\$c" != gate \] \|\| rm -f [^\n]*//' t_cut_gate
+mutate "a verify cut behind the providers taken as no change" 's/  if \[ "\$c" = verify \] && /  if false \&\& /' t_cut_verify
+mutate "the trees of a killed command left" 's/\n  \[ ! -f "\$OUT\/step\.trees" \] \|\| while [^\n]*//' t_unverified
+mutate "another round offered for a LOW no round can fix" 's/ and \(spent \| not\)\)/)/' t_low_spent
+mutate "the round in the task under another number than its files" 's/echo "Round: \$\(round_name "\$n"\)"/echo "Round: \$(fix_nth "\$n") of \$(round_limit)"/' t_final
 mutate "no second look after the providers" 's/\[ -z "\$left" \] \|\| abort/true || abort/' t_pi_after
 mutate "attribution without A6 (a name the fix changed)" 's/      or \(\$i \| IN\(\$rf\[\]\)\) \) as \$a/ ) as \$a/' t_cross
 mutate "a removal of what the pull request adds not refused" 's/"removes what the pull request adds: \\\(shown\)"/empty/' t_remove
@@ -5181,7 +5397,7 @@ mutate "decisions asking after a push" 's/  if wrote; then[^\n]*\n  elif/  if/' 
 mutate "the gate silent on a replaced choice" 's/if \.state == "replaced" then "  replaced by a later decision"/if .state == "replaced" then empty/' t_latest
 mutate "the mark of a refused round not read" 's/round_done\(\) \{ ! there "\$RUN\/rounds\/\$1\/refused\.txt" && round_work "\$1"; \}/round_done() { round_work "\$1"; }/' t_counts_b
 mutate "a docs step on the restored tree clearing the mark" 's/ \|\| \[ "\$\(wt_tree\)" = "\$\(baseline_tree\)" \] \|\| fresh=1/ || fresh=1/' t_counts_b
-mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt final\.txt commit\.txt; do ! there[^\n]*? done/:/' t_marks
+mutate "the marks left out of the trust record" 's/for f in refused\.txt unchanged\.txt final\.txt verified\.txt commit\.txt; do ! there[^\n]*? done/:/' t_marks
 mutate "standing permissions not shown by decisions" 's/(not made: \/.\n)  permissions\n/$1/' t_carried
 mutate "an emptied test file taken as there" 's/M \| T\) blank_at "\$1" "\$p" \|\| continue ;;/M | T) continue ;;/' t_kinds
 mutate "drafts of an earlier state offered" 's/if \[ "\$\(cat "\$d\/key"\)" != "\$\(drafts_key\)" \]; then/if false; then/' t_drafts
