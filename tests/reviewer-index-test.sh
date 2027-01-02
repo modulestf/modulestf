@@ -152,6 +152,10 @@ index_check() {
   awk '/^##+ / { on = ($0 == "### Final Step: Assemble the Findings") } on' "$d/references/workflow.md" |
     grep -F 'An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say. Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.' > /dev/null ||
     printf 'input dependence\treferences/workflow.md\tthe dependence of an input may come out one review at a time\n'
+  # A switch set back is asked about, and is a finding only on evidence against a text.
+  awk '/^##+ / { on = ($0 == "### Final Step: Assemble the Findings") } on' "$d/references/workflow.md" |
+    grep -F 'For a switch the change adds or changes, ask in the same pass what an existing resource keeps when the switch is set back: a `null` may leave the old value of an Optional and Computed argument, and may not. A switch is an input whose value selects what the module sends, not an input passed unchanged to an argument. When evidence `structure.docs-contradict-code` accepts, or a `verified` claim of the record, shows that the value is kept and a text says otherwise, that text is a finding of that rule as today; the Optional and Computed flags alone are no such evidence. When nothing read shows whether the value is kept, that doubt alone is a note, never a finding or `review.check-not-run`. What another rule files stays a finding.' > /dev/null ||
+    printf 'switch set back\treferences/workflow.md\ta switch set back is not asked about, or is filed without evidence\n'
   heads "$d" > "$TMP/ix-heads"
   IDS=1 heads "$d" > "$TMP/ix-named"
   (cd "$d" && find . -type f | sed 's|^\./||') > "$TMP/ix-files"
@@ -632,6 +636,11 @@ a required note filtered out~empty note~references/findings-schema.md~s/gave no 
 a doubt filed below its effect~note or finding~references/findings-schema.md~s/, within the limits of \[`rule_id` Format\](#rule_id-format)//
 part of the dependence checked~input dependence~references/workflow.md~s/is checked for all of that dependence in the same pass/is checked/
 an aspect left for the next review~input dependence~references/workflow.md~s/is filed in this review/may be filed in a later review/
+a switch set back filed on doubt~switch set back~references/workflow.md~s/that doubt alone is a note, never a finding or `review\.check-not-run`/that doubt alone is `review.check-not-run`/
+a text filed with no evidence that the value is kept~switch set back~references/workflow.md~s/shows that the value is kept and a text says otherwise/shows nothing and a text says otherwise/
+the flags read as evidence~switch set back~references/workflow.md~s/; the Optional and Computed flags alone are no such evidence//
+a finding of another rule left to a note~switch set back~references/workflow.md~s/ What another rule files stays a finding\.//
+a passed-through input read as a switch~switch set back~references/workflow.md~s/, not an input passed unchanged to an argument\././
 an offered text left unchecked~offered text~references/findings-schema.md~s/check what it says against the code as you would a change to that text/offer it/
 a row deleted~missing row~references/run/check-c.md~/^| `structure.grouping` /d
 a row duplicated~missing row~references/run/check-g.md~/^| `claim.refuted` /p

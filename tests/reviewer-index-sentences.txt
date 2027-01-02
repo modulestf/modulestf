@@ -895,3 +895,8 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, or the service documentation to read, with the arguments, and the rules it left unevaluated.
 +	SKILL.md	An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say.
 +	SKILL.md	Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.
++	SKILL.md	For a switch the change adds or changes, ask in the same pass what an existing resource keeps when the switch is set back: a `null` may leave the old value of an Optional and Computed argument, and may not.
++	SKILL.md	A switch is an input whose value selects what the module sends, not an input passed unchanged to an argument.
++	SKILL.md	When evidence `structure.docs-contradict-code` accepts, or a `verified` claim of the record, shows that the value is kept and a text says otherwise, that text is a finding of that rule as today; the Optional and Computed flags alone are no such evidence.
++	SKILL.md	When nothing read shows whether the value is kept, that doubt alone is a note, never a finding or `review.check-not-run`.
++	SKILL.md	What another rule files stays a finding.
