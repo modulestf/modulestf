@@ -1678,10 +1678,13 @@ vcommit() { # verification repository, message: commit its whole tree with a thr
 
 # The reason a review run of this pull request holds the AWS profile or review role on disk, or why
 # that cannot be told; nothing when none does (write-path.md, Plan Inputs). Directories of another
-# user are not read.
+# user are not read. Only the names of the temporary directory are read, and only an entry named like a review run
+# is looked at: other programs add and remove theirs all the time. One that is gone by then holds nothing.
 plan_inputs_left() {
   local d dirs rc try
-  dirs="$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -name 'pr-review.??????' 2> /dev/null)" ||
+  dirs="$(perl -e 'my ($r, $u) = @ARGV; $u =~ /\A[0-9]+\z/ && opendir(my $h, $r) or exit 1; my @n;
+    while (1) { $! = 0; my $e = readdir $h; if (!defined $e) { exit 1 if $!; last } push @n, $e if $e =~ /\Apr-review\..{6}\z/ }
+    for (@n) { my @s = lstat "$r/$_"; if (!@s) { next if $!{ENOENT}; exit 1 } print "$r/$_\n" if -d _ && $s[4] == $u }' "$ROOT" "$(id -u)" 2> /dev/null)" ||
     { echo "the temporary directory $ROOT cannot be listed, so a review run that holds the AWS profile and review role cannot be ruled out: make it readable for this user"; return; }
   while IFS= read -r d; do
     [ -n "$d" ] && [ -e "$d/state/args.json" ] || continue
