@@ -1679,7 +1679,7 @@ vcommit() { # verification repository, message: commit its whole tree with a thr
 # Whether a file is surely not there. Any other error, such as a directory that cannot be entered, is no answer.
 surely_gone() { perl -e 'exit(!stat($ARGV[0]) && ($!{ENOENT} || $!{ENOTDIR}) ? 0 : 1)' "$1" 2> /dev/null; }
 # The reason a review run of this pull request holds the AWS profile or review role on disk, or why
-# that cannot be told; nothing when none does (write-path.md, Plan Inputs). Status 3 when the directory cannot be listed. Directories of another
+# that cannot be told; nothing when none does (write-path.md, Plan Inputs). Status 3 when that cannot be looked at. Directories of another
 # user are not read. Only the names of the temporary directory are read, and only an entry named like a review run
 # is looked at: other programs add and remove theirs all the time. One that is gone by then holds nothing.
 plan_inputs_left() {
@@ -1702,7 +1702,8 @@ plan_inputs_left() {
       *) ! surely_gone "$d/state/args.json" || continue # cleaned up while it was read
         echo "the arguments of the review run ${d##*/} under the temporary directory $ROOT cannot be read, so it may hold the AWS profile and review role: when that review is finished, run review-run.sh cleanup on it"; return ;;
     esac
-  done <<< "$dirs"
+  done <<< "$dirs" || { # the shell cannot write the list to its own temporary file, so nothing was looked at
+    echo "the review runs under the temporary directory $ROOT cannot be looked at, so one that holds the AWS profile and review role cannot be ruled out: make room on the disk"; return 3; }
 }
 
 cmd_verify() {
@@ -1749,7 +1750,10 @@ cmd_verify() {
   fi
   [ -z "$left" ] || abort "$left; providers of the head ran meanwhile, so this run ends"
   [ "$rc" = 0 ] || fail "verify-pass.sh failed (rounds/$ROUND/verify.out)"
-  printf '%s\n' "$c" > "$RD/verified.txt" && rm -f -- "$RD/unverified.txt"
+  # The tree that was verified holds every round up to now, so the marks of the earlier ones go too.
+  local k marks=(); for k in $ROUNDS; do marks+=("$RUN/rounds/$k/unverified.txt"); done
+  { printf '%s\n' "$c" > "$RD/verified.txt" && rm -f -- "${marks[@]}"; } 2> /dev/null ||
+    fail "the end of this verification cannot be recorded, so round $ROUND is not verified: make room on the disk and the run's files writable, then verify again"
   grep '^verify-pass.sh: ' "$RD/verify.out" | sort -u | head -n 3 # what this machine lacks, for the user
   # verify-pass.sh validates examples only, so each wrapper is named as not validated.
   local wd; wd="$(wrapper_dirs "$c")"
