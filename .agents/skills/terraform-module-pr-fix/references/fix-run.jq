@@ -358,7 +358,7 @@ def carries($f; $reviews; $round):
      | select(length > 0) | {$x, d: last}] as $m
   | [$m[] | .d as $d | select([$m[] | select((.d | ident) == ($d | ident))] | length == 1) | .x | select(.id | IN($edit[]))
      | {kind: "carry", $round, item: .id, from: $d.item, file, line, text, fingerprint}];
-# Input: a round's items; $f the output of in_force. decided: the answer on the item, or else the one it shows, with earlier, the id that
+# Input: a round's items; $f the output of in_force. decided: the answer in force for the item, as answer_on gives it, or else the one it shows, with earlier, the id that
 # was given on, when it is another, before, that text, when its words were others, and other, when it is no answer on this finding. answered: the last answer
 # given in an earlier review on another finding of the rule and file, {item, text, choice}, offered as a choice and
 # never taken. rows: every answer of the maintainer on the finding or on the one whose answer it shows,
@@ -366,10 +366,11 @@ def carries($f; $reviews; $round):
 # review no longer has. Those are shown and keep the item open, and decide nothing else about it: nobody can say whose they are.
 def with_decisions($f): . as $now | [.[] | ident] as $here
   | map(ident as $k | (.fingerprint | block_of) as $b | (.fingerprint | rule_of) as $u | own($f) as $own
-    | (if $own == null and $f.shown[.id] then $f.shown[.id].from as $o | first($f.decisions[] | select(.item == $o)) | own($f) else null end) as $sh | ($own // $sh) as $d
+    | (if $own != null then null else answer_on($f) end) as $on
+    | (if $own != null then null elif $on != null then $on elif $f.shown[.id] then $f.shown[.id].from as $o | first($f.decisions[] | select(.item == $o)) | own($f) else null end) as $sh | ($own // $sh) as $d
     | .decided = (if $d == null then null else {choice: ($d | words), keep_inputs: $d.keep_inputs, rounds: $d.rounds, remove: $d.remove}
         + (if $d.item == .id then {} else {earlier: $d.item} end) + (if $d.text == .text then {} else {before: $d.text} end)
-        + (if $own == null and answer_on($f) == null then {other: true} else {} end) end)
+        + (if $own == null and $on == null then {other: true} else {} end) end)
     | .carried = ($own != null and $own.held)
     # Asked because of an answer of an earlier review on the rule and file, replaced or not: a new answer there ends nothing here.
     | .answered = (if $d != null or $u == null then null else [$f.decisions[] | select(.basis < $f.at and (.fingerprint | rule_of) == $u) | {item, text, choice: words}] | last end)
@@ -788,16 +789,31 @@ def note_ok: type == "object" and keys == ["file", "line", "reason", "rule_id"]
 # Input: a review's list of notes. Those in that form, 10 at most; the caller counts the rest. A name that is no rule of $rules,
 # the registry, and no check is dropped, and the note stays: its place and its reason are what the user needs.
 def notes_kept($rules): [.[] | select(note_ok) | if .rule_id | IN($rules[]) or test("^Check [A-H]\\z") then . else .rule_id = null end][:10];
-# Input: a row of a disposition table with its round; $notes the notes of the run, $files {<round>: the files that round changed},
-# $log decisions.json. A row that closes a note, or a finding the user asked for work on when the last review did not have it, is work
-# only when it says apply and its round changed the file of that note or finding, or the other file the row names for it: changed is that
-# file. A file another item changed is no work on this one. Else it stays open: the decision reads unworked, says what the row said, at the file.
-def worked($notes; $files; $log): . as $r | ([$log[] | select(.kind == "decision" and .rounds < $r.round and .item == $r.item)] | last) as $d
-  | (first($notes[] | select(.id == $r.item) | .file) // (if $d.late then $d.fingerprint | fromjson | .[1] else null end)) as $at
+# Input: the items of a round. {<id>: <its file>} of those only work closes: each note, and each finding the last review did not have then.
+def stays_at: [.[] | select(stays) | {(.id): .file}] | add // {};
+# Input: a row of a disposition table with its round; $stay {<round>: stays_at of its items}, $files {<round>: the files that round
+# changed}. A row that closes one of those is work only when it says apply and its round changed the file of that item, or the other
+# file the row names for it: changed is that file. A file another item changed is no work on this one. Else it stays open: the decision
+# reads unworked, says what the row said, at the file. What the item was when the user answered it says nothing here.
+def worked($stay; $files): . as $r | (($stay[$r.round | tostring] // {})[$r.item | tostring]) as $at
   | if $at == null or (.decision | closing | not) then .
     else [($at, $r.file) | strings | select(IN($files[$r.round | tostring][]?))] as $c | if .decision == "apply" and $c != [] then .changed = $c[0] else .says = .decision | .decision = "unworked" | .at = $at end end;
+# Input: the disposition table of round $k; $it its items, $done and $counted as in_force has them. Its rows for in_force.
+def said_rows($it; $k; $done; $counted; $stay; $files): [.[] | objects | .round = $k | if $counted then worked($stay; $files) else . end | . as $r | $it[] | select(.id == $r.item)
+  | {round: $k, $done, $counted, id, text, fingerprint, decision: $r.decision, reason: ($r.reason // null), question: ($r.question // null)} + ($r | {changed, at, says} | map_values(strings))];
 # Input: an unworked row. Why it is no work.
 def undone: "round \(.round) " + (if .says == "apply" then "changed neither \(.at | shown) nor another file its disposition names for it" else "says \(.says) and did no work for it" end);
+# Input: a decision of in_force; $now the findings of the last review, $again how another round comes to work on <id>. What became of it, as the gate says it.
+def became($now; $again): if .state == "replaced" then "  replaced by a later decision"
+  elif .state == "left" then ident as $k | "  \(left_line(any($now[]; finding | ident == $k)))"
+  elif .state == "held" then "  carried out" + (if .row == null then "" else "; round \(.row.round): \(.row.decision)" end)
+  elif .state == "open" then "  not carried out" + (if .row.reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook"
+    elif .row.decision == "unworked" then ": \(.row | undone), so \(if .item | test("^N-") then "the note" else "the finding" end) stays open; \(.item as $i | $again | sub("<id>"; $i))"
+    elif .fingerprint != null and .row != null then ": round \(.row.round) says \(.row.decision) and did no work for it; \(.item as $i | $again | sub("<id>"; $i))" else "" end)
+  elif .row.changed then "  round \(.row.round) changed \(.row.changed | shown)"
+  elif .row.decision == "apply" then "  round \(.row.round) edited the code on this answer" + (if .fingerprint == null then "" else (.fingerprint | fromjson | .[0:2]) as $p | [$now[] | select(fp("")[0:2] == $p) | .id | shown]
+    | if length == 0 then "; the last review has no finding of its rule in that file" else "; the last review has a finding of its rule in that file: \(join(", "))" end end)
+  else "  round \(.row.round): \(.row.decision)" end;
 # Input: the log. Of the latest answer on each finding, note and comment, those a round has to work on, so none that closed its item itself.
 def answered: [.[] | select(.kind == "decision")] | group_by(ident) | map(last);
 def in_hand: answered | map(select(at_once | not));

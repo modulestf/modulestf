@@ -53,7 +53,7 @@ for my $run (1 .. $runs) {
   my $twice = sub { my ($k) = @_; for my $r (@reviews) { return 1 if 1 < grep { $block->($_->{id}) eq $k } @$r } 0 };
   my $words_twice = sub { my ($w) = @_; for my $r (@reviews) { return 1 if 1 < grep { $who->($_->{id}) eq $w } @$r } 0 };
   my $check = sub { my ($what) = @_; my @out; my %cur = map { $who->($_->{id}) => 1 } @now;
-    for my $i (@now) { my $id = $i->{id}; my $w = $who->($id); my $a = $own->($w); my $s = $sees->($id); my $d = $a // $s;
+    for my $i (@now) { my $id = $i->{id}; my $w = $who->($id); my $a = $own->($w); my $s = $a ? undef : $takes->($id) // $sees->($id); my $d = $a // $s;
       # What the rounds said on this finding, and on the one whose answer it shows.
       my @own = grep { $who->($_->{id}) eq $w || $s && $who->($_->{id}) eq $s->{who} } @said;
       my @mine = grep { $question->($_) && !($a && $a->{t} >= $_->{round}) } @own;

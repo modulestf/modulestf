@@ -143,7 +143,7 @@ trust_lines() {
   # A compared round adds the files the loop and the gate decide from; its review.json marks it.
   [ ! -f "$RUN/reviewed.json" ] || list="$list reviewed.json"
   for k in $ROUNDS; do
-    [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/files.json rounds/$k/dispositions.json"
+    [ ! -f "$RUN/rounds/$k/review.json" ] || list="$list rounds/$k/review.json rounds/$k/findings-repo.json rounds/$k/files.json rounds/$k/items.json rounds/$k/dispositions.json"
   done
   # The marks a refused round, or one with nothing to commit, leaves.
   for k in $ROUNDS; do
@@ -512,13 +512,16 @@ counted_rounds() { # [up to]: the rounds that count, in order
 round_files() { # the files each compared round changed, {"<round>": [<repository-relative path>...]}
   local k; for k in $ROUNDS; do [ ! -f "$RUN/rounds/$k/files.json" ] || jq -c --arg k "$k" '{($k): .}' "$RUN/rounds/$k/files.json"; done | jq -s -c 'add // {}'
 }
-counted_table() { # file name, [round being compared]: that JSON list of every counted round, joined, each entry with its round, a note's as worked in fix-run.jq reads it
+round_stay() { # what only work closes in each round, by its own items: {"<round>": stays_at in fix-run.jq}
+  local k; for k in $ROUNDS; do [ ! -f "$RUN/rounds/$k/items.json" ] || jq -c --arg k "$k" '{k: $k, items: .}' "$RUN/rounds/$k/items.json"; done | J -s -c 'include "fix-run"; map({(.k): (.items | stays_at)}) | add // {}'
+}
+counted_table() { # file name, [round being compared]: that JSON list of every counted round, joined, each entry with its round, read as worked in fix-run.jq does
   local k; : > "$RUN/table.tmp" # through a file: a draft can pass the size of one argument
   for k in $(counted_rounds) ${2-}; do
     [ -f "$RUN/rounds/$k/$1" ] || continue
     jq -c --argjson k "$k" 'if type == "array" then map(objects | . + {round: $k}) else error("no list") end' "$RUN/rounds/$k/$1" >> "$RUN/table.tmp" || return 1
   done
-  J -s -c --slurpfile nt <(notes) --slurpfile fl <(round_files) --slurpfile lg <(decisions) 'include "fix-run"; add // [] | map(worked($nt[0]; $fl[0]; $lg[0]))' "$RUN/table.tmp"
+  J -s -c --slurpfile st <(round_stay) --slurpfile fl <(round_files) 'include "fix-run"; add // [] | map(worked($st[0]; $fl[0]))' "$RUN/table.tmp"
 }
 last_reviewed() { # [up to]: the latest round that counts, or 0
   local k n=0; for k in $(counted_rounds "${1-}"); do n=$k; done; echo "$n"
@@ -535,13 +538,11 @@ decisions() { # the log of the answers (fix-run.jq): decide and compare add to i
 carried_ids() { decisions | jq -c '[.[] | select(.kind == "carry") | .item]'; } # the findings of the run that were shown an answer given on other words
 said() { # every round's dispositions as rows (in_force in fix-run.jq), a refused round's among them, as JSON
   local k dn ct
-  : > "$RUN/said.tmp"
+  : > "$RUN/said.tmp"; round_stay > "$RUN/stay.tmp"
   for k in $ROUNDS; do
     dn=false; ! round_done "$k" || dn=true; ct=false; ! round_counts "$k" || ct=true
     if [ -f "$RUN/rounds/$k/dispositions.json" ] && [ -f "$RUN/rounds/$k/items.json" ]; then
-      J -c --argjson k "$k" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" --slurpfile nt <(notes) --slurpfile fl <(round_files) --slurpfile lg <(decisions) 'include "fix-run";
-        [.[] | objects | .round = $k | if $ct then worked($nt[0]; $fl[0]; $lg[0]) else . end | . as $r | $it[0][] | select(.id == $r.item) | {round: $k, done: $dn, counted: $ct, id, text, fingerprint, decision: $r.decision, reason: ($r.reason // null),
-          question: ($r.question // null)} + ($r | {changed, at, says} | map_values(strings))]' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
+      J -c --argjson k "$k" --argjson dn "$dn" --argjson ct "$ct" --slurpfile it "$RUN/rounds/$k/items.json" --slurpfile st "$RUN/stay.tmp" --slurpfile fl <(round_files) 'include "fix-run"; said_rows($it[0]; $k; $dn; $ct; $st[0]; $fl[0])' "$RUN/rounds/$k/dispositions.json" >> "$RUN/said.tmp" 2> /dev/null
     fi
   done
   jq -s -c 'add // []' "$RUN/said.tmp"
@@ -2294,16 +2295,7 @@ decided_lines() {
   [ -f "$RUN/decisions.json" ] || return 0
   in_force gone || fail "${FACTS_NO:-the decisions cannot be read}"
   J -r --arg again "$(again "<id>")" --slurpfile v "$RUN/rounds/$(last_reviewed)/review.json" 'include "fix-run"; ($v[0] | .attributable + .unattributed) as $now | .decisions[] | "decided: \(.item) (after round \(.rounds)): \(.choice | shown)",
-      (if .state == "replaced" then "  replaced by a later decision"
-       elif .state == "left" then ident as $k | "  \(left_line(any($now[]; finding | ident == $k)))"
-       elif .state == "held" then "  carried out" + (if .row == null then "" else "; round \(.row.round): \(.row.decision)" end)
-       elif .state == "open" then "  not carried out" + (if .row.reason == "wrapper-inputs" then ": a person changes these inputs and runs the terraform_wrapper_module_for_each hook"
-         elif .row.decision == "unworked" then ": \(.row | undone), so \(if .item | test("^N-") then "the note" else "the finding" end) stays open; \(.item as $i | $again | sub("<id>"; $i))"
-         elif .fingerprint != null and .row != null then ": round \(.row.round) says \(.row.decision) and did no work for it; \(.item as $i | $again | sub("<id>"; $i))" else "" end)
-       elif .row.changed then "  round \(.row.round) changed \(.row.changed | shown)"
-       elif .row.decision == "apply" then "  round \(.row.round) edited the code on this answer" + (if .fingerprint == null then "" else (.fingerprint | fromjson | .[0:2]) as $p | [$now[] | select(fp("")[0:2] == $p) | .id | shown]
-         | if length == 0 then "; the last review has no finding of its rule in that file" else "; the last review has a finding of its rule in that file: \(join(", "))" end end)
-       else "  round \(.row.round): \(.row.decision)" end),
+      became($now; $again),
       (.remove[] | "  may remove, as decided: \(shown)"), (.lost[] | (if .was == "keep" then "  no longer keeps" else "  no longer lets go" end) + ", by a later decision: \(.address | shown)")' "$RUN/in-force.json"
 }
 

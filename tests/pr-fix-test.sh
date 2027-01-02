@@ -4190,6 +4190,86 @@ t_shared() { # three items on one file: the round edits it for one of them and r
     grep -q "^  not carried out: $no, so the finding stays open; " "$TMP/gate.last" && grep -q "^  not carried out: $no, so the note stays open; " "$TMP/gate.last" && grep -q '^open item: R1-F-001 variables.tf:6' "$TMP/gate.last" && grep -q '^open item: N-001 variables.tf:1' "$TMP/gate.last" && ends 'not finished' && sq_end || { cat "$TMP/c.out" "$TMP/gate.last"; return 1; }
 }
 run t_shared "final review: a file a round changed for another item is no work on a finding or a note it rejected: both stay open with the decision named, and the run is not finished"
+t_status() { # when work the user asked for is done: every kind of item, status, decision of the round and changed file
+  # A row: the item, whether the last review had it when the round that claims the work began, what the round decided, and whether it
+  # changed the file of the item; then the outcome when the user answered while the last review had it, and when it did not: the state of
+  # the answer, whether the item stays in the next round, whether decide takes another answer, and what the gate says.
+  local want got; want="$(cat <<'TABLE'
+finding last apply changed|done gone refused edited|done gone refused edited
+finding last apply same|done gone refused edited|done gone refused edited
+finding last reject changed|open stays taken says-reject|open stays taken says-reject
+finding last reject same|open stays taken says-reject|open stays taken says-reject
+finding last needs-decision changed|open stays taken says-needs-decision|open stays taken says-needs-decision
+finding last needs-decision same|open stays taken says-needs-decision|open stays taken says-needs-decision
+finding last none changed|open stays taken no-row|open stays taken no-row
+finding last none same|open stays taken no-row|open stays taken no-row
+finding late apply changed|done gone refused changed|done gone refused changed
+finding late apply same|open stays taken changed-neither|open stays taken changed-neither
+finding late reject changed|open stays taken says-reject|open stays taken says-reject
+finding late reject same|open stays taken says-reject|open stays taken says-reject
+finding late needs-decision changed|open stays taken says-needs-decision|open stays taken says-needs-decision
+finding late needs-decision same|open stays taken says-needs-decision|open stays taken says-needs-decision
+finding late none changed|open stays taken no-row|open stays taken no-row
+finding late none same|open stays taken no-row|open stays taken no-row
+note last apply changed|done gone refused changed|done gone refused changed
+note last apply same|open stays taken changed-neither|open stays taken changed-neither
+note last reject changed|open stays taken says-reject|open stays taken says-reject
+note last reject same|open stays taken says-reject|open stays taken says-reject
+note last needs-decision changed|open stays taken says-needs-decision|open stays taken says-needs-decision
+note last needs-decision same|open stays taken says-needs-decision|open stays taken says-needs-decision
+note last none changed|open stays taken no-row|open stays taken no-row
+note last none same|open stays taken no-row|open stays taken no-row
+note late apply changed|done gone refused changed|done gone refused changed
+note late apply same|open stays taken changed-neither|open stays taken changed-neither
+note late reject changed|open stays taken says-reject|open stays taken says-reject
+note late reject same|open stays taken says-reject|open stays taken says-reject
+note late needs-decision changed|open stays taken says-needs-decision|open stays taken says-needs-decision
+note late needs-decision same|open stays taken says-needs-decision|open stays taken says-needs-decision
+note late none changed|open stays taken no-row|open stays taken no-row
+note late none same|open stays taken no-row|open stays taken no-row
+TABLE
+)"
+  # A finding answered late that the last review has again stands there under its new id, in the same words.
+  got="$(printf '%s\n' "$want" | cut -d'|' -f1 | JL -R -r 'include "fix-run"; . as $l | split(" ") as [$kind, $claim, $say, $file]
+    | def run($then): (if $kind == "note" then "N-001" else "F-002" end) as $id | (if $kind == "finding" and $then == "late" and $claim == "last" then "R2-F-001" else $id end) as $now
+        | {text: "w\nFix: x", fingerprint: (["structure.q", "a.tf", "", (if $kind == "note" then "NOTE" else "LOW" end)] | tojson)} as $f
+        | [$f + {id: $now, file: "a.tf", source: "finding", apply: true} + (if $kind == "note" then {note: true} elif $claim == "late" then {late: true} else {} end)] as $items
+        | [$f + {kind: "decision", item: $id, basis: 2, rounds: 2, choice: "c", remove: [], keep: [], keep_inputs: false} + (if $kind == "finding" and $then == "late" then {late: true} else {} end)] as $log
+        | (if $say == "none" then [] else [{item: $now, decision: $say}] end) as $table | {"3": ($items | stays_at)} as $stay | {"3": ["b.tf", (select($file == "changed") | "a.tf")]} as $files
+        | ({records: $log, reviewed: [0, 1, 2, 3], refused: [], gone: [], said: ($table | said_rows($items; 3; true; true; $stay; $files))} | in_force) as $in
+        | ($table | map(.round = 3 | worked($stay; $files)) | closures($log) | map(.id)) as $closed
+        | [$in.decisions[0].state, (if (if $kind == "note" then $id | IN($closed[]) | not else any($in | late_items([]); true) end) then "stays" else "gone" end),
+           (if $items | take($in; $now; []) | .refuse then "refused" else "taken" end),
+           ($in.decisions[0] | became([]; "again <id>") | if test("^  round 3 changed a\\.tf$") then "changed" elif test("^  round 3 edited the code on this answer") then "edited"
+             elif test("^  not carried out: round 3 changed neither a\\.tf ") then "changed-neither" elif test("^  not carried out: round 3 says [a-z-]+ and did no work for it") then "says-" + capture("says (?<d>[a-z-]+) ").d
+             elif . == "  not carried out" then "no-row" else . end)] | join(" ");
+      "\($l)|\(run("last"))|\(run("late"))"')"
+  [ "$got" = "$want" ] || { diff <(printf '%s\n' "$want") <(printf '%s\n' "$got"); return 1; }
+}
+run t_status "work the user asked for: over each kind of item, whether the last review had it when they answered and when the round claimed the work, each decision and a changed or unchanged file, it is done only with apply, and for a note or a finding the last review did not have only when its file changed"
+t_dropped() { # asked for while the last review had it, dropped by the next one: the round that claims the work has to change its file all the same
+  local A; A="$(jq -c --argjson m "$FMED" '. + [$m[0] | .id = "F-002" | .file = "main.tf" | .line = 1 | .summary = "The queue has no name."]' <<< "$ROUND0")"
+  fx_default; new_run; round0 "$OUT" "$A"; fr clone "$RUN" > /dev/null 2>&1 && fr items "$RUN" --review "$OUT/round-0" --handover "$OUT/handover-task.md" > /dev/null 2>&1 && fr decide "$RUN" --item F-002 --choice "Name the queue." > "$TMP/d.out" 2>&1 && fr round "$RUN" > /dev/null && fix_edit &&
+    sq_disp 1 '[{"item": "F-001", "decision": "apply"}, {"item": "F-002", "decision": "reject"}, {"item": "T-601", "decision": "apply"}]' && { fr docs "$RUN" --round 1; fr commit "$RUN" --round 1; } > "$TMP/t.out" 2>&1 && cmp_n 1 "$FMED" && next_n 2 "Two." || { cat "$TMP/d.out" "$TMP/t.out" "$TMP/c.out"; return 1; }
+  grep -q '^Closed by work alone: F-002 (each closes only when its row says apply and this round changed its file; ' "$RUN/rounds/2/task.md" && sq_disp 2 '[{"item": "R1-F-001", "decision": "apply"}, {"item": "F-002", "decision": "apply"}]' && cmp_n 2 '[]' && GATE &&
+    grep -q '^the finding F-002 stays open: round 2 changed neither main.tf nor another file its disposition names for it; for another round: decide ' "$TMP/c.out" && grep -q '^  not carried out: round 2 changed neither main.tf nor another file its disposition names for it, so the finding stays open; ' "$TMP/gate.last" &&
+    grep -q '^open item: F-002 main.tf:1' "$TMP/gate.last" && sq_not "$TMP/gate.last" 'round 2 edited the code on this answer' || { cat "$RUN/rounds/2/task.md" "$TMP/c.out" "$TMP/gate.last"; return 1; }
+  fr decide "$RUN" --item F-002 --choice "Name it, please." > "$TMP/d.out" 2>&1 && grep -q '^next: round ' "$TMP/d.out" || { cat "$TMP/d.out"; return 1; }
+  # What closes by work alone is read from the items of the round, so they are a trust file once it is compared.
+  chmod u+w "$RUN/rounds/2/items.json"; jq 'map(del(.late))' "$RUN/rounds/2/items.json" > "$TMP/it" && cat "$TMP/it" > "$RUN/rounds/2/items.json"; GATE && return 1
+  grep -q 'a trust file differs from its recorded digest' "$TMP/gate.last" && [ ! -e "$RUN" ]
+}
+run t_dropped "work the user asked for on a finding the next review drops: a round that says apply and changes another file leaves it open at compare and the gate, and it can be answered again; the items of a compared round are a trust file"
+t_chosen() { # three wordings of one scope question on an untouched block: the round is shown the answer in force, the latest on the block, not the one of the last compare
+  local got
+  got="$(JL -n -r 'include "fix-run"; def f($i; $w; $in): {id: $i, text: $w, intact: $in, source: "finding", apply: true, removes: null, fingerprint: (["scope.boundary", "main.tf", "variable \"A\"", "LOW"] | tojson)};
+    def d($i; $w; $c; $n): f($i; $w; true) | {kind: "decision", item: $i, text, fingerprint, basis: $n, rounds: $n, choice: $c, remove: [], keep: [], keep_inputs: false};
+    {reviewed: [0, 1, 2, 3], said: [], refused: [], gone: [], scope: ["scope.boundary"], records: [d("R1-1"; "one"; "keep it"; 1), d("R2-1"; "two"; "move it to the example"; 2),
+      (f("R3-1"; "three"; true) | {kind: "carry", round: 3, item: .id, from: "R2-1", file: "main.tf", line: 1, text, fingerprint}), d("R1-1"; "one"; "keep it and document why"; 3)]} | in_force as $f
+    | (true, false) as $in | [f("R3-1"; "three"; $in)] | with_decisions($f) | with_state[0] | "\(.decided.choice), \(if .decided.other then "information" else "decided" end)"')"
+  [ "$got" = "$(printf '%s\n' 'keep it and document why, decided' 'move it to the example, information')" ] || { echo "$got"; return 1; }
+}
+run t_chosen "decisions: where the block itself is the question the round is shown the answer in force, also when the user changed it after the compare; on a block the fix changed the carried answer stays information"
 
 kept_run() { # [what a review says of the alarm, [an edit of main.tf beside the comment the fix puts above it]]: the user keeps the alarm, round 1 leaves it
   sq1_run && fr decide "$RUN" --item F-002 --choice "Keep the alarm." --leave > /dev/null 2>&1 && sq_round 1 && sq_output && perl -0pi -e 's/(\nresource "aws_cloudwatch_metric_alarm" "dlq")/\n# The alarm watches the dead letter queue.$1/' "$RUN/clone/main.tf" || return 1
@@ -4720,7 +4800,6 @@ mutate "a note nobody took left" 's/\[ "\$note" = false \] \|\| \[ "\$what" != "
 mutate "a finding the user left counted at checks" 's/earlier_findings \| jq -c \x27map\(select\(\.left \| not\)\)\x27\)/earlier_findings)/' t_late_leave
 mutate "no finding of an earlier review answered" 's/ else \. \+ \[\$e\[0\]\[\] \| select\(\.id == \$id\) \| late_item\] end/ else . end/' t_late_leave
 mutate "work the user asked for on an earlier finding in no round" 's/\n     \(\$force\[0\] \| late_items/\n     (empty | late_items/' t_late_work
-mutate "an earlier finding closed on a row with no work" 's/\/\/ \(if \$d\.late then /\/\/ (if false then /' t_late_work
 mutate "a round started for what the user left" 's/def in_hand: answered \| map\(select\(at_once \| not\)\)/def in_hand: answered/' t_late_leave
 mutate "the commands for an earlier finding not shown" 's/    \(select\(length > 0\) \| "to leave the code as it is for one[^\n]*\n[^\n]*\n//' t_late_leave
 mutate "no extra round for an earlier finding" 's/any\(in_hand\[\]; \(\.late or /any(in_hand[]; (false or /' t_late_extra
@@ -4741,14 +4820,18 @@ mutate "words elsewhere before the very place" 's/\(\{\} \| pass\(\(\.\[0\] \| a
 mutate "the same words at two places taken for one note" 's/if any\(\.\[\]; at == \(\$n \| at\) and said == \(\$n \| said\)\)/if any(.[]; said == (\$n | said))/' t_note_first
 mutate "the same line of another tree taken for the same note" 's/ and \.\[0\]\.tree == \$tree and / and /; s/select\(at == \(\$n \| at\) and \.tree == \$tree\)/select(at == (\$n | at))/' t_note_first
 mutate "a note of both reviews shown twice" 's/    \| if \$i != null then \.\[\$i\] \+= [^\n]*\n      else/    | if false then . else/' t_notes
-mutate "a note with no work closed in the log" 's/if \$ct then worked\(\$nt\[0\]; \$fl\[0\]; \$lg\[0\]\) else \. end/./' t_note_work
+mutate "a note with no work closed in the log" 's/if \$counted then worked\(\$stay; \$files\) else \. end/./' t_note_work
 mutate "no word on a missing notes file" 's/ \|\| \{ echo "notes: none written by the reviewer"; return 0; \}/ || return 0/' t_notes
 mutate "a note closed with no work" 's/ else \.says = \.decision \| \.decision = "unworked" \| \.at = \$at end end;/ else . end end;/' t_note_work
+mutate "a finding the last review no longer has closed by apply alone" 's/def stays_at: \[\.\[\] \| select\(stays\)/def stays_at: [.[] | select(.note == true)/' t_dropped
+mutate "a finding of the last review held to its file" 's/def stays_at: \[\.\[\] \| select\(stays\)/def stays_at: [.[] | select(.apply)/' t_status
+mutate "the items of a compared round no trust file" 's/files\.json rounds\/\$k\/items\.json rounds/files.json rounds/' t_dropped
+mutate "the answer of the last compare shown in place of the one in force" 's/elif \$on != null then \$on elif/elif/' t_chosen
 mutate "another item's change of the file taken for work on a finding" 's/if \.decision == "apply" and \$c != \[\]/if (.decision == "apply" or (.item | test("^N-") | not)) and \$c != []/' t_shared
 mutate "another item's change of the file taken for work on a note" 's/if \.decision == "apply" and \$c != \[\]/if (.decision == "apply" or (.item | test("^N-"))) and \$c != []/' t_shared
 mutate "an answer on another finding called the user's decision on this one" 's/ and \.decided\.other != true and/ and/' t_reword
 mutate "a choice in other words taken as decided" 's/\(\.decided == null or \.decided\.other == true\) as \$un/(.decided == null) as \$un/' t_prop
-mutate "an answer the block takes called one on another finding" 's/if \$own == null and answer_on\(\$f\) == null then/if \$own == null then/' t_prop
+mutate "an answer the block takes called one on another finding" 's/if \$own == null and \$on == null then/if \$own == null then/' t_prop
 mutate "the answer listed last counting under every rule" 's/ and \(\.fingerprint \| fromjson \| \.\[0\] \| IN\(\$s\[\]\)\)\)\) \| " Of two/)) | " Of two/' t_reword
 mutate "a file the maintainer names and did not change taken for work" 's/ \| strings \| select\(IN\(\$files\[\$r\.round \| tostring\]\[\]\?\)\)\] as \$c/ | strings] as \$c | (if \$r.file then \$c else [\$c[] | select(IN(\$files[\$r.round | tostring][]?))] end) as \$c/' t_note_work
 mutate "a note left open in silence" 's/  counted_table dispositions\.json \| J -r --argjson k "\$ROUND"[^\n]*\n[^\n]*\n//' t_note_work
