@@ -1,3 +1,12 @@
+## [0.31.2](https://github.com/modulestf/modulestf/compare/v0.31.1...v0.31.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **reviewer:** Keep notes actionable and check an input's dependence in one pass ([#436](https://github.com/modulestf/modulestf/issues/436)) ([32dce08](https://github.com/modulestf/modulestf/commit/32dce088348328fe82efeec947b678490a11469d))
+
+
+
 ## [0.31.1](https://github.com/modulestf/modulestf/compare/v0.31.0...v0.31.1) (2027-01-02)
 
 
