@@ -895,8 +895,7 @@ references/check-a-compatibility.md references/check-g-behaviour.md references/e
 +	references/check-b-coverage.md	| `review.check-not-run` | `no code change:` | The schema the check needed, by type and version, or the service documentation to read, with the arguments, and the rules it left unevaluated.
 +	SKILL.md	An input whose effect depends on another input is checked for all of that dependence in the same pass: which input wins, when it is used at all, and what their descriptions say.
 +	SKILL.md	Everything wrong there is filed in this review, each defect under its own rule, so that no aspect waits for the next review.
-+	SKILL.md	For an input or a switch the change adds or changes, also ask what an existing resource gets when a value is taken back: an argument that then gets `null` and is Optional and Computed is not reset and keeps its old value.
-+	SKILL.md	A text that says otherwise is `structure.docs-contradict-code`; with no such text it is `structure.input-ignored-in-branch`, by its bands.
-+	SKILL.md	A plain input a caller only unsets files nothing unless a text says it is reset.
-+	SKILL.md	Here Optional and Computed comes from the type's host fact sheet or a `claim` line in state `verified` with a `plan-*` predicate, never from a page or memory; with neither, it is `review.check-not-run`, MEDIUM, naming the argument, where the finding would be above LOW, and a note otherwise.
-+	references/check-c-structure.md	- A comment that only restates a restriction which a `validation` or `precondition` the change adds or edits enforces is not filed as `structure.comment-unsourced` for its missing source alone; one that a page, sheet or the code shows false or narrower is filed as above.
++	SKILL.md	For a switch the change adds or changes, ask in the same pass what an existing resource keeps when the switch is set back: a `null` may leave the old value of an Optional and Computed argument, and may not.
++	SKILL.md	A switch is an input whose value selects what the module sends, not an input passed unchanged to an argument.
++	SKILL.md	When the type's page, or a `verified` claim of the record, shows that the value is kept and a text of the change says otherwise, that text is a `structure.docs-contradict-code` finding as today.
++	SKILL.md	In every other case where the value may be kept, it is a note a maintainer can act on, never a finding, also in doubt, and never `review.check-not-run`.
