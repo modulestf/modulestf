@@ -1,3 +1,12 @@
+## [0.31.3](https://github.com/modulestf/modulestf/compare/v0.31.2...v0.31.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **pr-fix:** Keep the run on an interrupt or a vanished temporary file, and require a finished verify ([#438](https://github.com/modulestf/modulestf/issues/438)) ([6420388](https://github.com/modulestf/modulestf/commit/64203883779312f59a17f0566d0e1027890c2aa7)), closes [#434](https://github.com/modulestf/modulestf/issues/434)
+
+
+
 ## [0.31.2](https://github.com/modulestf/modulestf/compare/v0.31.1...v0.31.2) (2027-01-02)
 
 
