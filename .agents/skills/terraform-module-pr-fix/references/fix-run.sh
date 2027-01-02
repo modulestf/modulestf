@@ -56,7 +56,7 @@ wipe() { ! there "$1" || { find "$1" -type d -exec chmod u+w {} + 2> /dev/null; 
 delete_run() { # the pattern-checked delete of github-io.md, Cleanup, for this skill's template
   case "${ROOT-}" in /?*) ;; *) return 1 ;; esac
   case "${RUN-}" in
-    "$ROOT"/pr-fix.??????) [ -d "$RUN" ] || return 0; wipe "$RUN"; [ -z "${OUT-}" ] || rm -f -- "$OUT/step.txt" "$OUT/step.tmp" "$OUT/step.sha256" "$OUT/step.trees" "$OUT/step.kept" ;;
+    "$ROOT"/pr-fix.??????) [ -d "$RUN" ] || return 0; wipe "$RUN"; [ -z "${OUT-}" ] || rm -f -- "$OUT/step.txt" "$OUT/step.tmp" "$OUT/step.sha256" "$OUT/step.trees" "$OUT/step.undo" ;;
     *) echo "fix-run.sh: refusing to delete: ${RUN-}" >&2; return 1 ;;
   esac
 }
@@ -71,7 +71,7 @@ delete_xtree() { # the extract of write-path.md, Allowed Paths: only the verifie
   case "${XTREE-}" in "${ROOT-}"/pr-fix-extract.??????) chmod -R u+w "$XTREE" 2> /dev/null; rm -rf -- "$XTREE" ;; esac
   XTREE=""
 }
-abort() { echo "fix-run.sh: abort: $1"; delete_xtree; delete_vtree; delete_run && echo "run directory deleted"; exit 1; }
+abort() { echo "fix-run.sh: abort: $1"; delete_xtree; delete_vtree; delete_run && echo "run directory deleted"; left_line; exit 1; }
 on_exit() { delete_xtree; [ -z "$OVER" ] || [ "$BASH_SUBSHELL" != 0 ] || step_end; }
 on_int() { # the step is undone at once; before the fix clone and the items stand, and from a host write on, the run goes
   trap '' INT TERM HUP
@@ -79,7 +79,7 @@ on_int() { # the step is undone at once; before the fix clone and the items stan
   exec >&9 # the caller's output, also when a function with a redirection was running
   delete_vtree
   case "$CMD" in clone | items | cleanup) WROTE=1 ;; esac
-  [ -z "$WROTE" ] || { delete_run && echo "fix-run.sh: interrupted; the run directory is deleted"; exit 130; }
+  [ -z "$WROTE" ] || { delete_run && echo "fix-run.sh: interrupted; the run directory is deleted"; left_line; exit 130; }
   [ -n "$STEP" ] || there "$OUT/step.txt" || { wipe "$RUN/.step"; rm -f -- "$OUT/step.tmp" "$OUT/step.sha256"; } # cut while the copy was made
   [ -z "$STEP" ] || step_undo || { echo "fix-run.sh: interrupted; the next command undoes the unfinished $CMD, before anything is edited in $RUN"; exit 130; }
   echo "fix-run.sh: interrupted; the unfinished $CMD is undone and the run kept as it was before it"; kept_line
@@ -90,48 +90,37 @@ on_int() { # the step is undone at once; before the fix clone and the items stan
 # --- An unfinished step (write-path.md, Interrupts) ----------------------------------------------
 
 # Before a command changes anything the run is copied into its own .step, then a mark in the output directory names the command.
-# While the mark is there the step is not done: an interrupt puts the copy back at once, and after a kill, which runs no trap, the next
-# command does. The trust record of that moment is kept beside the mark, outside the run, and judges what was put back.
+# While the mark is there the step is not done: an interrupt undoes it at once, and after a kill, which runs no trap, the next command
+# does. The undo renames the whole run to a name beside it and the copy in it to the run's: it deletes and compares nothing, so what
+# somebody wrote there meanwhile is never lost. The trust record of before the step is kept beside the mark and judges the copy.
 STEP="" WROTE="" KEPT=""
+SIDE="" SIDES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" # <root>/pr-fix-undone.<the run's six letters>.<number>, and how many there can be
+sides() { local n; [ -z "$SIDE" ] || for n in $SIDES; do ! there "$SIDE.$n" || printf '%s ' "$SIDE.$n"; done; }
+left_line() { [ -z "$(sides)" ] || echo "set aside by an undo and still there, until cleanup of this run: $(sides)"; }
+ren() { ! there "$2" && perl -e 'rename $ARGV[0], $ARGV[1] or exit 1' "$1" "$2"; } # mv would move into a directory of that name
 started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2> /dev/null; } # when that process started, as ps prints it
 step_begin() {
-  wipe "$RUN/.step"; rm -f -- "$OUT/step.trees" "$OUT/step.kept"
+  wipe "$RUN/.step"; rm -f -- "$OUT/step.trees" "$OUT/step.undo"
   mkdir "$RUN/.step" && find "$RUN" -mindepth 1 -maxdepth 1 ! -name .step -exec sh -c 'd="$1"; shift; cp -pPR -- "$@" "$d/"' sh "$RUN/.step" {} + 2> /dev/null &&
     cp -- "$OUT/trust.sha256" "$OUT/step.sha256" && printf '%s\n' "$CMD" "$$" "$(started "$$")" > "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/step.txt" ||
     { wipe "$RUN/.step"; fail "the run cannot be copied before $CMD, so an interrupt could not be undone: make room on the disk and every file of the run readable; nothing ran"; }
   STEP=1
 }
 step_end() { # the one moment the step counts: the mark goes first, and no signal stops the rest, which would call the step undone
-  [ -z "$STEP" ] || { trap '' INT TERM HUP; rm -f -- "$OUT/step.txt"; STEP=""; wipe "$RUN/.step"; rm -f -- "$OUT/step.sha256" "$OUT/step.trees" "$OUT/step.kept"; }
+  [ -z "$STEP" ] || { trap '' INT TERM HUP; rm -f -- "$OUT/step.txt"; STEP=""; wipe "$RUN/.step"; rm -f -- "$OUT/step.sha256" "$OUT/step.trees" "$OUT/step.undo"; }
 }
-work_sum() { # the run or its copy: what a person or an agent writes there. The clone but for .git, every file with its digest, every link with its target, no link followed; and their own files of the rounds and the reply drafts
-  (cd "$1" && set -- && for d in clone rounds drafts; do [ ! -d "$d" ] || set -- "$@" "$d"; done && [ "$#" -gt 0 ] &&
-    find "$@" -path clone/.git -prune -o -type f \( -path 'clone/*' -o -name findings.json -o -name notes.json -o -name dispositions.json -o -name commit-message.txt -o -name replies.json \) -exec shasum -a 256 {} + &&
-    find "$@" -path clone/.git -prune -o -path 'clone/*' -type f -perm -100 -print && find "$@" -path clone/.git -prune -o -type l -print -exec readlink {} \; &&
-    find "$@" -path clone/.git -prune -o -path 'clone/*' ! -type f ! -type l -print) 2> /dev/null | LC_ALL=C sort
-}
-step_keep() { # the clone, the rounds and the drafts as the cut left them, when one of those files differs from the copy: somebody may have written it since. Once per undo, before anything is put back
-  local a b d k="$OUT/undone" t="$OUT/undone.tmp"
-  if there "$OUT/step.kept"; then KEPT="$k"; return 0; fi
-  ! { a="$(work_sum "$RUN")" && b="$(work_sum "$RUN/.step")" && [ "$a" = "$b" ]; } || return 0
-  wipe "$t"; mkdir "$t" || return 1
-  for d in clone rounds drafts; do [ ! -d "$RUN/$d" ] || cp -pPR -- "$RUN/$d" "$t/$d" 2> /dev/null || return 1; done
-  wipe "$t/clone/.git" && wipe "$k" && mv -- "$t" "$k" && : > "$OUT/step.kept" && KEPT="$k"
-}
-kept_line() { [ -z "$KEPT" ] || echo "kept: the clone, the rounds and the reply drafts as the undo found them, in $KEPT; copy from there what somebody wrote, since the next such undo replaces it"; }
-step_undo() { # every entry of the run as the copy has it, one by one, so that a second interrupt only starts it again
-  # "{"} is {} for the inner find: GNU find counts one in the text of the inner script too, and refuses a second.
-  local c
-  IFS= read -r c < "$OUT/step.txt" && step_keep || return 1
-  find "$RUN" -mindepth 1 -maxdepth 1 ! -name .step -exec sh -c 's="$1"; shift; for e; do [ -e "$s/${e##*/}" ] || [ -L "$s/${e##*/}" ] ||
-      { find "$e" -type d -exec chmod u+w "{"} +; rm -rf -- "$e"; } || exit 1; done' sh "$RUN/.step" {} + 2> /dev/null &&
-    find "$RUN/.step" -mindepth 1 -maxdepth 1 -exec sh -c 'r="$1"; shift; for e; do t="$r/.step-one"; n="$r/${e##*/}"; cp -pPR -- "$e" "$t" || exit 1
-      [ ! -d "$n" ] || { find "$n" -type d -exec chmod u+w "{"} +; rm -rf -- "$n"; } || exit 1; mv -f -- "$t" "$n" || exit 1; done' sh "$RUN" {} + 2> /dev/null &&
-    cp -- "$OUT/step.sha256" "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/trust.sha256" || return 1
-  # Providers of the head may have run with no look after them, so the proof of an earlier verify does not come back.
-  if [ "$c" = verify ] && [ "$(trust_lines)" = "$(cat "$OUT/step.sha256")" ]; then
-    drop_proofs && trust_lines > "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/trust.sha256" || return 1
+kept_line() { [ -z "$KEPT" ] || echo "set aside: the run as the undo found it, with what somebody wrote there since, in $KEPT; cleanup of this run deletes it"; }
+step_undo() { # cut at any place it goes on from there when it runs again: each part is done already or does the same once more
+  local c n
+  IFS= read -r c < "$OUT/step.txt" || return 1
+  if [ -d "$RUN/.step" ]; then
+    for n in $SIDES; do there "$SIDE.$n" || break; done
+    printf '%s\n' "$n" > "$OUT/step.undo" && ren "$RUN" "$SIDE.$n" || return 1
   fi
+  KEPT="$SIDE.$(cat "$OUT/step.undo")"
+  [ -d "$RUN" ] || ren "$KEPT/.step" "$RUN" || return 1
+  # Providers of the head may have run with no look after them, so the proof of an earlier verify does not come back.
+  if [ "$c" = verify ]; then drop_proofs && sed '/ rounds\/[1-5]\/proof\.txt$/d' "$OUT/step.sha256"; else cat "$OUT/step.sha256"; fi > "$OUT/step.tmp" && mv -f -- "$OUT/step.tmp" "$OUT/trust.sha256" || return 1
   # What an unfinished gate or checks wrote beside the run is of no gate the user saw.
   [ "$c" != gate ] || rm -f -- "$OUT/fix.patch" "$OUT/applied.json" "$OUT/applied.json.tmp" "$OUT/replies.json"
   [ "$c" != checks ] || find "$OUT" -mindepth 1 -maxdepth 1 -type f -name 'owner-decisions.??????' -exec rm -f -- {} +
@@ -141,20 +130,29 @@ step_left() { # at the start of a command: the step an earlier one left unfinish
   local c p t e
   there "$OUT/step.txt" || return 0
   [ -f "$OUT/step.txt" ] && [ ! -L "$OUT/step.txt" ] && { IFS= read -r c; IFS= read -r p; IFS= read -r t; } < "$OUT/step.txt" &&
-    [[ "$c" =~ ^[a-z]{2,12}$ && "$p" =~ ^[1-9][0-9]{0,9}$ ]] && [ -d "$RUN/.step" ] && [ ! -L "$RUN/.step" ] && [ -f "$OUT/step.sha256" ] ||
+    [[ "$c" =~ ^[a-z]{2,12}$ && "$p" =~ ^[1-9][0-9]{0,9}$ ]] && [ -f "$OUT/step.sha256" ] &&
+    { [ -d "$RUN/.step" ] && [ ! -L "$RUN/.step" ] || { [ ! -L "$OUT/step.undo" ] && [[ "$(cat "$OUT/step.undo" 2> /dev/null)" =~ ^[1-9][0-9]?$ ]] && [ -d "$SIDE.$(cat "$OUT/step.undo")" ]; }; } ||
     abort "the mark of an unfinished step is not one this script wrote, or its copy is gone"
   # shellcheck disable=SC2009 # one process by its number
   ! kill -0 "$p" 2> /dev/null || [ "$(started "$p")" != "$t" ] || fail "the command $c of this run is still running (process $p): wait for it, or end it; nothing ran"
   STEP=1 # from here on an interrupt undoes it too
   [ ! -f "$OUT/step.trees" ] || while IFS= read -r e; do VTREE="$e"; delete_vtree; XTREE="$e"; delete_xtree; done < "$OUT/step.trees"
-  step_undo || { STEP=""; fail "the unfinished $c cannot be undone: make room on the disk, then run any command again; nothing is lost"; }
+  step_undo || { STEP=""; fail "the unfinished $c cannot be undone: make room on the disk, and when $SIDE.20 is there take away those nobody needs; then run any command again; nothing is lost"; }
   trap on_int INT TERM HUP
   echo "fix-run.sh: $c was cut off and is undone: the run is as it was before it, so run $c again when you still need it"; kept_line
 }
 
+cleanup_sides() { local s n; n="$(sides)"; [ -z "$n" ] || { for s in $SIDES; do wipe "$SIDE.$s"; done; echo "cleanup: deleted too, set aside by an undo: $n"; }; }
 open_run() {
-  local d="${1-}"
+  local d="${1-}" s
   case "$d" in /*/pr-fix.??????) ;; *) die "the run directory must be <root>/pr-fix.XXXXXX" ;; esac
+  if [[ "${d##*/}" =~ ^pr-fix\.[A-Za-z0-9]{6}$ ]] && [ "$(cd -- "${d%/*}" 2> /dev/null && pwd -P)" = "${d%/*}" ]; then
+    SIDE="${d%/*}/pr-fix-undone.${d##*.}"
+    if ! there "$d"; then # an undo killed between its two renames goes on here; cleanup also takes what a deleted run left
+      for s in $SIDES; do s="$SIDE.$s"; [ ! -L "$s" ] && [ -O "$s" ] && [ -d "$s/.step" ] && ren "$s/.step" "$d" && break; done
+      there "$d" || [ "$CMD" != cleanup ] || [ -z "$(sides)" ] || { cleanup_sides; exit 0; }
+    fi
+  fi
   [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || die "the run directory is not a directory of this user"
   RUN="$(cd -- "$d" && pwd -P)" || die "the run directory cannot be read"
   [ "$RUN" = "$d" ] || die "the run directory must be given as its resolved path"
@@ -593,7 +591,9 @@ tree_verified() { # tree; the pinned head's own needs none, since the review bef
   local k; [ "$1" != "$(G rev-parse "$PINNED^{tree}")" ] || return 0
   for k in $ROUNDS; do [ ! -s "$RUN/rounds/$k/proof.txt" ] || [ "$(G rev-parse -q --verify "$(cat "$RUN/rounds/$k/proof.txt")^{tree}" 2> /dev/null)" != "$1" ] || return 0; done; return 1
 }
-drop_proofs() { local k; for k in $ROUNDS; do rm -f -- "$RUN/rounds/$k/proof.txt" || return 1; done; }
+drop_proofs() { # and the review task of each round nobody compared yet: it speaks of a tree verified before
+  local k; for k in $ROUNDS; do rm -f -- "$RUN/rounds/$k/proof.txt" && { there "$RUN/rounds/$k/review.json" || rm -f -- "$RUN/rounds/$k/review-task.md"; } || return 1; done
+}
 to_verify() { local k n=1; for k in $ROUNDS; do [ ! -d "$RUN/rounds/$k" ] || there "$RUN/rounds/$k/final.txt" || ! round_done "$k" || n="$k"; done; echo "$n"; } # the round whose verify judges the tree of now
 round_counts() { [ -f "$RUN/rounds/$1/review.json" ] && round_done "$1"; }
 counted_rounds() { # [up to]: the rounds that count, in order
@@ -2866,7 +2866,7 @@ cmd_cleanup() {
   [ ! -d "$RUN/clone" ] || G worktree prune > /dev/null 2>&1
   delete_run || fail "refusing to delete: $RUN"
   echo "cleanup: run directory deleted; kept: $OUT"
-  ! there "$OUT/undone" || echo "of it, $OUT/undone holds the clone, the rounds and the reply drafts as an undo found them"
+  cleanup_sides
 }
 
 cmd="${1-}"; CMD="$cmd"; shift || die "usage: fix-run.sh <prepare|clone|path|items|apply|decisions|decide|round|wrappers|docs|commit|generate|verify|compare|final|drafts|reword|gate|push|checks|replies|cleanup> ..."
